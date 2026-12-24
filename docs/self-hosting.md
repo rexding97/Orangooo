@@ -90,7 +90,7 @@ go build -o ledgerd .
 ```ini
 # /etc/systemd/system/ledgerd.service
 [Unit]
-Description=Mikanoo Ledger sync server
+Description=Orangooo sync server
 After=network.target
 
 [Service]

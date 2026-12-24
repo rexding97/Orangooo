@@ -43,9 +43,9 @@ signal.example.com {
 ### Docker
 
 ```bash
-docker build -t mikanoo-signald .
+docker build -t orangooo-signald .
 docker run -d --name signald --restart unless-stopped --network host \
-  -e SIGNALD_ACCESS_KEY='自己定一个长口令' -e SIGNALD_TRUSTED_PROXIES=127.0.0.1,::1 mikanoo-signald
+  -e SIGNALD_ACCESS_KEY='自己定一个长口令' -e SIGNALD_TRUSTED_PROXIES=127.0.0.1,::1 orangooo-signald
 ```
 
 请在 Linux 上使用 `--network host`：端口映射可能改写来源地址，STUN 就会报出错误的公网地址。

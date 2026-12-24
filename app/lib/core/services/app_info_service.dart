@@ -6,7 +6,7 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 
 /// 项目在 GitHub 上的地址。自己改版发布时换成自己的仓库。
 abstract final class ProjectLinks {
-  static const _slug = 'rexding97/mikanoo-ledger';
+  static const _slug = 'rexding97/orangooo';
   static const repo = 'https://github.com/$_slug';
   static const releases = '$repo/releases';
   static const issues = '$repo/issues';
@@ -114,7 +114,7 @@ class AppInfoService {
   Future<AppRelease?> _fetchLatest(HttpClient client) async {
     final request = await client.headUrl(Uri.parse(ProjectLinks.latestRelease));
     request.followRedirects = false;
-    request.headers.set(HttpHeaders.userAgentHeader, 'mikanoo-ledger');
+    request.headers.set(HttpHeaders.userAgentHeader, 'orangooo');
     final response = await request.close();
     await response.drain<void>();
     final location = response.headers.value(HttpHeaders.locationHeader);

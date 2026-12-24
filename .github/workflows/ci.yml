@@ -52,5 +52,5 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
-      - run: docker build -f server/Dockerfile -t mikanoo-ledgerd:ci server
-      - run: docker build -t mikanoo-signald:ci signald
+      - run: docker build -f server/Dockerfile -t orangooo-ledgerd:ci server
+      - run: docker build -t orangooo-signald:ci signald

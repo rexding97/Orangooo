@@ -84,7 +84,7 @@ class _BackupSettingsPageState extends ConsumerState<BackupSettingsPage> {
       final now = DateTime.now();
       String two(int n) => n.toString().padLeft(2, '0');
       final stamp = '${now.year}${two(now.month)}${two(now.day)}-${two(now.hour)}${two(now.minute)}';
-      tmp = File(p.join(dir.path, 'mikanoo-backup-$stamp.zip'));
+      tmp = File(p.join(dir.path, 'orangooo-backup-$stamp.zip'));
       final exported = await _service().exportTo(
         tmp,
         includeImages: includeImages,

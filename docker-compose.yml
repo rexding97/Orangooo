@@ -3,7 +3,7 @@ services:
     build:
       context: ./server
       dockerfile: Dockerfile
-    image: mikanoo-ledgerd:local
+    image: orangooo-ledgerd:local
     restart: unless-stopped
     command: ["serve", "--data", "/data", "--addr", "0.0.0.0:50009"]
     ports:

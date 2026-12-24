@@ -1,4 +1,4 @@
-# 橙团记账（Mikanoo Ledger）
+# 橙团记账（Orangooo）
 
 一个本地优先的家庭共享记账应用：Android 客户端（Flutter）+ 可自托管的 Go 服务端。数据默认保存在手机本地 SQLite；需要多设备同步时，可以让手机之间直接连接，也可以连接你自己的服务器；AI 识别在手机本地 OCR，可走家庭服务器 AI 或自己的 OpenAI 兼容渠道。
 

@@ -32,7 +32,7 @@ fi
 NEW_BUILD=$((BUILD + 1))
 VERSION_CODE=$((2000 + NEW_BUILD))
 LABEL=${LABEL:-build$NEW_BUILD}
-OUT="$DIST/mikanoo-${LABEL}-arm64.apk"
+OUT="$DIST/orangooo-${LABEL}-arm64.apk"
 
 echo "==> 版本: ${VERSION_NAME}+${BUILD} -> ${VERSION_NAME}+${NEW_BUILD} (versionCode ${VERSION_CODE}, tag ${LABEL})"
 perl -0pi -e "s/^version: .*/version: ${VERSION_NAME}+${NEW_BUILD}/m" pubspec.yaml

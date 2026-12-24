@@ -1,0 +1,373 @@
+import 'dart:async';
+import 'dart:convert';
+import 'dart:io';
+
+import 'package:flutter/foundation.dart';
+import 'package:shared_preferences/shared_preferences.dart';
+
+import '../data/ledgers/ledger_contracts.dart';
+import '../p2p/identity/device_identity.dart' show SecretStore, SecureSecretStore;
+import 'sync_api.dart';
+import 'sync_models.dart';
+
+String normalizeServerUrl(String input) {
+  var value = input.trim();
+  while (value.endsWith('/')) {
+    value = value.substring(0, value.length - 1);
+  }
+  return value;
+}
+
+/// 服务器账号的登录凭据。含 token，不要打印。
+@immutable
+class ServerCredentials {
+  const ServerCredentials({
+    required this.serverUrl,
+    required this.token,
+    required this.userUuid,
+    required this.username,
+    required this.displayName,
+  });
+
+  final String serverUrl;
+  final String token;
+  final String userUuid;
+  final String username;
+  final String displayName;
+
+  String get shownName => displayName.trim().isEmpty ? username : displayName.trim();
+
+  /// 是不是同一个人在同一台服务器上的账号。老服务端不给用户编号，就比用户名。
+  bool sameUser({required String serverUrl, String? userUuid, String? username}) {
+    if (normalizeServerUrl(serverUrl) != normalizeServerUrl(this.serverUrl)) return false;
+    final uuid = userUuid ?? '';
+    if (uuid.isNotEmpty && this.userUuid.isNotEmpty) return uuid == this.userUuid;
+    return username != null && username.isNotEmpty && username == this.username;
+  }
+}
+
+/// 用一个账号操作服务器上的账本；只动服务器，本机的部分见 `ServerLedgers`。
+class RemoteLedgers {
+  RemoteLedgers({required this.credentials, required this.apiFactory, this.onUnauthorized});
+
+  final ServerCredentials credentials;
+  final SyncApiFactory apiFactory;
+  final void Function(String token)? onUnauthorized;
+
+  Future<List<LedgerSummary>> list() => _run((c) => c.listLedgers());
+  Future<LedgerSession> create(String name) => _run((c) => c.createLedger(name));
+  Future<LedgerSession> open(String ledgerUuid) => _run((c) => c.switchLedger(ledgerUuid));
+
+  Future<LedgerSession> join(String code) => _run(
+    (c) => c.joinLedger(code),
+    text: (e) => e.statusCode == 404 || e.message == 'invalid_invite' ? '邀请码无效，请核对后重试' : null,
+  );
+
+  /// 删除只有自己的账本，或退出还有别人的账本。
+  Future<void> remove(String ledgerUuid, {required bool leave}) => _run(
+    (c) => c.removeLedger(ledgerUuid, leave: leave),
+    text: (e) => switch (e.message) {
+      'ledger_active' => '这是账号里最后一本账，不能删除',
+      'ledger_has_members' => '还有其他成员在用，不能删除；可以刷新后选择退出',
+      'last_member' => '只剩你一个成员了，请刷新后选择删除',
+      'ledger_not_found' => '这本账本已经不在了，刷新一下看看',
+      _ when e.statusCode == 404 => '服务器版本太旧，还不支持删除账本，请先更新服务端',
+      _ => null,
+    },
+  );
+
+  Future<T> _run<T>(
+    Future<T> Function(SyncApiClient client) action, {
+    String? Function(SyncException e)? text,
+  }) async {
+    final client = apiFactory.create(baseUrl: credentials.serverUrl, token: credentials.token);
+    try {
+      return await action(client);
+    } on SyncException catch (e) {
+      if (e.unauthorized) {
+        onUnauthorized?.call(credentials.token);
+        throw const SyncException('登录已过期，请重新登录账号', statusCode: 401);
+      }
+      final message = text?.call(e);
+      if (message == null) rethrow;
+      throw SyncException(message, statusCode: e.statusCode);
+    } finally {
+      client.close();
+    }
+  }
+}
+
+/// 这台手机登录的服务器账号，全 App 一个，和正在用哪本账、那本账怎么同步都没有关系。
+///
+/// 登录、退出都不改账本里的内容。用这个账号同步的账本会跟着换新登录信息，见 `SyncService`。
+class ServerAccount extends ChangeNotifier {
+  ServerAccount({
+    required this.prefs,
+    this.secrets = const SecureSecretStore(),
+    this.apiFactory = const HttpSyncApiFactory(),
+  });
+
+  /// 不涉及机密的部分（地址、用户名）存在普通设置里，token 只进系统安全存储。
+  static const String infoKey = 'server_account_v1';
+  static const String tokenKey = 'server_account_token';
+
+  final SharedPreferences prefs;
+  final SecretStore secrets;
+  final SyncApiFactory apiFactory;
+
+  ServerCredentials? _known;
+  bool _signedOut = false;
+  bool _disposed = false;
+
+  bool get signedIn => _known?.token.isNotEmpty ?? false;
+  ServerCredentials? get credentials => signedIn ? _known : null;
+
+  /// 上次用的账号，填登录表单用；token 可能是空的。
+  ServerCredentials? get lastKnown => _known;
+
+  /// 用户自己退出的；和登录过期不同，用这个账号的账本都要停下来。
+  bool get signedOut => _signedOut;
+
+  /// 登录过，但服务器已经不认了。
+  bool get expired => _known != null && !signedIn && !_signedOut;
+
+  /// 没登录时为 null。
+  RemoteLedgers? get remote => signedIn
+      ? RemoteLedgers(credentials: _known!, apiFactory: apiFactory, onUnauthorized: reportExpired)
+      : null;
+
+  Future<void> load() async {
+    final raw = prefs.getString(infoKey);
+    if (raw == null) return;
+    final Map<String, dynamic> info;
+    try {
+      info = (jsonDecode(raw) as Map).cast<String, dynamic>();
+    } catch (_) {
+      return;
+    }
+    String text(String key) => (info[key] ?? '').toString();
+    _signedOut = info['signed_out'] == true;
+    var token = '';
+    if (!_signedOut) {
+      try {
+        token = await secrets.read(tokenKey) ?? '';
+      } catch (_) {
+        // 读不出来就当作要重新登录，账本里的数据不受影响。
+      }
+    }
+    _known = ServerCredentials(
+      serverUrl: text('server_url'),
+      token: token,
+      userUuid: text('user_uuid'),
+      username: text('username'),
+      displayName: text('display_name'),
+    );
+    _notify();
+  }
+
+  /// 以前账号记在账本里：第一次用新版时，把已经登录的那个接过来，不用重新登录。
+  Future<void> adoptFrom(LedgerManager manager, {required bool onlyActive}) async {
+    if (_known != null) return;
+    final activeId = manager.active.localId;
+    final candidates = [
+      ...manager.ledgers.where((l) => l.localId == activeId),
+      if (!onlyActive) ...manager.ledgers.where((l) => l.localId != activeId),
+    ];
+    for (final ledger in candidates) {
+      if (ledger.mode != LedgerMode.server) continue;
+      try {
+        final db = (await manager.open(ledger.localId)).db;
+        final meta = {for (final m in await db.select(db.syncMeta).get()) m.key: m.value};
+        final token = meta['token'] ?? '';
+        final url = normalizeServerUrl(meta['server_url'] ?? '');
+        if (token.isEmpty || url.isEmpty || _known != null) continue;
+        await _save(
+          ServerCredentials(
+            serverUrl: url,
+            token: token,
+            userUuid: meta['user_uuid'] ?? '',
+            username: meta['username'] ?? '',
+            displayName: meta['display_name'] ?? '',
+          ),
+        );
+        return;
+      } catch (_) {
+        // 某一本打不开，看下一本。
+      }
+    }
+  }
+
+  /// [remember] 为 false 时只拿登录信息，不换掉这台手机登录的账号。
+  Future<ServerCredentials> signIn({
+    required String serverUrl,
+    required String username,
+    required String password,
+    bool remember = true,
+  }) => _enter(
+    remember: remember,
+    serverUrl: serverUrl,
+    username: username,
+    password: password,
+    action: '登录',
+    request: (client, deviceId) => client.login(
+      username: username.trim(),
+      password: password,
+      deviceId: deviceId,
+      deviceName: _deviceName,
+    ),
+    text: (e) => e.statusCode == 401 ? '用户名或密码不正确' : null,
+  );
+
+  /// 注册后服务器上会有一本空账本，要不要下载由用户决定。
+  Future<ServerCredentials> register({
+    required String serverUrl,
+    required String username,
+    required String password,
+    String display = '',
+    String inviteCode = '',
+    bool remember = true,
+  }) {
+    final shown = display.trim().isEmpty ? username.trim() : display.trim();
+    return _enter(
+      remember: remember,
+      serverUrl: serverUrl,
+      username: username,
+      password: password,
+      action: '注册',
+      request: (client, deviceId) => client.register(
+        username: username.trim(),
+        display: shown,
+        password: password,
+        ledgerName: '$shown的账本',
+        deviceId: deviceId,
+        deviceName: _deviceName,
+        inviteCode: inviteCode,
+      ),
+      text: (e) => switch (e.message) {
+        'invite_required' => '注册要填邀请码。没有的话，请向提供这个服务的人要一个',
+        'invalid_invite' => '邀请码不对，或者已经用完、过期了',
+        _ when e.statusCode == 409 => '这个用户名已经被注册了，换一个试试',
+        'username_taken' => '这个用户名已经被注册了，换一个试试',
+        'bad_request' => '注册信息不合适：用户名只能是字母数字下划线点横线，密码不能为空',
+        _ => null,
+      },
+    );
+  }
+
+  static const _deviceName = '橙团记账';
+
+  Future<ServerCredentials> _enter({
+    required String serverUrl,
+    required String username,
+    required String password,
+    required bool remember,
+    required String action,
+    required Future<LoginResult> Function(SyncApiClient client, String deviceId) request,
+    required String? Function(SyncException e) text,
+  }) async {
+    final url = normalizeServerUrl(serverUrl);
+    if (url.isEmpty) throw const SyncException('请填写服务器地址');
+    if (username.trim().isEmpty || password.isEmpty) throw const SyncException('请填写用户名和密码');
+    SyncApiClient? client;
+    try {
+      client = apiFactory.create(baseUrl: url);
+      final result = await request(client, prefs.getString('device.id') ?? '');
+      if (result.token.isEmpty) throw SyncException('$action响应不完整');
+      final next = ServerCredentials(
+        serverUrl: url,
+        token: result.token,
+        userUuid: result.userUuid,
+        username: result.username.isEmpty ? username.trim() : result.username,
+        displayName: result.display,
+      );
+      // 同一个人重新登录，服务器会让旧的登录信息失效，所以一定要换上新的。
+      final same = _known?.sameUser(
+        serverUrl: next.serverUrl,
+        userUuid: next.userUuid,
+        username: next.username,
+      );
+      if (remember || same == true) await _save(next);
+      return next;
+    } on SyncOfflineException {
+      throw const SyncException('无法连接服务器，请检查地址和网络');
+    } on SyncException catch (e) {
+      throw SyncException(text(e) ?? e.message, statusCode: e.statusCode);
+    } on IOException {
+      throw const SyncException('无法连接服务器，请检查地址和网络');
+    } on TimeoutException {
+      throw const SyncException('连接服务器超时，请稍后再试');
+    } on ArgumentError {
+      throw const SyncException('服务器地址不对，应该像 https://ledger.example.com');
+    } on FormatException {
+      throw const SyncException('服务器地址不对，应该像 https://ledger.example.com');
+    } finally {
+      client?.close();
+    }
+  }
+
+  /// 账本里的内容都不动；用这个账号同步的账本停下来，重新登录后接着同步。
+  Future<void> signOut() async {
+    final known = _known;
+    if (known == null) return;
+    _signedOut = true;
+    _known = _withToken(known, '');
+    await _persist();
+    _notify();
+  }
+
+  /// 服务器不认 [token] 了。已经换过新的就不理会。
+  void reportExpired(String token) {
+    final known = _known;
+    if (known == null || known.token.isEmpty || known.token != token) return;
+    _known = _withToken(known, '');
+    unawaited(_persist().catchError((_) {}));
+    _notify();
+  }
+
+  static ServerCredentials _withToken(ServerCredentials c, String token) => ServerCredentials(
+    serverUrl: c.serverUrl,
+    token: token,
+    userUuid: c.userUuid,
+    username: c.username,
+    displayName: c.displayName,
+  );
+
+  Future<void> _save(ServerCredentials next) async {
+    _known = next;
+    _signedOut = false;
+    await _persist();
+    _notify();
+  }
+
+  Future<void> _persist() async {
+    final known = _known!;
+    // 先处理 token：写到一半被杀，最多是要重新登录，不会留下退出过的登录信息。
+    try {
+      await (known.token.isEmpty
+          ? secrets.delete(tokenKey)
+          : secrets.write(tokenKey, known.token));
+    } catch (_) {
+      // 存不进去不影响这次使用，下次打开 App 要重新登录。
+    }
+    await prefs.setString(
+      infoKey,
+      jsonEncode({
+        'server_url': known.serverUrl,
+        'user_uuid': known.userUuid,
+        'username': known.username,
+        'display_name': known.displayName,
+        if (_signedOut) 'signed_out': true,
+      }),
+    );
+  }
+
+  void _notify() {
+    if (!_disposed) notifyListeners();
+  }
+
+  @override
+  void dispose() {
+    _disposed = true;
+    super.dispose();
+  }
+}

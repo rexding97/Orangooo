@@ -1,0 +1,10 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64" width="64" height="64" role="img" aria-label="退款">
+  <title>退款</title>
+  <circle cx="32" cy="32" r="30" fill="var(--candy-3, #9CCBFF)"/>
+  <g stroke="var(--stroke, #4A3F3A)" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round">
+    <path d="M44 20A17 17 0 1 1 27.6 15.6" fill="none"/>
+    <path d="M22.8 21.3L28 15.6L20.6 13.2" fill="none"/>
+    <circle cx="32" cy="32" r="10.5" fill="var(--candy-1, #FFD98E)"/>
+    <path d="M28.5 27l3.5 4.5L35.5 27M32 31.5v6M28.8 33h6.4M28.8 35.5h6.4" fill="none" stroke-width="2.2"/>
+  </g>
+</svg>

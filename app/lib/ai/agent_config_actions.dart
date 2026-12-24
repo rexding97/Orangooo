@@ -1,0 +1,1981 @@
+import 'dart:convert';
+
+import 'package:drift/drift.dart';
+
+import '../core/utils/money.dart';
+import '../data/database/app_database.dart';
+import '../data/database/tables.dart';
+import '../data/recurring/recurring_schedule.dart';
+import '../data/repositories/account_repository.dart';
+import '../data/repositories/budget_repository.dart';
+import '../data/repositories/category_repository.dart';
+import '../data/repositories/item_repository.dart';
+import '../data/repositories/ledger_repository.dart';
+import '../data/repositories/recurring_repository.dart';
+import '../data/repositories/savings_repository.dart';
+import '../data/repositories/tag_repository.dart';
+import 'agent_actions.dart';
+import 'assistant_api.dart';
+
+/// 一次最多调整多少项配置。
+const int _maxConfigChanges = 40;
+
+const _accountKindLabels = {
+  AccountKind.wechat: '微信',
+  AccountKind.alipay: '支付宝',
+  AccountKind.debit: '储蓄卡',
+  AccountKind.credit: '信用卡',
+  AccountKind.cash: '现金',
+  AccountKind.other: '其他',
+};
+
+class _ConfigBatchResult {
+  final diff = <AgentDiffLine>[];
+  final undo = <Map<String, dynamic>>[];
+  final categoryBills = <int>{};
+  final tagBills = <int>{};
+  final accountBills = <int>{};
+  bool hasDelete = false;
+}
+
+/// 分类、标签、账户的查看与批量调整动作。
+extension AgentConfigActions on AgentActionExecutor {
+  // ---------------------------------------------------------------------------
+  // 只读：config.get
+  // ---------------------------------------------------------------------------
+
+  Future<AgentObservation> runConfigGet(AgentAction action) async {
+    final ledgerId = await _defaultLedgerId(db);
+    final cats = await _activeCategories(db, ledgerId);
+    final tags = await _activeTags(db, ledgerId);
+    final accounts = await _activeAccounts(db, ledgerId);
+    final bills = await (db.select(db.bills)
+          ..where((b) => b.ledgerId.equals(ledgerId) & b.deletedAt.isNull()))
+        .get();
+    final billIds = {for (final b in bills) b.id};
+
+    final categoryCounts = <int, int>{};
+    for (final b in bills) {
+      final id = b.categoryId;
+      if (id != null) categoryCounts[id] = (categoryCounts[id] ?? 0) + 1;
+    }
+
+    final links = await (db.select(db.billTags)..where((bt) => bt.deletedAt.isNull())).get();
+    final tagBills = <int, Set<int>>{};
+    for (final link in links) {
+      if (!billIds.contains(link.billId)) continue;
+      tagBills.putIfAbsent(link.tagId, () => <int>{}).add(link.billId);
+    }
+
+    final accountCounts = <int, int>{};
+    final accountByName = {for (final a in accounts) a.name: a.id};
+    for (final b in bills) {
+      int? id = b.accountId;
+      if (id == null && b.account.trim().isNotEmpty) id = accountByName[b.account.trim()];
+      if (id != null) accountCounts[id] = (accountCounts[id] ?? 0) + 1;
+    }
+
+    Map<String, dynamic> catNode(Category c, {required bool withChildren}) {
+      final node = <String, dynamic>{
+        'name': c.name,
+        if (c.hidden) 'hidden': true,
+        'bills': categoryCounts[c.id] ?? 0,
+      };
+      if (withChildren) {
+        node['children'] = [
+          for (final child in cats)
+            if (child.parentId == c.id) catNode(child, withChildren: false),
+        ];
+      }
+      return node;
+    }
+
+    List<Map<String, dynamic>> catTree(CategoryKind kind) => [
+          for (final c in cats)
+            if (c.parentId == null && c.kind == kind) catNode(c, withChildren: true),
+        ];
+
+    Map<String, dynamic> tagNode(Tag t, {required bool withChildren}) {
+      final node = <String, dynamic>{
+        'name': t.name,
+        'bills': tagBills[t.id]?.length ?? 0,
+      };
+      if (withChildren) {
+        node['children'] = [
+          for (final child in tags)
+            if (child.parentId == t.id) tagNode(child, withChildren: false),
+        ];
+      }
+      return node;
+    }
+
+    final tagTree = [
+      for (final t in tags)
+        if (t.parentId == null) tagNode(t, withChildren: true),
+    ];
+
+    final accountList = [
+      for (final a in accounts)
+        {
+          'name': a.name,
+          'kind': a.kind.name,
+          if (a.archived) 'archived': true,
+          'bills': accountCounts[a.id] ?? 0,
+        },
+    ];
+
+    final budgets = await _activeBudgets(db, ledgerId);
+    final budgetList = [
+      for (final b in budgets)
+        {
+          'period': b.period,
+          'category': _budgetCategoryLabel(cats, b.categoryId),
+          'amount_cents': b.amount,
+          if (b.name.isNotEmpty) 'name': b.name,
+        },
+    ];
+
+    final rules = await _activeRules(db, ledgerId);
+    final accountById = {for (final a in accounts) a.id: a};
+    final today = dateOnly(DateTime.now());
+    final recurringList = [
+      for (final r in rules)
+        {
+          'title': r.title,
+          'amount_cents': r.amount,
+          'type': r.type.name,
+          'category': _ruleCategoryPath(cats, r.categoryId),
+          'account': _ruleAccountName(r, accountById),
+          'frequency': r.frequency.name,
+          'every_n': r.everyN,
+          'start_date': occurrenceDateKey(dateOnly(r.startDate)),
+          if (r.endDate != null) 'end_date': occurrenceDateKey(dateOnly(r.endDate!)),
+          'next_date': _nextOccurrenceKey(r, today),
+          'enabled': r.enabled,
+        },
+    ];
+
+    final goalDetails = [
+      for (final d in await SavingsRepository(db).getGoalDetails())
+        if (d.goal.ledgerId == ledgerId) d,
+    ];
+    final savingsList = [
+      for (final d in goalDetails)
+        {
+          'name': d.goal.name,
+          'target_cents': d.goal.targetAmount,
+          'saved_cents': d.savedCents,
+          if (d.goal.deadline != null)
+            'deadline': occurrenceDateKey(dateOnly(d.goal.deadline!)),
+          if (d.goal.note.isNotEmpty) 'note': d.goal.note,
+        },
+    ];
+
+    final itemTypes = await _activeItemTypes(db, ledgerId);
+    final items = await _activeItems(db, ledgerId);
+    final typeNameById = {for (final t in itemTypes) t.id: t.name};
+    final typeCounts = <int, int>{};
+    for (final item in items) {
+      final typeId = item.typeId;
+      if (typeId != null && typeNameById.containsKey(typeId)) {
+        typeCounts[typeId] = (typeCounts[typeId] ?? 0) + 1;
+      }
+    }
+    final itemTypeList = [
+      for (final t in itemTypes) {'name': t.name, 'items': typeCounts[t.id] ?? 0},
+    ];
+    final shownItems = items.take(100).toList();
+
+    final summaryParts = <String>[
+      '分类 ${cats.length} 个',
+      '标签 ${tags.length} 个',
+      '账户 ${accounts.length} 个',
+      if (budgets.isNotEmpty) '预算 ${budgets.length} 条',
+      if (rules.isNotEmpty) '周期规则 ${rules.length} 条',
+      if (goalDetails.isNotEmpty) '存钱目标 ${goalDetails.length} 个',
+      if (items.isNotEmpty) '物品 ${items.length} 个',
+    ];
+
+    return AgentObservation(
+      action: action.name,
+      summary: summaryParts.join('、'),
+      data: {
+        'expense_categories': catTree(CategoryKind.expense),
+        'income_categories': catTree(CategoryKind.income),
+        'tags': tagTree,
+        'accounts': accountList,
+        'budgets': budgetList,
+        'recurring': recurringList,
+        'savings': savingsList,
+        'item_types': itemTypeList,
+        'items': [
+          for (final item in shownItems)
+            {
+              'name': item.name,
+              'type': item.typeId == null
+                  ? '未分类'
+                  : (typeNameById[item.typeId] ?? '未分类'),
+            },
+        ],
+        if (items.length > shownItems.length) 'items_more': items.length - shownItems.length,
+      },
+    );
+  }
+
+  // ---------------------------------------------------------------------------
+  // 写动作：config.update
+  // ---------------------------------------------------------------------------
+
+  Future<AgentPreparedAction> prepareConfigUpdate(AgentAction action) async {
+    final raw = action.arguments['changes'];
+    if (raw is! List) throw const AgentActionException('changes 必须是数组');
+    if (raw.isEmpty) throw const AgentActionException('没有要调整的内容');
+    if (raw.length > _maxConfigChanges) {
+      throw const AgentActionException('一次最多调整 $_maxConfigChanges 项，请分成几次');
+    }
+    final changes = _normalizeChanges(raw);
+    final ledgerId = await _defaultLedgerId(db);
+    _ConfigBatchResult? result;
+    final rollback = Object();
+    try {
+      await db.transaction(() async {
+        result = await _applyConfigChanges(db, ledgerId, changes, recordUndo: false);
+        throw rollback;
+      });
+    } catch (e) {
+      if (!identical(e, rollback)) rethrow;
+    }
+    final r = result!;
+    final types = <String>[];
+    if (changes.any((c) => '${c['do']}'.startsWith('category.'))) types.add('分类');
+    if (changes.any((c) => '${c['do']}'.startsWith('tag.'))) types.add('标签');
+    if (changes.any((c) => '${c['do']}'.startsWith('account.'))) types.add('账户');
+    if (changes.any((c) => '${c['do']}'.startsWith('budget.'))) types.add('预算');
+    if (changes.any((c) => '${c['do']}'.startsWith('recurring.'))) types.add('周期记账');
+    if (changes.any((c) => '${c['do']}'.startsWith('savings.'))) types.add('存钱计划');
+    if (changes.any((c) =>
+        '${c['do']}'.startsWith('item_type.') || '${c['do']}'.startsWith('item.'))) {
+      types.add('物品');
+    }
+    final label = types.length == 1
+        ? types.first
+        : '${types.sublist(0, types.length - 1).join('、')}和${types.last}';
+    final parts = <String>[
+      if (r.categoryBills.isNotEmpty) '会移动 ${r.categoryBills.length} 笔账单的分类',
+      if (r.tagBills.isNotEmpty) '会移动 ${r.tagBills.length} 笔账单的标签',
+      if (r.accountBills.isNotEmpty) '会移动 ${r.accountBills.length} 笔账单的账户',
+    ];
+    return AgentPreparedAction(
+      action: action,
+      summary: '调整$label（${changes.length} 项）',
+      preview: parts.isEmpty ? '不影响已有账单。' : '${parts.join('，')}。',
+      diff: r.diff,
+      normalized: {'changes': changes},
+      warning: r.hasDelete ? '删除和合并不能撤销，请看清楚再确认。' : '',
+      canUndo: !r.hasDelete,
+    );
+  }
+
+  Future<AgentExecution> executeConfigUpdate(AgentPreparedAction prep) async {
+    final raw = prep.normalized['changes'];
+    if (raw is! List || raw.isEmpty) {
+      throw const AgentActionException('没有要调整的内容，请重新说一次');
+    }
+    final changes = [
+      for (final c in raw) Map<String, dynamic>.from(c as Map),
+    ];
+    final ledgerId = await _defaultLedgerId(db);
+    late _ConfigBatchResult result;
+    try {
+      result = await db.transaction(
+        () => _applyConfigChanges(db, ledgerId, changes, recordUndo: prep.canUndo),
+      );
+    } on AgentActionException catch (e) {
+      throw AgentActionException('${e.message}，请重新说一次');
+    }
+    final canUndo = prep.canUndo && !result.hasDelete;
+    return AgentExecution(
+      cardSummary: '已完成 ${changes.length} 项调整',
+      observationSummary: '已完成 ${changes.length} 项调整',
+      undo: canUndo ? {'action': 'config.update', 'entries': result.undo} : const {},
+    );
+  }
+
+  Future<String> undoConfigUpdate(Map<String, dynamic> undo) async {
+    final entries = [
+      for (final raw in (undo['entries'] as List? ?? const []))
+        if (raw is Map) Map<String, dynamic>.from(raw),
+    ];
+    var restored = 0;
+    var kept = 0;
+    for (final entry in entries.reversed) {
+      var ok = false;
+      try {
+        ok = await _undoConfigEntry(db, entry);
+      } catch (_) {
+        ok = false;
+      }
+      if (ok) {
+        restored++;
+      } else {
+        kept++;
+      }
+    }
+    return '已撤销 $restored 项${kept > 0 ? '，$kept 项后来已经在用，没有动' : ''}';
+  }
+}
+
+// ---------------------------------------------------------------------------
+// 规范化
+// ---------------------------------------------------------------------------
+
+List<Map<String, dynamic>> _normalizeChanges(List raw) {
+  final out = <Map<String, dynamic>>[];
+  for (var i = 0; i < raw.length; i++) {
+    try {
+      out.add(_normalizeChange(raw[i]));
+    } on AgentActionException catch (e) {
+      throw AgentActionException('第 ${i + 1} 条：${e.message}');
+    }
+  }
+  return out;
+}
+
+Map<String, dynamic> _normalizeChange(Object? raw) {
+  if (raw is! Map) throw const AgentActionException('格式不对，需要是一个对象');
+  final map = Map<String, dynamic>.from(raw);
+  final doName = '${map['do'] ?? ''}'.trim();
+  if (doName.isEmpty) throw const AgentActionException('缺少 do');
+  switch (doName) {
+    case 'category.add':
+      return {
+        'do': doName,
+        'kind': _parseCategoryKind(map['kind']).name,
+        'name': _requireText(map['name'], '分类名'),
+        'parent': _optionalText(map['parent']),
+      };
+    case 'category.rename':
+      return {
+        'do': doName,
+        'kind': _parseCategoryKind(map['kind']).name,
+        'category': _requireText(map['category'], '分类'),
+        'name': _requireText(map['name'], '分类名'),
+      };
+    case 'category.move':
+      return {
+        'do': doName,
+        'kind': _parseCategoryKind(map['kind']).name,
+        'category': _requireText(map['category'], '分类'),
+        'parent': _optionalText(map['parent']),
+      };
+    case 'category.hide':
+      if (map['hidden'] is! bool) throw const AgentActionException('hidden 必须是 true 或 false');
+      return {
+        'do': doName,
+        'kind': _parseCategoryKind(map['kind']).name,
+        'category': _requireText(map['category'], '分类'),
+        'hidden': map['hidden'],
+      };
+    case 'category.delete':
+      return {
+        'do': doName,
+        'kind': _parseCategoryKind(map['kind']).name,
+        'category': _requireText(map['category'], '分类'),
+        'move_to': _optionalText(map['move_to']),
+      };
+    case 'tag.add':
+      return {
+        'do': doName,
+        'name': _requireText(map['name'], '标签名'),
+        'parent': _optionalText(map['parent']),
+      };
+    case 'tag.rename':
+      return {
+        'do': doName,
+        'tag': _requireText(map['tag'], '标签'),
+        'name': _requireText(map['name'], '标签名'),
+      };
+    case 'tag.move':
+      return {
+        'do': doName,
+        'tag': _requireText(map['tag'], '标签'),
+        'parent': _optionalText(map['parent']),
+      };
+    case 'tag.delete':
+      return {
+        'do': doName,
+        'tag': _requireText(map['tag'], '标签'),
+        'move_to': _optionalText(map['move_to']),
+      };
+    case 'account.add':
+      return {
+        'do': doName,
+        'name': _requireText(map['name'], '账户名'),
+        'kind': _parseAccountKind(map['kind']).name,
+      };
+    case 'account.update':
+      final out = <String, dynamic>{
+        'do': doName,
+        'account': _requireText(map['account'], '账户'),
+      };
+      if (map.containsKey('name')) out['name'] = _requireText(map['name'], '账户名');
+      if (map.containsKey('kind')) out['kind'] = _parseAccountKind(map['kind']).name;
+      if (map.containsKey('archived')) {
+        if (map['archived'] is! bool) {
+          throw const AgentActionException('archived 必须是 true 或 false');
+        }
+        out['archived'] = map['archived'];
+      }
+      if (out.length == 1) {
+        throw const AgentActionException('没有要修改的字段（name、kind 或 archived）');
+      }
+      return out;
+    case 'account.delete':
+      return {
+        'do': doName,
+        'account': _requireText(map['account'], '账户'),
+        'move_to': _optionalText(map['move_to']),
+      };
+    case 'budget.delete':
+      return {
+        'do': doName,
+        'period': _parseBudgetPeriod(map['period']).name,
+        'category': _optionalText(map['category']) ?? '',
+      };
+    case 'recurring.add':
+      return {
+        'do': doName,
+        'title': _requireText(map['title'], '周期记账标题'),
+        'amount_cents': _requirePositiveInt(map['amount_cents'], '金额'),
+        'type': _parseBillType(map['type']).name,
+        'frequency': _parseFrequency(map['frequency']).name,
+        'every_n': _parseEveryN(map['every_n']),
+        'start_date': _requireDateText(map['start_date'], '开始日期'),
+        if (map.containsKey('end_date'))
+          'end_date': _optionalDateText(map['end_date'], '结束日期'),
+        'category': _optionalText(map['category']) ?? '',
+        'account': _optionalText(map['account']) ?? '',
+        'note': '${map['note'] ?? ''}'.trim(),
+        'merchant': '${map['merchant'] ?? ''}'.trim(),
+        if (map.containsKey('tags')) 'tags': _parseTextList(map['tags'], '标签'),
+      };
+    case 'recurring.update':
+      final out = <String, dynamic>{
+        'do': doName,
+        'rule': _requireText(map['rule'], '周期记账'),
+      };
+      if (map.containsKey('title')) out['title'] = _requireText(map['title'], '标题');
+      if (map.containsKey('amount_cents')) {
+        out['amount_cents'] = _requirePositiveInt(map['amount_cents'], '金额');
+      }
+      if (map.containsKey('type')) out['type'] = _parseBillType(map['type']).name;
+      if (map.containsKey('frequency')) {
+        out['frequency'] = _parseFrequency(map['frequency']).name;
+      }
+      if (map.containsKey('every_n')) out['every_n'] = _parseEveryN(map['every_n']);
+      if (map.containsKey('start_date')) {
+        out['start_date'] = _requireDateText(map['start_date'], '开始日期');
+      }
+      if (map.containsKey('end_date')) {
+        out['end_date'] = _optionalDateText(map['end_date'], '结束日期');
+      }
+      if (map.containsKey('category')) out['category'] = _optionalText(map['category']) ?? '';
+      if (map.containsKey('account')) out['account'] = _optionalText(map['account']) ?? '';
+      if (map.containsKey('note')) out['note'] = '${map['note'] ?? ''}'.trim();
+      if (map.containsKey('merchant')) out['merchant'] = '${map['merchant'] ?? ''}'.trim();
+      if (map.containsKey('tags')) out['tags'] = _parseTextList(map['tags'], '标签');
+      if (out.length == 1) {
+        throw const AgentActionException(
+          '没有要修改的字段（title、amount_cents、type、frequency、every_n、start_date、end_date、category、account、note、merchant 或 tags）',
+        );
+      }
+      return out;
+    case 'recurring.pause':
+      if (map['paused'] is! bool) throw const AgentActionException('paused 必须是 true 或 false');
+      return {
+        'do': doName,
+        'rule': _requireText(map['rule'], '周期记账'),
+        'paused': map['paused'],
+      };
+    case 'recurring.delete':
+      return {
+        'do': doName,
+        'rule': _requireText(map['rule'], '周期记账'),
+      };
+    case 'savings.add':
+      return {
+        'do': doName,
+        'name': _requireText(map['name'], '存钱目标名称'),
+        'target_cents': _requirePositiveInt(map['target_cents'], '目标金额'),
+        'deadline': _optionalDateText(map['deadline'], '截止日'),
+        'note': '${map['note'] ?? ''}'.trim(),
+      };
+    case 'savings.update':
+      final out = <String, dynamic>{
+        'do': doName,
+        'goal': _requireText(map['goal'], '存钱目标'),
+      };
+      if (map.containsKey('name')) out['name'] = _requireText(map['name'], '名称');
+      if (map.containsKey('target_cents')) {
+        out['target_cents'] = _requirePositiveInt(map['target_cents'], '目标金额');
+      }
+      if (map.containsKey('deadline')) {
+        out['deadline'] = _optionalDateText(map['deadline'], '截止日');
+      }
+      if (map.containsKey('note')) out['note'] = '${map['note'] ?? ''}'.trim();
+      if (out.length == 1) {
+        throw const AgentActionException('没有要修改的字段（name、target_cents、deadline 或 note）');
+      }
+      return out;
+    case 'savings.delete':
+      return {
+        'do': doName,
+        'goal': _requireText(map['goal'], '存钱目标'),
+      };
+    case 'item_type.add':
+      return {
+        'do': doName,
+        'name': _requireText(map['name'], '类型名称'),
+      };
+    case 'item_type.rename':
+      return {
+        'do': doName,
+        'type': _requireText(map['type'], '物品类型'),
+        'name': _requireText(map['name'], '类型名称'),
+      };
+    case 'item_type.delete':
+      return {
+        'do': doName,
+        'type': _requireText(map['type'], '物品类型'),
+      };
+    case 'item.rename':
+      return {
+        'do': doName,
+        'item': _requireText(map['item'], '物品'),
+        'name': _requireText(map['name'], '物品名称'),
+      };
+    case 'item.delete':
+      return {
+        'do': doName,
+        'item': _requireText(map['item'], '物品'),
+      };
+    default:
+      throw AgentActionException('不支持的操作「$doName」');
+  }
+}
+
+String _requireText(Object? raw, String what) {
+  final text = '${raw ?? ''}'.trim();
+  if (text.isEmpty) throw AgentActionException('$what不能为空');
+  return text;
+}
+
+String? _optionalText(Object? raw) {
+  if (raw == null) return null;
+  final text = '$raw'.trim();
+  return text.isEmpty ? null : text;
+}
+
+CategoryKind _parseCategoryKind(Object? raw) {
+  final text = '${raw ?? ''}'.trim();
+  if (text.isEmpty) return CategoryKind.expense;
+  for (final kind in CategoryKind.values) {
+    if (kind.name == text) return kind;
+  }
+  throw AgentActionException('不支持的分类类型「$text」（只能是 expense 或 income）');
+}
+
+AccountKind _parseAccountKind(Object? raw) {
+  final text = '${raw ?? ''}'.trim();
+  if (text.isEmpty) return AccountKind.other;
+  for (final kind in AccountKind.values) {
+    if (kind.name == text) return kind;
+  }
+  throw AgentActionException(
+    '不支持的账户类型「$text」（只能是 wechat、alipay、debit、credit、cash、other）',
+  );
+}
+
+BudgetPeriod _parseBudgetPeriod(Object? raw) {
+  final text = '${raw ?? ''}'.trim();
+  if (text.isEmpty) return BudgetPeriod.monthly;
+  if (text == 'monthly') return BudgetPeriod.monthly;
+  if (text == 'yearly') return BudgetPeriod.yearly;
+  throw AgentActionException('不支持的预算周期「$text」（只能是 monthly 或 yearly）');
+}
+
+RecurringFrequency _parseFrequency(Object? raw) {
+  final text = '${raw ?? ''}'.trim();
+  for (final f in RecurringFrequency.values) {
+    if (f.name == text) return f;
+  }
+  if (text.isEmpty) {
+    throw const AgentActionException('缺少频率（daily、weekly、monthly 或 yearly）');
+  }
+  throw AgentActionException('不支持的频率「$text」（只能是 daily、weekly、monthly 或 yearly）');
+}
+
+BillType _parseBillType(Object? raw) {
+  final text = '${raw ?? ''}'.trim();
+  if (text.isEmpty) return BillType.expense;
+  for (final t in BillType.values) {
+    if (t.name == text) return t;
+  }
+  throw AgentActionException('不支持的收支类型「$text」（只能是 expense、income 或 transfer）');
+}
+
+int _requirePositiveInt(Object? raw, String what) {
+  final value = raw is num ? raw.toInt() : int.tryParse('${raw ?? ''}'.trim());
+  if (value == null) throw AgentActionException('$what必须是整数');
+  if (value <= 0) throw AgentActionException('$what必须大于 0');
+  return value;
+}
+
+int _parseEveryN(Object? raw) {
+  final text = '${raw ?? ''}'.trim();
+  if (text.isEmpty) return 1;
+  final value = raw is num ? raw.toInt() : int.tryParse(text);
+  if (value == null) throw const AgentActionException('间隔必须是整数');
+  if (value < 1) throw const AgentActionException('间隔至少为 1');
+  return value;
+}
+
+DateTime _parseDate(Object? raw, String what) {
+  final text = '${raw ?? ''}'.trim();
+  final key = text.length >= 10 ? text.substring(0, 10) : text;
+  final d = tryParseOccurrenceDateKey(key);
+  if (d == null) throw AgentActionException('$what格式不对，写成 YYYY-MM-DD');
+  return d;
+}
+
+String _requireDateText(Object? raw, String what) => occurrenceDateKey(_parseDate(raw, what));
+
+String? _optionalDateText(Object? raw, String what) {
+  final text = _optionalText(raw);
+  return text == null ? null : occurrenceDateKey(_parseDate(text, what));
+}
+
+List<String> _parseTextList(Object? raw, String what) {
+  if (raw == null) return const [];
+  if (raw is! List) throw AgentActionException('$what必须是数组');
+  return [
+    for (final item in raw)
+      if ('${item ?? ''}'.trim().isNotEmpty) '${item ?? ''}'.trim(),
+  ];
+}
+
+String _errorText(Object error) {
+  if (error is ArgumentError) {
+    final message = error.message;
+    return message == null ? '$error' : '$message';
+  }
+  if (error is StateError) return error.message;
+  return '$error';
+}
+
+// ---------------------------------------------------------------------------
+// 依次执行（预演和执行共用）
+// ---------------------------------------------------------------------------
+
+Future<_ConfigBatchResult> _applyConfigChanges(
+  AppDatabase db,
+  int ledgerId,
+  List<Map<String, dynamic>> changes, {
+  required bool recordUndo,
+}) async {
+  final result = _ConfigBatchResult();
+  for (var i = 0; i < changes.length; i++) {
+    try {
+      await _applyConfigChange(db, ledgerId, changes[i], result, recordUndo: recordUndo);
+    } on AgentActionException catch (e) {
+      throw AgentActionException('第 ${i + 1} 条：${e.message}');
+    } on StateError catch (e) {
+      throw AgentActionException('第 ${i + 1} 条：${_errorText(e)}');
+    } on ArgumentError catch (e) {
+      throw AgentActionException('第 ${i + 1} 条：${_errorText(e)}');
+    }
+  }
+  return result;
+}
+
+Future<void> _applyConfigChange(
+  AppDatabase db,
+  int ledgerId,
+  Map<String, dynamic> change,
+  _ConfigBatchResult result, {
+  required bool recordUndo,
+}) async {
+  final doName = change['do'] as String;
+  switch (doName) {
+    case 'category.add':
+      final kind = CategoryKind.values.byName(change['kind'] as String);
+      final name = change['name'] as String;
+      final parentName = change['parent'] as String?;
+      final all = await _activeCategories(db, ledgerId);
+      Category? parent;
+      if (parentName != null) {
+        parent = _findTopCategory(all, kind: kind, name: parentName);
+        if (parent == null) throw AgentActionException('找不到分类「$parentName」');
+      }
+      final id = await CategoryRepository(db).createCategory(
+        ledgerId: ledgerId,
+        name: name,
+        parentId: parent?.id,
+        kind: kind,
+        iconType: parent?.iconType ?? 'builtin',
+        iconRef: parent?.iconRef ?? 'other',
+        colorSlot: parent?.colorSlot,
+      );
+      final path = parent == null ? name : '${parent.name}/$name';
+      result.diff.add(AgentDiffLine('新建分类', '', path));
+      if (recordUndo) result.undo.add({'do': 'category.add', 'id': id});
+      return;
+
+    case 'category.rename':
+      final kind = CategoryKind.values.byName(change['kind'] as String);
+      final rawCategory = change['category'] as String;
+      final newName = change['name'] as String;
+      final all = await _activeCategories(db, ledgerId);
+      final cat = _findCategory(all, kind: kind, raw: rawCategory);
+      if (cat == null) throw AgentActionException('找不到分类「$rawCategory」');
+      final oldPath = _categoryPath(all, cat);
+      if (cat.name == newName) throw AgentActionException('分类「$oldPath」名字没有变化');
+      await CategoryRepository(db).updateCategory(id: cat.id, name: newName);
+      final parent = cat.parentId == null ? null : _categoryInList(all, cat.parentId!);
+      final newPath = parent == null ? newName : '${parent.name}/$newName';
+      result.diff.add(AgentDiffLine('分类改名', oldPath, newPath));
+      if (recordUndo) result.undo.add({'do': 'category.rename', 'id': cat.id, 'old': cat.name});
+      return;
+
+    case 'category.move':
+      final kind = CategoryKind.values.byName(change['kind'] as String);
+      final rawCategory = change['category'] as String;
+      final parentName = change['parent'] as String?;
+      final all = await _activeCategories(db, ledgerId);
+      final cat = _findCategory(all, kind: kind, raw: rawCategory);
+      if (cat == null) throw AgentActionException('找不到分类「$rawCategory」');
+      Category? newParent;
+      if (parentName != null) {
+        newParent = _findTopCategory(all, kind: kind, name: parentName);
+        if (newParent == null) throw AgentActionException('找不到分类「$parentName」');
+      }
+      final oldPath = _categoryPath(all, cat);
+      if (cat.parentId == newParent?.id) {
+        throw AgentActionException('分类「$oldPath」已经在这个位置了');
+      }
+      await CategoryRepository(db).moveCategory(id: cat.id, parentId: newParent?.id);
+      final newPath = newParent == null ? cat.name : '${newParent.name}/${cat.name}';
+      result.diff.add(AgentDiffLine('分类移动', oldPath, newPath));
+      if (recordUndo) {
+        result.undo.add({'do': 'category.move', 'id': cat.id, 'old_parent_id': cat.parentId});
+      }
+      return;
+
+    case 'category.hide':
+      final kind = CategoryKind.values.byName(change['kind'] as String);
+      final rawCategory = change['category'] as String;
+      final hidden = change['hidden'] as bool;
+      final all = await _activeCategories(db, ledgerId);
+      final cat = _findCategory(all, kind: kind, raw: rawCategory);
+      if (cat == null) throw AgentActionException('找不到分类「$rawCategory」');
+      final path = _categoryPath(all, cat);
+      if (cat.hidden == hidden) {
+        throw AgentActionException('分类「$path」已经${hidden ? '隐藏' : '显示'}了');
+      }
+      await CategoryRepository(db).updateCategory(id: cat.id, hidden: hidden);
+      result.diff.add(AgentDiffLine(hidden ? '隐藏分类' : '显示分类', path, hidden ? '隐藏' : '显示'));
+      if (recordUndo) result.undo.add({'do': 'category.hide', 'id': cat.id, 'old': cat.hidden});
+      return;
+
+    case 'category.delete':
+      final kind = CategoryKind.values.byName(change['kind'] as String);
+      final rawCategory = change['category'] as String;
+      final targetName = change['move_to'] as String?;
+      final all = await _activeCategories(db, ledgerId);
+      final cat = _findCategory(all, kind: kind, raw: rawCategory);
+      if (cat == null) throw AgentActionException('找不到分类「$rawCategory」');
+      Category? target;
+      if (targetName != null) {
+        target = _findCategory(all, kind: kind, raw: targetName);
+        if (target == null) throw AgentActionException('找不到分类「$targetName」');
+      }
+      final treeIds = [cat.id, for (final c in all) if (c.parentId == cat.id) c.id];
+      final bills = await (db.select(db.bills)
+            ..where(
+              (b) =>
+                  b.ledgerId.equals(ledgerId) &
+                  b.categoryId.isIn(treeIds) &
+                  b.deletedAt.isNull(),
+            ))
+          .get();
+      final path = _categoryPath(all, cat);
+      final targetPath = target == null ? '' : _categoryPath(all, target);
+      await CategoryRepository(db).deleteCategoryTree(
+        categoryId: cat.id,
+        targetCategoryId: target?.id,
+      );
+      for (final b in bills) {
+        result.categoryBills.add(b.id);
+      }
+      result.diff.add(AgentDiffLine(
+        '删除分类',
+        bills.isEmpty ? path : '$path（${bills.length} 笔账单）',
+        target != null ? '账单移到 $targetPath' : '删除',
+      ));
+      result.hasDelete = true;
+      return;
+
+    case 'tag.add':
+      final name = change['name'] as String;
+      final parentName = change['parent'] as String?;
+      final all = await _activeTags(db, ledgerId);
+      Tag? parent;
+      if (parentName != null) {
+        parent = _findTopTag(all, parentName);
+        if (parent == null) throw AgentActionException('找不到标签「$parentName」');
+      }
+      final id = await TagRepository(db).createTag(
+        ledgerId: ledgerId,
+        name: name,
+        parentId: parent?.id,
+      );
+      final path = parent == null ? name : '${parent.name}/$name';
+      result.diff.add(AgentDiffLine('新建标签', '', path));
+      if (recordUndo) result.undo.add({'do': 'tag.add', 'id': id});
+      return;
+
+    case 'tag.rename':
+      final rawTag = change['tag'] as String;
+      final newName = change['name'] as String;
+      final all = await _activeTags(db, ledgerId);
+      final tag = _findTag(all, rawTag);
+      if (tag == null) throw AgentActionException('找不到标签「$rawTag」');
+      final oldPath = _tagPath(all, tag);
+      if (tag.name == newName) throw AgentActionException('标签「$oldPath」名字没有变化');
+      await TagRepository(db).renameTag(id: tag.id, name: newName);
+      final parent = tag.parentId == null ? null : _tagInList(all, tag.parentId!);
+      final newPath = parent == null ? newName : '${parent.name}/$newName';
+      result.diff.add(AgentDiffLine('标签改名', oldPath, newPath));
+      if (recordUndo) result.undo.add({'do': 'tag.rename', 'id': tag.id, 'old': tag.name});
+      return;
+
+    case 'tag.move':
+      final rawTag = change['tag'] as String;
+      final parentName = change['parent'] as String?;
+      final all = await _activeTags(db, ledgerId);
+      final tag = _findTag(all, rawTag);
+      if (tag == null) throw AgentActionException('找不到标签「$rawTag」');
+      Tag? newParent;
+      if (parentName != null) {
+        newParent = _findTopTag(all, parentName);
+        if (newParent == null) throw AgentActionException('找不到标签「$parentName」');
+      }
+      final oldPath = _tagPath(all, tag);
+      if (tag.parentId == newParent?.id) {
+        throw AgentActionException('标签「$oldPath」已经在这个位置了');
+      }
+      await TagRepository(db).reparentTag(id: tag.id, parentId: newParent?.id);
+      final newPath = newParent == null ? tag.name : '${newParent.name}/${tag.name}';
+      result.diff.add(AgentDiffLine('标签移动', oldPath, newPath));
+      if (recordUndo) {
+        result.undo.add({'do': 'tag.move', 'id': tag.id, 'old_parent_id': tag.parentId});
+      }
+      return;
+
+    case 'tag.delete':
+      final rawTag = change['tag'] as String;
+      final targetName = change['move_to'] as String?;
+      final all = await _activeTags(db, ledgerId);
+      final tag = _findTag(all, rawTag);
+      if (tag == null) throw AgentActionException('找不到标签「$rawTag」');
+      Tag? target;
+      if (targetName != null) {
+        target = _findTag(all, targetName);
+        if (target == null) throw AgentActionException('找不到标签「$targetName」');
+      }
+      final treeIds = [tag.id, for (final t in all) if (t.parentId == tag.id) t.id];
+      final affected = await _billsWithTags(db, treeIds);
+      final path = _tagPath(all, tag);
+      final targetPath = target == null ? '' : _tagPath(all, target);
+      if (target != null) {
+        await TagRepository(db).mergeTag(fromId: tag.id, toId: target.id);
+      } else {
+        await TagRepository(db).deleteTag(tag.id);
+      }
+      result.tagBills.addAll(affected);
+      result.diff.add(AgentDiffLine(
+        '删除标签',
+        affected.isEmpty ? path : '$path（${affected.length} 笔账单）',
+        target != null ? '账单加到 $targetPath' : '删除',
+      ));
+      result.hasDelete = true;
+      return;
+
+    case 'account.add':
+      final name = change['name'] as String;
+      final kind = AccountKind.values.byName(change['kind'] as String);
+      final id = await AccountRepository(db).createAccount(
+        ledgerId: ledgerId,
+        name: name,
+        kind: kind,
+      );
+      result.diff.add(AgentDiffLine('新建账户', '', name));
+      if (recordUndo) result.undo.add({'do': 'account.add', 'id': id});
+      return;
+
+    case 'account.update':
+      final rawAccount = change['account'] as String;
+      final all = await _activeAccounts(db, ledgerId);
+      final account = _findAccount(all, rawAccount);
+      if (account == null) throw AgentActionException('找不到账户「$rawAccount」');
+      final newName = change.containsKey('name') ? change['name'] as String : account.name;
+      final newKind = change.containsKey('kind')
+          ? AccountKind.values.byName(change['kind'] as String)
+          : account.kind;
+      final newArchived = change.containsKey('archived')
+          ? change['archived'] as bool
+          : account.archived;
+      final nameChanged = newName != account.name;
+      final kindChanged = newKind != account.kind;
+      final archivedChanged = newArchived != account.archived;
+      if (!nameChanged && !kindChanged && !archivedChanged) {
+        throw AgentActionException('账户「${account.name}」没有需要修改的内容');
+      }
+      final repo = AccountRepository(db);
+      if (nameChanged || kindChanged) {
+        await repo.updateAccount(
+          id: account.id,
+          name: newName,
+          kind: newKind,
+          note: account.note,
+          memberId: account.memberId,
+          initialBalanceCents: account.initialBalance,
+        );
+      }
+      if (archivedChanged) await repo.setArchived(account.id, newArchived);
+      if (nameChanged && !kindChanged && !archivedChanged) {
+        result.diff.add(AgentDiffLine('账户改名', account.name, newName));
+      } else if (kindChanged && !nameChanged && !archivedChanged) {
+        result.diff.add(AgentDiffLine(
+          '账户类型',
+          _accountKindLabels[account.kind] ?? account.kind.name,
+          _accountKindLabels[newKind] ?? newKind.name,
+        ));
+      } else if (archivedChanged && !nameChanged && !kindChanged) {
+        result.diff.add(AgentDiffLine(
+          newArchived ? '停用账户' : '启用账户',
+          account.name,
+          newArchived ? '停用' : '启用',
+        ));
+      } else {
+        String describe(String name, AccountKind kind, bool archived) {
+          final label = _accountKindLabels[kind] ?? kind.name;
+          return archived ? '$name · $label · 停用' : '$name · $label';
+        }
+
+        result.diff.add(AgentDiffLine(
+          '修改账户',
+          describe(account.name, account.kind, account.archived),
+          describe(newName, newKind, newArchived),
+        ));
+      }
+      if (recordUndo) {
+        result.undo.add({
+          'do': 'account.update',
+          'id': account.id,
+          'old': {
+            'name': account.name,
+            'kind': account.kind.name,
+            'note': account.note,
+            'member_id': account.memberId,
+            'initial_balance': account.initialBalance,
+            'archived': account.archived,
+          },
+        });
+      }
+      return;
+
+    case 'account.delete':
+      final rawAccount = change['account'] as String;
+      final targetName = change['move_to'] as String?;
+      final all = await _activeAccounts(db, ledgerId);
+      final account = _findAccount(all, rawAccount);
+      if (account == null) throw AgentActionException('找不到账户「$rawAccount」');
+      Account? target;
+      if (targetName != null) {
+        target = _findAccount(all, targetName);
+        if (target == null) throw AgentActionException('找不到账户「$targetName」');
+      }
+      final repo = AccountRepository(db);
+      final bills = await _billsUsingAccount(db, ledgerId, account);
+      final rules = await repo.countRulesUsingAccount(account.id);
+      if ((bills.isNotEmpty || rules > 0) && target == null) {
+        final parts = <String>[
+          if (bills.isNotEmpty) '${bills.length} 笔账单',
+          if (rules > 0) '$rules 条周期规则',
+        ];
+        throw AgentActionException(
+          '账户「${account.name}」还有 ${parts.join('、')}在使用，请给 move_to 指定要迁移到的账户',
+        );
+      }
+      if (target != null) {
+        await repo.migrateAccount(fromId: account.id, toId: target.id);
+        for (final b in bills) {
+          result.accountBills.add(b.id);
+        }
+      }
+      await repo.deleteAccount(account.id);
+      result.diff.add(AgentDiffLine(
+        '删除账户',
+        bills.isEmpty ? account.name : '${account.name}（${bills.length} 笔账单）',
+        target != null ? '账单移到 ${target.name}' : '删除',
+      ));
+      result.hasDelete = true;
+      return;
+
+    case 'budget.delete':
+      final period = change['period'] as String;
+      final rawCategory = change['category'] as String;
+      final allCats = await _activeCategories(db, ledgerId);
+      int? categoryId;
+      var categoryLabel = '总预算';
+      if (rawCategory.isNotEmpty) {
+        final cat = _findCategory(allCats, kind: CategoryKind.expense, raw: rawCategory) ??
+            _findCategory(allCats, kind: CategoryKind.income, raw: rawCategory);
+        if (cat == null) throw AgentActionException('找不到分类「$rawCategory」');
+        categoryId = cat.id;
+        categoryLabel = _categoryPath(allCats, cat);
+      }
+      final budgets = await _activeBudgets(db, ledgerId);
+      Budget? budget;
+      for (final b in budgets) {
+        if (b.period == period && b.categoryId == categoryId) {
+          budget = b;
+          break;
+        }
+      }
+      final periodLabel = period == BudgetPeriod.yearly.name ? '年度' : '月度';
+      if (budget == null) throw AgentActionException('找不到$periodLabel$categoryLabel预算');
+      await BudgetRepository(db).deleteBudget(budget.id);
+      result.diff.add(AgentDiffLine(
+        '删除预算',
+        '$periodLabel $categoryLabel ${formatCents(budget.amount, withSymbol: true)}',
+        '删除',
+      ));
+      result.hasDelete = true;
+      return;
+
+    case 'recurring.add': {
+      final title = change['title'] as String;
+      final type = BillType.values.byName(change['type'] as String);
+      final frequency = RecurringFrequency.values.byName(change['frequency'] as String);
+      final everyN = change['every_n'] as int;
+      final startDate = _parseStoredDate(change['start_date']);
+      final endDate = change['end_date'] == null ? null : _parseStoredDate(change['end_date']);
+      final amount = change['amount_cents'] as int;
+      final allCats = await _activeCategories(db, ledgerId);
+      int? categoryId;
+      final rawCategory = change['category'] as String;
+      if (rawCategory.isNotEmpty) {
+        final cat = _findCategoryForBillType(allCats, type, rawCategory);
+        if (cat == null) throw AgentActionException('找不到分类「$rawCategory」');
+        categoryId = cat.id;
+      }
+      Account? account;
+      final rawAccount = change['account'] as String;
+      if (rawAccount.isNotEmpty) {
+        account = _findAccount(await _activeAccounts(db, ledgerId), rawAccount);
+        if (account == null) throw AgentActionException('找不到账户「$rawAccount」');
+      }
+      final tagIds = await _resolveTagIdsForChange(
+        db,
+        ledgerId,
+        (change['tags'] as List?)?.cast<String>() ?? const [],
+      );
+      final rule = await RecurringRepository(db).createRule(
+        ledgerId: ledgerId,
+        frequency: frequency,
+        everyN: everyN,
+        startDate: startDate,
+        endDate: endDate,
+        type: type,
+        amountCents: amount,
+        categoryId: categoryId,
+        account: account?.name ?? '',
+        accountId: account?.id,
+        note: change['note'] as String,
+        merchant: change['merchant'] as String,
+        title: title,
+        tagIds: tagIds,
+      );
+      result.diff.add(AgentDiffLine(
+        '新建周期记账',
+        '',
+        _recurringSummary(title, frequency, everyN, startDate, amount),
+      ));
+      if (recordUndo) result.undo.add({'do': 'recurring.add', 'id': rule.id});
+      return;
+    }
+
+    case 'recurring.update': {
+      final rule = await _findRuleByTitle(db, ledgerId, change['rule'] as String);
+      final newTitle = change.containsKey('title') ? change['title'] as String : rule.title;
+      final newAmount =
+          change.containsKey('amount_cents') ? change['amount_cents'] as int : rule.amount;
+      final newType = change.containsKey('type')
+          ? BillType.values.byName(change['type'] as String)
+          : rule.type;
+      final newFrequency = change.containsKey('frequency')
+          ? RecurringFrequency.values.byName(change['frequency'] as String)
+          : rule.frequency;
+      final newEveryN = change.containsKey('every_n') ? change['every_n'] as int : rule.everyN;
+      final oldStart = dateOnly(rule.startDate);
+      final newStart =
+          change.containsKey('start_date') ? _parseStoredDate(change['start_date']) : oldStart;
+      final oldEnd = rule.endDate == null ? null : dateOnly(rule.endDate!);
+      final newEnd = change.containsKey('end_date')
+          ? (change['end_date'] == null ? null : _parseStoredDate(change['end_date']))
+          : oldEnd;
+      final allCats = await _activeCategories(db, ledgerId);
+      var newCategoryId = rule.categoryId;
+      if (change.containsKey('category')) {
+        final raw = change['category'] as String;
+        if (raw.isEmpty) {
+          newCategoryId = null;
+        } else {
+          final cat = _findCategoryForBillType(allCats, newType, raw);
+          if (cat == null) throw AgentActionException('找不到分类「$raw」');
+          newCategoryId = cat.id;
+        }
+      }
+      final allAccounts = await _activeAccounts(db, ledgerId);
+      var newAccountText = rule.account;
+      var newAccountId = rule.accountId;
+      if (change.containsKey('account')) {
+        final raw = change['account'] as String;
+        if (raw.isEmpty) {
+          newAccountText = '';
+          newAccountId = null;
+        } else {
+          final account = _findAccount(allAccounts, raw);
+          if (account == null) throw AgentActionException('找不到账户「$raw」');
+          newAccountText = account.name;
+          newAccountId = account.id;
+        }
+      }
+      final newNote = change.containsKey('note') ? change['note'] as String : rule.note;
+      final newMerchant =
+          change.containsKey('merchant') ? change['merchant'] as String : rule.merchant;
+      final oldTagIds = await _tagIdsFromUuids(db, rule.tagUuids);
+      final newTagIds = change.containsKey('tags')
+          ? await _resolveTagIdsForChange(
+              db,
+              ledgerId,
+              (change['tags'] as List?)?.cast<String>() ?? const [],
+            )
+          : oldTagIds;
+      final changed = newTitle != rule.title ||
+          newAmount != rule.amount ||
+          newType != rule.type ||
+          newFrequency != rule.frequency ||
+          newEveryN != rule.everyN ||
+          newStart != oldStart ||
+          newEnd != oldEnd ||
+          newCategoryId != rule.categoryId ||
+          newAccountText != rule.account ||
+          newAccountId != rule.accountId ||
+          newNote != rule.note ||
+          newMerchant != rule.merchant ||
+          !_sameIdSet(newTagIds, oldTagIds);
+      if (!changed) {
+        throw AgentActionException('周期记账「${rule.title}」没有需要修改的内容');
+      }
+      await RecurringRepository(db).updateRule(
+        id: rule.id,
+        enabled: null,
+        frequency: newFrequency,
+        everyN: newEveryN,
+        startDate: newStart,
+        endDate: newEnd,
+        type: newType,
+        amountCents: newAmount,
+        categoryId: newCategoryId,
+        account: newAccountText,
+        accountId: newAccountId,
+        note: newNote,
+        merchant: newMerchant,
+        title: newTitle,
+        memberId: rule.memberId,
+        tagIds: change.containsKey('tags') ? newTagIds : null,
+      );
+      result.diff.add(AgentDiffLine(
+        '修改周期记账',
+        _recurringSummary(rule.title, rule.frequency, rule.everyN, oldStart, rule.amount),
+        _recurringSummary(newTitle, newFrequency, newEveryN, newStart, newAmount),
+      ));
+      if (recordUndo) {
+        result.undo.add({
+          'do': 'recurring.update',
+          'id': rule.id,
+          'old': {
+            'title': rule.title,
+            'amount_cents': rule.amount,
+            'type': rule.type.name,
+            'frequency': rule.frequency.name,
+            'every_n': rule.everyN,
+            'start_date': occurrenceDateKey(oldStart),
+            'end_date': oldEnd == null ? null : occurrenceDateKey(oldEnd),
+            'category_id': rule.categoryId,
+            'account': rule.account,
+            'account_id': rule.accountId,
+            'note': rule.note,
+            'merchant': rule.merchant,
+            'member_id': rule.memberId,
+            'tag_ids': oldTagIds,
+            'enabled': rule.enabled,
+          },
+        });
+      }
+      return;
+    }
+
+    case 'recurring.pause':
+      final rule = await _findRuleByTitle(db, ledgerId, change['rule'] as String);
+      final paused = change['paused'] as bool;
+      final enabled = !paused;
+      if (rule.enabled == enabled) {
+        throw AgentActionException('周期记账「${rule.title}」已经${paused ? '暂停' : '启用'}了');
+      }
+      await RecurringRepository(db).setRuleEnabled(rule.id, enabled);
+      result.diff.add(AgentDiffLine(
+        paused ? '暂停周期记账' : '启用周期记账',
+        rule.title,
+        paused ? '暂停' : '启用',
+      ));
+      if (recordUndo) {
+        result.undo.add({'do': 'recurring.pause', 'id': rule.id, 'old_enabled': rule.enabled});
+      }
+      return;
+
+    case 'recurring.delete':
+      final rule = await _findRuleByTitle(db, ledgerId, change['rule'] as String);
+      await RecurringRepository(db).softDeleteRule(rule.id);
+      result.diff.add(AgentDiffLine(
+        '删除周期记账',
+        _recurringSummary(
+          rule.title,
+          rule.frequency,
+          rule.everyN,
+          dateOnly(rule.startDate),
+          rule.amount,
+        ),
+        '删除',
+      ));
+      result.hasDelete = true;
+      return;
+
+    case 'savings.add':
+      final name = change['name'] as String;
+      final target = change['target_cents'] as int;
+      final deadline = change['deadline'] == null ? null : _parseStoredDate(change['deadline']);
+      final id = await SavingsRepository(db).createGoal(
+        ledgerId: ledgerId,
+        name: name,
+        targetAmountCents: target,
+        deadline: deadline,
+        note: change['note'] as String,
+      );
+      result.diff.add(AgentDiffLine(
+        '新建存钱目标',
+        '',
+        _savingsSummary(name, target, deadline),
+      ));
+      if (recordUndo) result.undo.add({'do': 'savings.add', 'id': id});
+      return;
+
+    case 'savings.update':
+      final goal = await _findSavingsGoalByName(db, ledgerId, change['goal'] as String);
+      final newName = change.containsKey('name') ? change['name'] as String : goal.name;
+      final newTarget = change.containsKey('target_cents')
+          ? change['target_cents'] as int
+          : goal.targetAmount;
+      final oldDeadline = goal.deadline == null ? null : dateOnly(goal.deadline!);
+      final newDeadline = change.containsKey('deadline')
+          ? (change['deadline'] == null ? null : _parseStoredDate(change['deadline']))
+          : oldDeadline;
+      final newNote = change.containsKey('note') ? change['note'] as String : goal.note;
+      if (newName == goal.name &&
+          newTarget == goal.targetAmount &&
+          newDeadline == oldDeadline &&
+          newNote == goal.note) {
+        throw AgentActionException('存钱目标「${goal.name}」没有需要修改的内容');
+      }
+      await SavingsRepository(db).updateGoal(
+        id: goal.id,
+        name: newName,
+        targetAmountCents: newTarget,
+        deadline: newDeadline,
+        note: newNote,
+      );
+      result.diff.add(AgentDiffLine(
+        '修改存钱目标',
+        _savingsSummary(goal.name, goal.targetAmount, oldDeadline),
+        _savingsSummary(newName, newTarget, newDeadline),
+      ));
+      if (recordUndo) {
+        result.undo.add({
+          'do': 'savings.update',
+          'id': goal.id,
+          'old': {
+            'name': goal.name,
+            'target_cents': goal.targetAmount,
+            'deadline': oldDeadline == null ? null : occurrenceDateKey(oldDeadline),
+            'note': goal.note,
+          },
+        });
+      }
+      return;
+
+    case 'savings.delete':
+      final goal = await _findSavingsGoalByName(db, ledgerId, change['goal'] as String);
+      await SavingsRepository(db).deleteGoal(goal.id);
+      result.diff.add(AgentDiffLine(
+        '删除存钱目标',
+        _savingsSummary(
+          goal.name,
+          goal.targetAmount,
+          goal.deadline == null ? null : dateOnly(goal.deadline!),
+        ),
+        '删除',
+      ));
+      result.hasDelete = true;
+      return;
+
+    case 'item_type.add':
+      final name = change['name'] as String;
+      final id = await ItemRepository(db).createType(ledgerId: ledgerId, name: name);
+      result.diff.add(AgentDiffLine('新建物品类型', '', name));
+      if (recordUndo) result.undo.add({'do': 'item_type.add', 'id': id});
+      return;
+
+    case 'item_type.rename': {
+      final rawType = change['type'] as String;
+      final newName = change['name'] as String;
+      final type = _findItemType(await _activeItemTypes(db, ledgerId), rawType);
+      if (type == null) throw AgentActionException('找不到物品类型「$rawType」');
+      if (type.name == newName) throw AgentActionException('物品类型「$rawType」名字没有变化');
+      await ItemRepository(db).renameType(type.id, newName);
+      result.diff.add(AgentDiffLine('物品类型改名', type.name, newName));
+      if (recordUndo) {
+        result.undo.add({'do': 'item_type.rename', 'id': type.id, 'old': type.name});
+      }
+      return;
+    }
+
+    case 'item_type.delete': {
+      final rawType = change['type'] as String;
+      final type = _findItemType(await _activeItemTypes(db, ledgerId), rawType);
+      if (type == null) throw AgentActionException('找不到物品类型「$rawType」');
+      final affected = [
+        for (final item in await _activeItems(db, ledgerId))
+          if (item.typeId == type.id) item,
+      ];
+      await ItemRepository(db).deleteType(type.id);
+      result.diff.add(AgentDiffLine(
+        '删除物品类型',
+        affected.isEmpty ? type.name : '${type.name}（${affected.length} 个物品）',
+        affected.isEmpty ? '删除' : '物品变成未分类',
+      ));
+      result.hasDelete = true;
+      return;
+    }
+
+    case 'item.rename': {
+      final rawItem = change['item'] as String;
+      final newName = change['name'] as String;
+      final item = await _findActiveItemByName(db, ledgerId, rawItem);
+      if (item.name == newName) throw AgentActionException('物品「$rawItem」名字没有变化');
+      await ItemRepository(db).renameItem(item.id, newName);
+      result.diff.add(AgentDiffLine('物品改名', item.name, newName));
+      if (recordUndo) result.undo.add({'do': 'item.rename', 'id': item.id, 'old': item.name});
+      return;
+    }
+
+    case 'item.delete': {
+      final item = await _findActiveItemByName(db, ledgerId, change['item'] as String);
+      await ItemRepository(db).deleteItem(item.id);
+      result.diff.add(AgentDiffLine('删除物品', item.name, '删除'));
+      result.hasDelete = true;
+      return;
+    }
+
+    default:
+      throw AgentActionException('不支持的操作「$doName」');
+  }
+}
+
+// ---------------------------------------------------------------------------
+// 撤销
+// ---------------------------------------------------------------------------
+
+Future<bool> _undoConfigEntry(AppDatabase db, Map<String, dynamic> entry) async {
+  final doName = '${entry['do'] ?? ''}';
+  final id = (entry['id'] as num?)?.toInt();
+  if (id == null) return false;
+  switch (doName) {
+    case 'category.add':
+      final cat = await _categoryById(db, id);
+      if (cat == null) return true;
+      final children = await (db.select(db.categories)
+            ..where((c) => c.parentId.equals(id) & c.deletedAt.isNull()))
+          .get();
+      if (children.isNotEmpty) return false;
+      final rules = await (db.select(db.recurringRules)
+            ..where((r) => r.categoryId.equals(id) & r.deletedAt.isNull()))
+          .get();
+      if (rules.isNotEmpty) return false;
+      if (await CategoryRepository(db).countBillsUsingCategory(id) > 0) return false;
+      await CategoryRepository(db).softDeleteCategory(id);
+      return true;
+
+    case 'category.rename':
+      await CategoryRepository(db).updateCategory(id: id, name: entry['old'] as String);
+      return true;
+
+    case 'category.move':
+      await CategoryRepository(db).moveCategory(
+        id: id,
+        parentId: (entry['old_parent_id'] as num?)?.toInt(),
+      );
+      return true;
+
+    case 'category.hide':
+      await CategoryRepository(db).updateCategory(id: id, hidden: entry['old'] as bool);
+      return true;
+
+    case 'tag.add':
+      final tag = await _tagById(db, id);
+      if (tag == null) return true;
+      final children = await (db.select(db.tags)
+            ..where((t) => t.parentId.equals(id) & t.deletedAt.isNull()))
+          .get();
+      if (children.isNotEmpty) return false;
+      final links = await (db.select(db.billTags)
+            ..where((bt) => bt.tagId.equals(id) & bt.deletedAt.isNull()))
+          .get();
+      if (links.isNotEmpty) return false;
+      await TagRepository(db).deleteTag(id);
+      return true;
+
+    case 'tag.rename':
+      await TagRepository(db).renameTag(id: id, name: entry['old'] as String);
+      return true;
+
+    case 'tag.move':
+      await TagRepository(db).reparentTag(
+        id: id,
+        parentId: (entry['old_parent_id'] as num?)?.toInt(),
+      );
+      return true;
+
+    case 'account.add':
+      final repo = AccountRepository(db);
+      final account = await repo.getAccount(id);
+      if (account == null) return true;
+      if (await repo.countBillsUsingAccount(id) > 0) return false;
+      if (await repo.countRulesUsingAccount(id) > 0) return false;
+      await repo.deleteAccount(id);
+      return true;
+
+    case 'account.update':
+      final old = Map<String, dynamic>.from(entry['old'] as Map);
+      final repo = AccountRepository(db);
+      await repo.updateAccount(
+        id: id,
+        name: old['name'] as String,
+        kind: AccountKind.values.byName(old['kind'] as String),
+        note: old['note'] as String? ?? '',
+        memberId: (old['member_id'] as num?)?.toInt(),
+        initialBalanceCents: (old['initial_balance'] as num?)?.toInt() ?? 0,
+      );
+      await repo.setArchived(id, old['archived'] as bool? ?? false);
+      return true;
+
+    case 'recurring.add':
+      final rule = await RecurringRepository(db).getRule(id);
+      if (rule == null) return true;
+      final bills = await (db.select(db.bills)..where((b) => b.recurringRuleId.equals(id))).get();
+      if (bills.isNotEmpty) return false;
+      await RecurringRepository(db).softDeleteRule(id);
+      return true;
+
+    case 'recurring.update':
+      final old = Map<String, dynamic>.from(entry['old'] as Map);
+      await RecurringRepository(db).updateRule(
+        id: id,
+        enabled: old['enabled'] as bool?,
+        frequency: RecurringFrequency.values.byName(old['frequency'] as String),
+        everyN: old['every_n'] as int,
+        startDate: _parseStoredDate(old['start_date']),
+        endDate: old['end_date'] == null ? null : _parseStoredDate(old['end_date']),
+        type: BillType.values.byName(old['type'] as String),
+        amountCents: old['amount_cents'] as int,
+        categoryId: (old['category_id'] as num?)?.toInt(),
+        account: old['account'] as String? ?? '',
+        accountId: (old['account_id'] as num?)?.toInt(),
+        note: old['note'] as String? ?? '',
+        merchant: old['merchant'] as String? ?? '',
+        title: old['title'] as String? ?? '',
+        memberId: (old['member_id'] as num?)?.toInt(),
+        tagIds: [
+          for (final x in old['tag_ids'] as List? ?? const []) (x as num).toInt(),
+        ],
+      );
+      return true;
+
+    case 'recurring.pause':
+      await RecurringRepository(db).setRuleEnabled(id, entry['old_enabled'] as bool);
+      return true;
+
+    case 'savings.add':
+      final goal = await (db.select(db.savingsGoals)
+            ..where((g) => g.id.equals(id) & g.deletedAt.isNull()))
+          .getSingleOrNull();
+      if (goal == null) return true;
+      final entries = await (db.select(db.savingsEntries)
+            ..where((e) => e.goalId.equals(id) & e.deletedAt.isNull()))
+          .get();
+      if (entries.isNotEmpty) return false;
+      await SavingsRepository(db).deleteGoal(id);
+      return true;
+
+    case 'savings.update':
+      final old = Map<String, dynamic>.from(entry['old'] as Map);
+      await SavingsRepository(db).updateGoal(
+        id: id,
+        name: old['name'] as String,
+        targetAmountCents: old['target_cents'] as int,
+        deadline: old['deadline'] == null ? null : _parseStoredDate(old['deadline']),
+        note: old['note'] as String? ?? '',
+      );
+      return true;
+
+    case 'item_type.add':
+      final type = await (db.select(db.itemTypes)
+            ..where((t) => t.id.equals(id) & t.deletedAt.isNull()))
+          .getSingleOrNull();
+      if (type == null) return true;
+      final items = await (db.select(db.items)
+            ..where((i) => i.typeId.equals(id) & i.deletedAt.isNull()))
+          .get();
+      if (items.isNotEmpty) return false;
+      await ItemRepository(db).deleteType(id);
+      return true;
+
+    case 'item_type.rename':
+      await ItemRepository(db).renameType(id, entry['old'] as String);
+      return true;
+
+    case 'item.rename':
+      await ItemRepository(db).renameItem(id, entry['old'] as String);
+      return true;
+
+    default:
+      return false;
+  }
+}
+
+// ---------------------------------------------------------------------------
+// 查询辅助：每次都查当时的数据库
+// ---------------------------------------------------------------------------
+
+Future<int> _defaultLedgerId(AppDatabase db) async {
+  final ledger = await LedgerRepository(db).getDefaultLedger();
+  return ledger.id;
+}
+
+Future<List<Category>> _activeCategories(AppDatabase db, int ledgerId) {
+  return (db.select(db.categories)
+        ..where((c) => c.ledgerId.equals(ledgerId) & c.deletedAt.isNull())
+        ..orderBy([
+          (c) => OrderingTerm.asc(c.sort),
+          (c) => OrderingTerm.asc(c.id),
+        ]))
+      .get();
+}
+
+Future<List<Tag>> _activeTags(AppDatabase db, int ledgerId) {
+  return (db.select(db.tags)
+        ..where((t) => t.ledgerId.equals(ledgerId) & t.deletedAt.isNull())
+        ..orderBy([
+          (t) => OrderingTerm.asc(t.sort),
+          (t) => OrderingTerm.asc(t.id),
+        ]))
+      .get();
+}
+
+Future<List<Account>> _activeAccounts(AppDatabase db, int ledgerId) {
+  return (db.select(db.accounts)
+        ..where((a) => a.ledgerId.equals(ledgerId) & a.deletedAt.isNull())
+        ..orderBy([
+          (a) => OrderingTerm.asc(a.sort),
+          (a) => OrderingTerm.asc(a.id),
+        ]))
+      .get();
+}
+
+Future<Category?> _categoryById(AppDatabase db, int id) {
+  return (db.select(db.categories)..where((c) => c.id.equals(id) & c.deletedAt.isNull()))
+      .getSingleOrNull();
+}
+
+Future<Tag?> _tagById(AppDatabase db, int id) {
+  return (db.select(db.tags)..where((t) => t.id.equals(id) & t.deletedAt.isNull()))
+      .getSingleOrNull();
+}
+
+Category? _categoryInList(List<Category> all, int id) {
+  for (final c in all) {
+    if (c.id == id) return c;
+  }
+  return null;
+}
+
+Tag? _tagInList(List<Tag> all, int id) {
+  for (final t in all) {
+    if (t.id == id) return t;
+  }
+  return null;
+}
+
+List<String> _splitPath(String raw) => raw
+    .trim()
+    .replaceAll('／', '/')
+    .split('/')
+    .map((s) => s.trim())
+    .where((s) => s.isNotEmpty)
+    .toList();
+
+Category? _findCategory(List<Category> all, {required CategoryKind kind, required String raw}) {
+  final parts = _splitPath(raw);
+  if (parts.isEmpty || parts.length > 2) return null;
+  final scoped = [for (final c in all) if (c.kind == kind) c];
+  if (parts.length == 2) {
+    for (final top in scoped) {
+      if (top.parentId != null || top.name != parts[0]) continue;
+      for (final child in scoped) {
+        if (child.parentId == top.id && child.name == parts[1]) return child;
+      }
+    }
+    return null;
+  }
+  for (final c in scoped) {
+    if (c.parentId == null && c.name == parts[0]) return c;
+  }
+  final children = [for (final c in scoped) if (c.parentId != null && c.name == parts[0]) c];
+  return children.length == 1 ? children.first : null;
+}
+
+Category? _findTopCategory(List<Category> all, {required CategoryKind kind, required String name}) {
+  final wanted = name.trim().replaceAll('／', '/');
+  for (final c in all) {
+    if (c.kind == kind && c.parentId == null && c.name == wanted) return c;
+  }
+  return null;
+}
+
+String _categoryPath(List<Category> all, Category cat) {
+  if (cat.parentId == null) return cat.name;
+  final parent = _categoryInList(all, cat.parentId!);
+  return parent == null ? cat.name : '${parent.name}/${cat.name}';
+}
+
+Tag? _findTag(List<Tag> all, String raw) {
+  final parts = _splitPath(raw);
+  if (parts.isEmpty || parts.length > 2) return null;
+  if (parts.length == 2) {
+    for (final top in all) {
+      if (top.parentId != null || top.name != parts[0]) continue;
+      for (final child in all) {
+        if (child.parentId == top.id && child.name == parts[1]) return child;
+      }
+    }
+    return null;
+  }
+  for (final t in all) {
+    if (t.parentId == null && t.name == parts[0]) return t;
+  }
+  final children = [for (final t in all) if (t.parentId != null && t.name == parts[0]) t];
+  return children.length == 1 ? children.first : null;
+}
+
+Tag? _findTopTag(List<Tag> all, String name) {
+  final wanted = name.trim().replaceAll('／', '/');
+  for (final t in all) {
+    if (t.parentId == null && t.name == wanted) return t;
+  }
+  return null;
+}
+
+String _tagPath(List<Tag> all, Tag tag) {
+  if (tag.parentId == null) return tag.name;
+  final parent = _tagInList(all, tag.parentId!);
+  return parent == null ? tag.name : '${parent.name}/${tag.name}';
+}
+
+Account? _findAccount(List<Account> all, String raw) {
+  final name = raw.trim();
+  for (final a in all) {
+    if (a.name == name) return a;
+  }
+  return null;
+}
+
+Future<List<Bill>> _billsUsingAccount(AppDatabase db, int ledgerId, Account account) {
+  return (db.select(db.bills)
+        ..where(
+          (b) =>
+              b.ledgerId.equals(ledgerId) &
+              b.deletedAt.isNull() &
+              (b.accountId.equals(account.id) |
+                  (b.accountId.isNull() & b.account.equals(account.name))),
+        ))
+      .get();
+}
+
+Future<Set<int>> _billsWithTags(AppDatabase db, List<int> tagIds) async {
+  if (tagIds.isEmpty) return {};
+  final links = await (db.select(db.billTags)
+        ..where((bt) => bt.tagId.isIn(tagIds) & bt.deletedAt.isNull()))
+      .get();
+  final billIds = {for (final l in links) l.billId};
+  if (billIds.isEmpty) return {};
+  final bills = await (db.select(db.bills)
+        ..where((b) => b.id.isIn(billIds) & b.deletedAt.isNull()))
+      .get();
+  return {for (final b in bills) b.id};
+}
+
+Future<List<Budget>> _activeBudgets(AppDatabase db, int ledgerId) {
+  return (db.select(db.budgets)
+        ..where((b) => b.ledgerId.equals(ledgerId) & b.deletedAt.isNull())
+        ..orderBy([
+          (b) => OrderingTerm.asc(b.sort),
+          (b) => OrderingTerm.asc(b.id),
+        ]))
+      .get();
+}
+
+Future<List<RecurringRule>> _activeRules(AppDatabase db, int ledgerId) async {
+  final rules = await RecurringRepository(db).getRules();
+  return [for (final r in rules) if (r.ledgerId == ledgerId) r];
+}
+
+Future<List<SavingsGoal>> _activeGoals(AppDatabase db, int ledgerId) {
+  return (db.select(db.savingsGoals)
+        ..where((g) =>
+            g.ledgerId.equals(ledgerId) &
+            g.deletedAt.isNull() &
+            g.archived.equals(false))
+        ..orderBy([
+          (g) => OrderingTerm.asc(g.sort),
+          (g) => OrderingTerm.asc(g.id),
+        ]))
+      .get();
+}
+
+Future<List<ItemType>> _activeItemTypes(AppDatabase db, int ledgerId) {
+  return (db.select(db.itemTypes)
+        ..where((t) => t.ledgerId.equals(ledgerId) & t.deletedAt.isNull())
+        ..orderBy([
+          (t) => OrderingTerm.asc(t.sort),
+          (t) => OrderingTerm.asc(t.id),
+        ]))
+      .get();
+}
+
+Future<List<Item>> _activeItems(AppDatabase db, int ledgerId) {
+  return (db.select(db.items)
+        ..where((i) =>
+            i.ledgerId.equals(ledgerId) &
+            i.deletedAt.isNull() &
+            i.archived.equals(false))
+        ..orderBy([
+          (i) => OrderingTerm.asc(i.sort),
+          (i) => OrderingTerm.desc(i.purchasedAt),
+          (i) => OrderingTerm.desc(i.id),
+        ]))
+      .get();
+}
+
+String _budgetCategoryLabel(List<Category> cats, int? categoryId) {
+  if (categoryId == null) return '';
+  final cat = _categoryInList(cats, categoryId);
+  return cat == null ? '已删除分类' : _categoryPath(cats, cat);
+}
+
+String _ruleCategoryPath(List<Category> cats, int? categoryId) {
+  if (categoryId == null) return '';
+  final cat = _categoryInList(cats, categoryId);
+  return cat == null ? '' : _categoryPath(cats, cat);
+}
+
+String _ruleAccountName(RecurringRule rule, Map<int, Account> accountById) {
+  final text = rule.account.trim();
+  if (text.isNotEmpty) return text;
+  final id = rule.accountId;
+  return id == null ? '' : (accountById[id]?.name ?? '');
+}
+
+String _nextOccurrenceKey(RecurringRule rule, DateTime today) {
+  final start = dateOnly(rule.startDate);
+  final end = rule.endDate == null ? null : dateOnly(rule.endDate!);
+  if (end != null && today.isAfter(end)) return '';
+  final lastGenerated = rule.lastOccurrence?.trim() ?? '';
+  const maxSteps = 200000;
+  final everyN = rule.everyN < 1 ? 1 : rule.everyN;
+  for (var index = 0; index < maxSteps; index++) {
+    final occ = recurringOccurrenceAt(
+      frequency: rule.frequency,
+      everyN: everyN,
+      startDate: start,
+      index: index,
+    );
+    if (occ.isBefore(today)) continue;
+    if (end != null && occ.isAfter(end)) return '';
+    final key = occurrenceDateKey(occ);
+    if (lastGenerated.isNotEmpty && key.compareTo(lastGenerated) <= 0) continue;
+    return key;
+  }
+  return '';
+}
+
+Future<RecurringRule> _findRuleByTitle(AppDatabase db, int ledgerId, String title) async {
+  final rules = await _activeRules(db, ledgerId);
+  final matches = [for (final r in rules) if (r.title == title) r];
+  if (matches.isEmpty) throw AgentActionException('找不到周期记账「$title」');
+  if (matches.length > 1) {
+    throw AgentActionException('有 ${matches.length} 条叫「$title」的周期记账，请说清楚是哪一条');
+  }
+  return matches.single;
+}
+
+Future<SavingsGoal> _findSavingsGoalByName(AppDatabase db, int ledgerId, String name) async {
+  final goals = await _activeGoals(db, ledgerId);
+  final matches = [for (final g in goals) if (g.name == name) g];
+  if (matches.isEmpty) throw AgentActionException('找不到存钱目标「$name」');
+  if (matches.length > 1) {
+    throw AgentActionException('有 ${matches.length} 个叫「$name」的存钱目标，请说清楚是哪一个');
+  }
+  return matches.single;
+}
+
+ItemType? _findItemType(List<ItemType> all, String name) {
+  for (final t in all) {
+    if (t.name == name) return t;
+  }
+  return null;
+}
+
+Future<Item> _findActiveItemByName(AppDatabase db, int ledgerId, String name) async {
+  final items = await _activeItems(db, ledgerId);
+  final matches = [for (final i in items) if (i.name == name) i];
+  if (matches.isEmpty) throw AgentActionException('找不到物品「$name」');
+  if (matches.length > 1) {
+    throw AgentActionException('有 ${matches.length} 个叫「$name」的物品，请说清楚是哪一个');
+  }
+  return matches.single;
+}
+
+Category? _findCategoryForBillType(List<Category> all, BillType type, String raw) {
+  final preferred = type == BillType.income ? CategoryKind.income : CategoryKind.expense;
+  final other = preferred == CategoryKind.expense ? CategoryKind.income : CategoryKind.expense;
+  return _findCategory(all, kind: preferred, raw: raw) ??
+      _findCategory(all, kind: other, raw: raw);
+}
+
+Future<List<int>> _resolveTagIdsForChange(
+  AppDatabase db,
+  int ledgerId,
+  List<String> raws,
+) async {
+  if (raws.isEmpty) return const [];
+  final all = await _activeTags(db, ledgerId);
+  final ids = <int>[];
+  for (final raw in raws) {
+    final tag = _findTag(all, raw);
+    if (tag == null) throw AgentActionException('找不到标签「$raw」');
+    if (!ids.contains(tag.id)) ids.add(tag.id);
+  }
+  return ids;
+}
+
+Future<List<int>> _tagIdsFromUuids(AppDatabase db, String raw) async {
+  List<String> uuids;
+  try {
+    final decoded = jsonDecode(raw);
+    if (decoded is! List) return const [];
+    uuids = [for (final item in decoded) '${item ?? ''}'];
+  } catch (_) {
+    return const [];
+  }
+  uuids = [for (final u in uuids) if (u.isNotEmpty) u];
+  if (uuids.isEmpty) return const [];
+  final tags = await (db.select(db.tags)
+        ..where((t) => t.uuid.isIn(uuids) & t.deletedAt.isNull()))
+      .get();
+  final byUuid = {for (final t in tags) t.uuid: t.id};
+  return [
+    for (final u in uuids)
+      if (byUuid[u] != null) byUuid[u]!,
+  ];
+}
+
+bool _sameIdSet(List<int> a, List<int> b) {
+  if (a.length != b.length) return false;
+  final set = a.toSet();
+  for (final id in b) {
+    if (!set.contains(id)) return false;
+  }
+  return true;
+}
+
+DateTime _parseStoredDate(Object? raw) => _parseDate(raw, '日期');
+
+String _recurringFrequencyText(
+  RecurringFrequency frequency,
+  int everyN,
+  DateTime startDate,
+) {
+  final start = dateOnly(startDate);
+  switch (frequency) {
+    case RecurringFrequency.daily:
+      return everyN == 1 ? '每天' : '每 $everyN 天';
+    case RecurringFrequency.weekly:
+      const weekdays = ['一', '二', '三', '四', '五', '六', '日'];
+      final weekday = weekdays[start.weekday - 1];
+      return everyN == 1 ? '每周$weekday' : '每 $everyN 周（周$weekday）';
+    case RecurringFrequency.monthly:
+      final base = everyN == 1 ? '每月' : '每 $everyN 个月';
+      return '$base ${start.day} 日';
+    case RecurringFrequency.yearly:
+      final base = everyN == 1 ? '每年' : '每 $everyN 年';
+      return '$base ${start.month} 月 ${start.day} 日';
+  }
+}
+
+String _recurringSummary(
+  String title,
+  RecurringFrequency frequency,
+  int everyN,
+  DateTime startDate,
+  int amountCents,
+) =>
+    '$title · ${_recurringFrequencyText(frequency, everyN, startDate)} · '
+    '${formatCents(amountCents, withSymbol: true)}';
+
+String _savingsSummary(String name, int targetCents, DateTime? deadline) {
+  final base = '$name ${formatCents(targetCents, withSymbol: true)}';
+  if (deadline == null) return base;
+  return '$base · 截止 ${occurrenceDateKey(dateOnly(deadline))}';
+}

@@ -1,0 +1,10 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64" width="64" height="64" role="img" aria-label="其他账户">
+  <title>其他账户</title>
+  <circle cx="32" cy="32" r="30" fill="var(--account-bg, #C9D7F8)"/>
+  <g stroke="var(--stroke, #4A3F3A)" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round">
+    <path d="M13 27.500L32 15l19 12.500z" fill="#FFFDF8"/>
+    <path d="M18 31v12M27.500 31v12M36.500 31v12M46 31v12" fill="none" stroke-width="3.200"/>
+    <rect x="12" y="44" width="40" height="5.500" rx="2.500" fill="#FFFDF8"/>
+    <circle cx="32" cy="22.800" r="1.500" fill="#4A3F3A" stroke="none"/>
+  </g>
+</svg>

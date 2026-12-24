@@ -1,0 +1,11 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64" width="64" height="64" role="img" aria-label="数码">
+  <title>数码</title>
+  <circle cx="32" cy="32" r="30" fill="var(--candy-2, #9EE6CF)"/>
+  <g stroke="var(--stroke, #4A3F3A)" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round">
+    <rect x="19" y="10" width="26" height="44" rx="7" fill="#FFFDF8"/>
+    <rect x="23" y="15" width="18" height="30" rx="3.5" fill="var(--candy-4, #C9B6FF)" stroke-width="2.2"/>
+    <path d="M29 48.5h6" fill="none" stroke-width="2.2"/>
+    <g fill="#4A3F3A" stroke="none"><circle cx="28" cy="28" r="1.5"/><circle cx="36" cy="28" r="1.5"/></g>
+    <path d="M30 31.5q2 2 4 0" fill="none" stroke-width="2.1"/>
+  </g>
+</svg>

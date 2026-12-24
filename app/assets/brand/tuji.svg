@@ -1,0 +1,38 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 100 100" width="100" height="100" role="img" aria-label="图记：扒着账单的团子和一颗橙子">
+  <title>图记：扒着账单的团子和一颗橙子</title>
+  <defs>
+  <clipPath id="k">
+  <circle cx="50" cy="50" r="49"/>
+  </clipPath>
+  </defs>
+  <circle cx="50" cy="50" r="49" fill="var(--primary, #FF8A80)"/>
+  <g clip-path="url(#k)">
+  <g transform="translate(47 24) scale(0.9)" stroke="#5C3B28" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round">
+  <path d="M0 2C0-2 .4-5 1.6-8" fill="none" stroke-width="3"/>
+  <path d="M1.5-6.5C4-16 12-19 19.5-16.5C18-8.5 10.5-3.5 1.5-6.5Z" fill="#8ED873"/>
+  <path d="M.5-5C-1.5-12.5-8.5-15-14.5-13C-13-6-6.5-2.5 .5-5Z" fill="#A5E58B"/>
+  </g>
+  <path d="M48 23C71 23 83 39 83 56C83 74 70 84 48 84C26 84 13 74 13 56C13 39 25 23 48 23Z" fill="#FFFDF8" stroke="#5C3B28" stroke-width="3"/>
+  <ellipse cx="30" cy="36" rx="8" ry="4.5" transform="rotate(-32 30 36)" fill="#FFF0DC"/>
+  <ellipse cx="32" cy="47.5" rx="5.8" ry="6.5" fill="#4A2E1F"/>
+  <circle cx="34.09" cy="45.06" r="2.2" fill="#fff"/>
+  <circle cx="29.97" cy="50.11" r="1.04" fill="#fff"/>
+  <ellipse cx="64" cy="47.5" rx="5.8" ry="6.5" fill="#4A2E1F"/>
+  <circle cx="66.09" cy="45.06" r="2.2" fill="#fff"/>
+  <circle cx="61.97" cy="50.11" r="1.04" fill="#fff"/>
+  <ellipse cx="21" cy="56.5" rx="5.5" ry="3.4" fill="#FF9F9B" opacity=".75"/>
+  <ellipse cx="75" cy="56.5" rx="5.5" ry="3.4" fill="#FF9F9B" opacity=".75"/>
+  <path d="M41.6 52.5q3.2 4.32 6.4 0q3.2 4.32 6.4 0" fill="none" stroke="#5C3B28" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round"/>
+  <g transform="rotate(-3 50 80)">
+  <rect x="14" y="64" width="70" height="46" rx="13" fill="#FFF3DD" stroke="#5C3B28" stroke-width="3"/>
+  <path d="M40 79.5H56M40 87.5H51" stroke="#E3C3A0" stroke-width="4" stroke-linecap="round"/>
+  </g>
+  <path transform="translate(30 82.5)" d="M-3.8 -4.75L0 0L3.8 -4.75M0 0V5.7M-3.42 1.71H3.42" fill="none" stroke="#FF8A3C" stroke-width="3" stroke-linecap="round" stroke-linejoin="round"/>
+  <circle cx="69.5" cy="80.5" r="8" fill="#FFA62B" stroke="#5C3B28" stroke-width="2.6"/>
+  <path d="M65.1 79.3Q65.9 76.1 69.1 75.54" fill="none" stroke="#FFD58F" stroke-width="1.92" stroke-linecap="round"/>
+  <path d="M69.5 73C70.3 67.3 75.5 66.1 78.7 68.5C77.5 72.5 73.5 74.1 69.5 73Z" fill="#8ED873" stroke="#5C3B28" stroke-width="2" stroke-linejoin="round"/>
+  <ellipse cx="29" cy="65.5" rx="6.5" ry="5.4" transform="rotate(-8 29 65.5)" fill="#FFFDF8" stroke="#5C3B28" stroke-width="2.4"/>
+  <ellipse cx="56" cy="64" rx="6.5" ry="5.4" transform="rotate(2 56 64)" fill="#FFFDF8" stroke="#5C3B28" stroke-width="2.4"/>
+  </g>
+  <path transform="translate(87 33) scale(0.9)" d="M0-6Q.8-.8 6 0Q.8 .8 0 6Q-.8 .8-6 0Q-.8-.8 0-6Z" fill="#FFE59A"/>
+</svg>

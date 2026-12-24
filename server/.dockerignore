@@ -1,0 +1,9 @@
+deploy*.sh
+ledgerd
+ledgerd.*
+ledger-ocr
+ocr
+*.test
+*.log
+data
+ai.env

@@ -1,0 +1,10 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64" width="64" height="64" role="img" aria-label="正餐">
+  <title>正餐</title>
+  <circle cx="32" cy="32" r="30" fill="var(--candy-1, #FFD98E)"/>
+  <g stroke="var(--stroke, #4A3F3A)" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round">
+    <path d="M19 31c0-6.5 5.5-11 13-11s13 4.5 13 11z" fill="#FFFDF8"/>
+    <path d="M13 31h38c0 10.5-8 17-19 17s-19-6.5-19-17z" fill="#FFFDF8"/>
+    <g fill="#4A3F3A" stroke="none"><circle cx="26.5" cy="39" r="1.6"/><circle cx="37.5" cy="39" r="1.6"/></g>
+    <path d="M29.7 42q2.3 2.4 4.6 0" fill="none" stroke-width="2.2"/>
+  </g>
+</svg>

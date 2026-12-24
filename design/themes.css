@@ -1,0 +1,191 @@
+/*
+ * 橙团记账 · 主题配色规范 v1
+ *
+ * 用法：给 <html> 或任意容器加 data-theme="<id>" 即可整套切换（即使只是局部预览）。
+ *
+ * 主题列表
+ *   cream-strawberry  奶油草莓（默认 · 浅色）
+ *   matcha-milk       抹茶牛奶（浅色）
+ *   blueberry-soda    蓝莓苏打（浅色）
+ *   taro-milk-tea     香芋奶茶（浅色）
+ *   peach-oolong      蜜桃乌龙（浅色）
+ *   starlight-cocoa   星夜可可（深色）
+ *
+ * 图标接入方式（重要）
+ *   图标 SVG 的底色写的是 var(--candy-N, 兜底色)，描边写的是 var(--stroke, #4A3F3A)。
+ *   只有把 <svg> 内联进页面 DOM（直接写 <svg>…</svg>，或内联 <symbol> + <use>），
+ *   才能继承 [data-theme] 上的 CSS 变量、跟着主题一起变色。
+ *   用 <img src="icons/xx.svg"> 时 SVG 是独立文档，读不到外部变量，
+ *   只会显示文件里的兜底默认色（奶油草莓），主题切换时图标不会变。
+ *
+ * 用色约定
+ *   --primary 用于填充、进度条、高亮块；--on-primary 是主色块上的文字色。
+ *   正文、金额一律用 --text；次要信息用 --text-2；正文不要直接用 --primary。
+ *   --stroke 只给图标描边用（深色主题保持深色，与 --text 不同，勿混用）。
+ *   --candy-1..4 是四枚糖果色，图标圆底依次轮换（icon 序号 % 4）。
+ *
+ * 对比度校验（WCAG 2.1 AA，正文 ≥ 4.5:1）
+ *   每套主题均已验证：--text / --bg、--surface、--surface-2；
+ *   --text-2 / --bg、--surface、--surface-2；--on-primary / --primary；
+ *   --success、--warning、--danger / --bg、--surface。
+ *
+ * 「跟随系统深色模式」：用 matchMedia('(prefers-color-scheme: dark)') 监听，
+ * 打开时把 data-theme 切到 starlight-cocoa，关闭时恢复用户选中的浅色主题。
+ */
+
+:root,
+[data-theme="cream-strawberry"] {
+  color-scheme: light;
+
+  --bg: #FFF9F2;
+  --surface: #FFFFFF;
+  --surface-2: #FFF1E6;
+
+  --primary: #FF8A80;
+  --primary-soft: #FFE1DC;
+  --on-primary: #3A2B28;
+
+  --text: #4A3F3A;
+  --text-2: #6E5F57;
+  --stroke: #4A3F3A;
+  --border: #F3E4D8;
+
+  --candy-1: #FFD98E;
+  --candy-2: #9EE6CF;
+  --candy-3: #9CCBFF;
+  --candy-4: #C9B6FF;
+
+  --success: #267658;
+  --warning: #8F5F12;
+  --danger: #C23B3B;
+}
+
+[data-theme="matcha-milk"] {
+  color-scheme: light;
+
+  --bg: #F8FBF2;
+  --surface: #FFFFFF;
+  --surface-2: #EFF6E5;
+
+  --primary: #7DB86F;
+  --primary-soft: #DDEFD2;
+  --on-primary: #22301D;
+
+  --text: #3B4735;
+  --text-2: #5F6E57;
+  --stroke: #3B4735;
+  --border: #E2ECD8;
+
+  --candy-1: #FFE08E;
+  --candy-2: #A6D99B;
+  --candy-3: #B7D6F2;
+  --candy-4: #F4C2C8;
+
+  --success: #2E7D55;
+  --warning: #8D5F14;
+  --danger: #BD3A3A;
+}
+
+[data-theme="blueberry-soda"] {
+  color-scheme: light;
+
+  --bg: #F4F8FF;
+  --surface: #FFFFFF;
+  --surface-2: #E7F0FE;
+
+  --primary: #6C9BF5;
+  --primary-soft: #DCE8FF;
+  --on-primary: #1C2A45;
+
+  --text: #343E57;
+  --text-2: #5C6B8A;
+  --stroke: #343E57;
+  --border: #DCE7F8;
+
+  --candy-1: #9CCBFF;
+  --candy-2: #C9B6FF;
+  --candy-3: #9EE6CF;
+  --candy-4: #FFD98E;
+
+  --success: #267759;
+  --warning: #8E5F15;
+  --danger: #BD3B52;
+}
+
+[data-theme="taro-milk-tea"] {
+  color-scheme: light;
+
+  --bg: #FAF6FF;
+  --surface: #FFFFFF;
+  --surface-2: #F1E9FF;
+
+  --primary: #A88CF0;
+  --primary-soft: #E9DFFF;
+  --on-primary: #2E2247;
+
+  --text: #43395C;
+  --text-2: #6B6087;
+  --stroke: #43395C;
+  --border: #E7DDF7;
+
+  --candy-1: #C9B6FF;
+  --candy-2: #FFB7D5;
+  --candy-3: #FFE0A3;
+  --candy-4: #A9DCD6;
+
+  --success: #28775F;
+  --warning: #8C5C15;
+  --danger: #BC3D5F;
+}
+
+[data-theme="peach-oolong"] {
+  color-scheme: light;
+
+  --bg: #FFF7F2;
+  --surface: #FFFFFF;
+  --surface-2: #FFEDE2;
+
+  --primary: #FF9478;
+  --primary-soft: #FFE1D3;
+  --on-primary: #3F251F;
+
+  --text: #4E3A33;
+  --text-2: #7A6055;
+  --stroke: #4E3A33;
+  --border: #F6E2D7;
+
+  --candy-1: #FFC29E;
+  --candy-2: #FFD98E;
+  --candy-3: #A8DFCD;
+  --candy-4: #CDB6F5;
+
+  --success: #287A5D;
+  --warning: #8F5C14;
+  --danger: #BA3939;
+}
+
+[data-theme="starlight-cocoa"] {
+  color-scheme: dark;
+
+  --bg: #1F1B1D;
+  --surface: #2A2427;
+  --surface-2: #342D31;
+
+  --primary: #FF9C92;
+  --primary-soft: #4A3330;
+  --on-primary: #2B1614;
+
+  --text: #F7EFE8;
+  --text-2: #C4B6AC;
+  --stroke: #2A2123;
+  --border: #443A3E;
+
+  --candy-1: #E7C06C;
+  --candy-2: #7FCBB2;
+  --candy-3: #86B4E6;
+  --candy-4: #B9A3EC;
+
+  --success: #6FCFA1;
+  --warning: #F0C36B;
+  --danger: #FF8787;
+}

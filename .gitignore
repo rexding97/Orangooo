@@ -1,0 +1,38 @@
+# local/private files
+.DS_Store
+dist/
+.env
+*.env
+.env.*
+!*.env.example
+!.env.example
+
+# signing / local config
+*.jks
+*.keystore
+key.properties
+local.properties
+# 打包时带进安装包的默认配置（发现服务地址和口令），见 docs/development.md
+/app/dart_defines.local.json
+**/android/.kotlin/
+
+# build artifacts / local data
+server/ledgerd
+server/ledgerd.*
+server/ledger-ocr
+server/ledger-ocr.*
+server/data/
+/data/
+
+# editors / tooling
+.idea/
+.vscode/
+*.iml
+
+# 维护者的私有资料：私有文档整体放在 docs/private/，另有个人部署脚本和个人预设
+/docs/private/
+/server/deploy.sh
+/server/deploy.personal.sh
+/tools/category_preset/
+/tools/tag_preset/
+/.clawbench/

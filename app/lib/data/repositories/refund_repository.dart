@@ -1,0 +1,155 @@
+import 'package:drift/drift.dart';
+import 'package:uuid/uuid.dart';
+
+import '../database/app_database.dart';
+import '../database/tables.dart';
+
+/// 退款超过原账单可退金额时抛出（可退 = 原金额 − 其他退款 − 已报销）。
+class RefundLimitError extends StateError {
+  RefundLimitError(this.maxCents)
+      : super(maxCents <= 0 ? '这笔账单已经没有可退的金额了' : '退款不能超过可退金额');
+
+  /// 还能退的金额（分），≤ 0 表示已经退完/报销完。
+  final int maxCents;
+}
+
+/// 退款挂在原账单下，可多次部分退款；图片附件通过 [AttachmentRepository]
+/// 以 `ownerType: AttachmentOwnerType.refund` 挂到退款记录上。
+class RefundRepository {
+  RefundRepository(this.db);
+
+  final AppDatabase db;
+  static const _uuid = Uuid();
+
+  Future<List<Refund>> getRefunds(int billId) {
+    final query = db.select(db.refunds)
+      ..where((r) => r.billId.equals(billId) & r.deletedAt.isNull())
+      ..orderBy([
+        (r) => OrderingTerm.asc(r.occurredAt),
+        (r) => OrderingTerm.asc(r.id),
+      ]);
+    return query.get();
+  }
+
+  Stream<List<Refund>> watchRefunds(int billId) {
+    final query = db.select(db.refunds)
+      ..where((r) => r.billId.equals(billId) & r.deletedAt.isNull())
+      ..orderBy([
+        (r) => OrderingTerm.asc(r.occurredAt),
+        (r) => OrderingTerm.asc(r.id),
+      ]);
+    return query.watch();
+  }
+
+  /// 这笔账单还能退多少（分）：原金额 − 其他未删除退款 − 已报销金额。
+  /// [excludeRefundId] 用于编辑某笔退款时不把它自己算进去。
+  Future<int> refundableCents(int billId, {int? excludeRefundId}) async {
+    final bill = await (db.select(db.bills)
+          ..where((b) => b.id.equals(billId) & b.deletedAt.isNull()))
+        .getSingleOrNull();
+    if (bill == null) return 0;
+    final refunds = await getRefunds(billId);
+    final others = refunds
+        .where((r) => r.id != excludeRefundId)
+        .fold<int>(0, (sum, r) => sum + r.amount);
+    final reimbursed = bill.reimburseStatus == ReimburseStatus.done
+        ? bill.reimbursedAmount
+        : 0;
+    return bill.amount - others - reimbursed;
+  }
+
+  Future<int> addRefund({
+    required int billId,
+    required int amountCents,
+    required DateTime occurredAt,
+    String reason = '',
+  }) async {
+    if (amountCents <= 0) {
+      throw ArgumentError.value(amountCents, 'amountCents', '退款金额必须大于 0');
+    }
+    final bill = await (db.select(db.bills)
+          ..where((b) => b.id.equals(billId) & b.deletedAt.isNull()))
+        .getSingleOrNull();
+    if (bill == null) {
+      throw StateError('原账单不存在或已删除');
+    }
+    final max = await refundableCents(billId);
+    if (amountCents > max) throw RefundLimitError(max);
+    final now = DateTime.now();
+    return db.into(db.refunds).insert(
+          RefundsCompanion.insert(
+            uuid: _uuid.v4(),
+            billId: billId,
+            amount: amountCents,
+            occurredAt: occurredAt,
+            reason: Value(reason),
+            createdAt: now,
+            updatedAt: now,
+            deviceId: Value(db.deviceId),
+          ),
+        );
+  }
+
+  Future<void> updateRefund({
+    required int id,
+    required int amountCents,
+    required DateTime occurredAt,
+    required String reason,
+  }) async {
+    if (amountCents <= 0) {
+      throw ArgumentError.value(amountCents, 'amountCents', '退款金额必须大于 0');
+    }
+    final current = await (db.select(db.refunds)
+          ..where((r) => r.id.equals(id) & r.deletedAt.isNull()))
+        .getSingleOrNull();
+    if (current == null) {
+      throw StateError('退款记录不存在或已删除');
+    }
+    final max = await refundableCents(current.billId, excludeRefundId: id);
+    if (amountCents > max) throw RefundLimitError(max);
+    final now = DateTime.now();
+    await (db.update(db.refunds)..where((r) => r.id.equals(id))).write(
+      RefundsCompanion(
+        amount: Value(amountCents),
+        occurredAt: Value(occurredAt),
+        reason: Value(reason),
+        updatedAt: Value(now),
+        rev: Value(current.rev + 1),
+      ),
+    );
+  }
+
+  Future<void> softDeleteRefund(int id) async {
+    final current = await (db.select(db.refunds)
+          ..where((r) => r.id.equals(id) & r.deletedAt.isNull()))
+        .getSingleOrNull();
+    if (current == null) return;
+    final now = DateTime.now();
+    await db.transaction(() async {
+      // 退款的图片一起软删除（与删除账单时一致），避免残留并继续同步。
+      final atts = await (db.select(db.attachments)
+            ..where((a) =>
+                a.ownerType.equalsValue(AttachmentOwnerType.refund) &
+                a.ownerId.equals(id) &
+                a.deletedAt.isNull()))
+          .get();
+      for (final a in atts) {
+        await (db.update(db.attachments)..where((t) => t.id.equals(a.id)))
+            .write(
+          AttachmentsCompanion(
+            deletedAt: Value(now),
+            updatedAt: Value(now),
+            rev: Value(a.rev + 1),
+          ),
+        );
+      }
+      await (db.update(db.refunds)..where((r) => r.id.equals(id))).write(
+        RefundsCompanion(
+          deletedAt: Value(now),
+          updatedAt: Value(now),
+          rev: Value(current.rev + 1),
+        ),
+      );
+    });
+  }
+}

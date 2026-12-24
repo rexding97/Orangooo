@@ -1,0 +1,53 @@
+{
+  "comment": "固定测试向量，私钥只用于测试。二进制均为不带填充的 base64url；signed_text 是被签名的 UTF-8 文本。",
+  "seed": "AAECAwQFBgcICQoLDA0ODxAREhMUFRYXGBkaGxwdHh8",
+  "public_key": "A6EHv_POEL4dcN0Y50vAmWfk1jCbpQ1fHdyGZBJVMbg",
+  "device_id": "Vkdap1RjR0wChd9dvyvKtz2mUTWIOem3dIGy6rEHcIw",
+  "nonce": "__79_Pv6-fj39vX08_Lx8O_u7ezr6uno5-bl5OPi4eA",
+  "purpose": "auth",
+  "message": {
+    "device_id": "Vkdap1RjR0wChd9dvyvKtz2mUTWIOem3dIGy6rEHcIw",
+    "nonce": "__79_Pv6-fj39vX08_Lx8O_u7ezr6uno5-bl5OPi4eA",
+    "pubkey": "A6EHv_POEL4dcN0Y50vAmWfk1jCbpQ1fHdyGZBJVMbg",
+    "ts_ms": 1798000000000,
+    "type": "auth",
+    "watch": [
+      "NHUPmL1Z_PyUbaRaqr6TO-FUpLUJThxKv0KGZQXzyX4",
+      "ajgD1fBZkCocba-8m6RykhL3yqwIY0zDrnaydSnwOCc"
+    ]
+  },
+  "signed_text": "mikanoo/auth/v1\n{\"device_id\":\"Vkdap1RjR0wChd9dvyvKtz2mUTWIOem3dIGy6rEHcIw\",\"nonce\":\"__79_Pv6-fj39vX08_Lx8O_u7ezr6uno5-bl5OPi4eA\",\"pubkey\":\"A6EHv_POEL4dcN0Y50vAmWfk1jCbpQ1fHdyGZBJVMbg\",\"ts_ms\":1798000000000,\"type\":\"auth\",\"watch\":[\"NHUPmL1Z_PyUbaRaqr6TO-FUpLUJThxKv0KGZQXzyX4\",\"ajgD1fBZkCocba-8m6RykhL3yqwIY0zDrnaydSnwOCc\"]}",
+  "sig": "sGI6LdrIXuIuUnHn1lAfLMyMUOFYGAi2X5UPUEoJ8zLPxVRssWVHAdjarl4xv35PPK8EGb6u6cAGMSilXfSFCQ",
+  "canonical": [
+    {
+      "input": {
+        "B": 0,
+        "a": {
+          "c": -5,
+          "d": [
+            true,
+            false,
+            null
+          ]
+        },
+        "b": 1
+      },
+      "text": "{\"B\":0,\"a\":{\"c\":-5,\"d\":[true,false,null]},\"b\":1}"
+    },
+    {
+      "input": {
+        "t": "橙团 😀 <a>&'/ \" \\ \b\f\n\r\t\u0001\u001f\u2028"
+      },
+      "text": "{\"t\":\"橙团 😀 <a>&'/ \\\" \\\\ \\b\\f\\n\\r\\t\\u0001\\u001f\u2028\"}"
+    },
+    {
+      "input": {
+        "n": 9007199254740993,
+        "x": "",
+        "y": {},
+        "z": []
+      },
+      "text": "{\"n\":9007199254740993,\"x\":\"\",\"y\":{},\"z\":[]}"
+    }
+  ]
+}

@@ -1,0 +1,9 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64" width="64" height="64" role="img" aria-label="微信">
+  <title>微信</title>
+  <circle cx="32" cy="32" r="30" fill="var(--account-bg, #BFE8C6)"/>
+  <g stroke="var(--stroke, #4A3F3A)" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round">
+    <path d="M11 27c0-6.600 6.300-12 14-12s14 5.400 14 12-6.300 12-14 12c-1.700 0-3.400-.3-4.900-.7L14 41l1.500-5.200C12.700 33.600 11 30.500 11 27z" fill="#FFFDF8"/>
+    <path d="M53 39.500c0-5-4.900-9-11-9s-11 4-11 9 4.900 9 11 9c1.300 0 2.600-.2 3.800-.5l4.200 2-1.100-4c2.500-1.700 4.100-4.200 4.100-6.500z" fill="#FFFDF8"/>
+    <g fill="#4A3F3A" stroke="none"><circle cx="20.5" cy="26.5" r="1.5"/><circle cx="29.5" cy="26.5" r="1.5"/><circle cx="38.5" cy="39" r="1.5"/><circle cx="45.5" cy="39" r="1.5"/></g>
+  </g>
+</svg>

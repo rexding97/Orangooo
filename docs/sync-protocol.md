@@ -1,0 +1,194 @@
+# 橙团记账：家庭共享同步协议 v1
+
+> 本文是服务端（`server/`）和 App（`app/`）的**共同契约**。两端各自实现，接口以本文为准；
+> 协议变更请先修改本文并在 PR 中说明。
+
+## 0. 目标与非目标
+
+- 目标：两台手机共用一个账本；离线照常记账，联网后自动双向同步；图片也同步。
+- 非目标（v1 协议不含）：注册/找回密码、实时推送、字段级合并、端到端加密。
+
+## 1. 部署约定
+
+| 项 | 值 |
+|---|---|
+| 服务端 | Go 单二进制 `ledgerd`，源码 `server/`，SQLite 用纯 Go 驱动 `modernc.org/sqlite`（不要 cgo） |
+| 监听 | 默认 `127.0.0.1:50009`，可通过 `--addr` 或 `LEDGERD_ADDR` 修改；公网请经 HTTPS 反向代理（Caddy/Nginx/Traefik） |
+| 程序 | `ledgerd`（Docker 镜像或手动构建），日志输出到 stderr，由容器/systemd 收集 |
+| 数据 | `--data`/`LEDGERD_DATA` 指定的数据目录：`ledger.db` + `blobs/<sha[0:2]>/<sha>`（原图）+ `blobs/<sha[0:2]>/<sha>.thumb`（缩略图） |
+| 常驻 | 推荐 Docker Compose 或 systemd 管理，重启策略自定；自托管时请先备份数据目录 |
+| 账号 | 可通过 `POST /v1/auth/register` 自助注册，或 CLI 创建：`ledgerd user add --username alice --display 我 --ledger home`，密码交互输入，argon2id 存储。`user add` 同时在该账本写入一条 `members` 记录（`data:{name: display, color_slot}`），把它的 uuid 存为 `users.member_uuid` |
+
+## 2. 认证
+
+- `POST /v1/auth/login` `{username, password, device_id, device_name}` → `200 {token, user:{uuid, username, display, member_uuid}, ledger:{uuid, name}}`
+- token：32 字节随机数，base64url；服务端只存 sha256。每个设备一个 token，可 `ledgerd token revoke` 吊销。
+- 之后所有请求带 `Authorization: Bearer <token>`；无效返回 `401 {error:"unauthorized"}`，App 回到登录页但**不清本地数据**。
+- 每个请求只作用于 token 当前所属的账本（多账本见 [accounts-ledger.md](accounts-ledger.md)）。服务端按 token 的账本隔离数据，客户端不能指定 ledger。
+
+## 3. 同步模型
+
+### 3.1 记录（record）
+
+服务端**不理解业务字段**，只存通用记录：
+
+```json
+{
+  "table": "bills",
+  "uuid": "6f1c…",
+  "rev": 3,
+  "updated_at": "2026-12-18T12:00:00.000Z",
+  "device_id": "a1b2…",
+  "deleted_at": null,
+  "data": { "...业务字段，见 3.2..." }
+}
+```
+
+- `table` 白名单：`ledgers, members, categories, tags, bills, bill_tags, refunds, attachments, recurring_rules`（v4 新增最后一个）。
+- 时间一律 UTC ISO-8601 毫秒。
+- 删除 = 墓碑：`deleted_at` 非空，`data` 可为空对象。**任何删除都必须产生墓碑**，包括目前代码里的硬删除（见 4.2）。
+
+### 3.2 外键一律用 uuid
+
+本地表用自增整数 id 互相引用，两台手机的整数 id 会撞，所以**上传时把整数外键换成对方记录的 uuid，下载时再换回本地 id**。字段名约定加 `_uuid` 后缀：
+
+| 表 | data 中的引用字段 |
+|---|---|
+| members / categories / tags / bills | `ledger_uuid`（统一填服务端返回的账本 uuid） |
+| categories | `parent_uuid`（一级为 null） |
+| bills | `category_uuid`, `member_uuid` |
+| bill_tags | `bill_uuid`, `tag_uuid` |
+| refunds | `bill_uuid` |
+| attachments | `owner_type`（bill/refund）, `owner_uuid` |
+| tags（v4） | `parent_uuid`（一级为 null） |
+| bills（v4） | `recurring_rule_uuid`；另有普通字段 `reimburse_status`(none/pending/done)、`reimbursed_amount`、`reimbursed_at`、`reimburse_note`、`recurring_occurrence` |
+| recurring_rules（v4） | `ledger_uuid`, `category_uuid`, `member_uuid`；`tag_uuids` 本身就是 uuid 数组，原样传 |
+
+其他字段原样用 snake_case（`amount`、`occurred_at`、`sort_key`、`icon_type`…）。`id`、`originalPath`、`thumbPath` 是本地字段，**不上传**（文件靠 sha256 定位）。
+
+自定义分类图标：`icon_type=custom` 时 `icon_ref` 只传 sha256，文件走 blob 接口。
+
+### 3.3 推送
+
+`POST /v1/sync/push` `{device_id, records:[record…]}`（每批 ≤ 500 条）
+
+服务端逐条处理，规则 **记录级 LWW**：
+- 服务端没有该 uuid → 接受。
+- 有 → 比较 `(updated_at, device_id)` 字典序，新的赢；相等视为重复，幂等接受。
+- 输了的记录不报错，在响应 `rejected` 里返回服务端当前版本，客户端直接用它覆盖本地。
+
+响应：`200 {accepted:[uuid…], rejected:[record…], server_seq: 1234}`
+
+每条被接受的记录分配一个账本内单调递增的 `seq`。
+
+### 3.4 拉取
+
+`GET /v1/sync/pull?since=<seq>&limit=500` → `200 {records:[record+seq…], next_since, has_more}`
+
+- 按 seq 升序返回 `seq > since` 的记录，**包括本设备自己推上去的**（客户端按 uuid 幂等覆盖即可）。
+- 客户端持久化 `next_since`；`has_more=true` 就继续拉。
+- 客户端应用顺序：先按表依赖排序再落库：ledgers → members → categories（先一级后二级）→ tags → bills → bill_tags → refunds → attachments。引用的 uuid 本地还不存在时，把该记录暂存、本批结束再试一次。
+
+### 3.5 一次完整同步
+
+`push 全部待推送` → `pull 直到 has_more=false` → `下载缺失的缩略图`。触发时机：App 回到前台、保存/删除后 3 秒防抖、下拉刷新、每 15 分钟（前台时）。同一时刻只跑一个同步。
+
+### 3.6 v4：周期记账去重
+
+两台手机都会按规则生成到期账单。生成的账单 uuid 必须是确定性的：
+`uuid = UUIDv5(namespace=6ba7b811-9dad-11d1-80b4-00c04fd430c8, name = "<rule.uuid>|<yyyy-MM-dd>")`。
+两边算出同一个 uuid，同步时按 LWW 合成一笔。生成前先查这个 uuid 是否已存在（**包括已软删除的**），存在就跳过——用户删掉的某一期不能被另一台手机"复活"。
+
+### 3.7 v5：资产账户 `accounts`
+
+- 新表 `accounts`（服务端白名单已加入），`data` 字段：`ledger_uuid`、`name`、`kind`（`wechat|alipay|debit|credit|cash|other`）、`note`、`member_uuid`（null=共用）、`initial_balance`（分，可负）、`color_slot`、`sort`、`archived`。
+- `bills` / `recurring_rules` 新增 `account_uuid`（可为 null），`account` 文本继续保留为账户名快照，**改名账户时客户端要同步更新关联账单的 `account` 文本**。
+- 预置账户和从老 `account` 文本迁移出的账户，uuid = `UUIDv5(6ba7b811-9dad-11d1-80b4-00c04fd430c8, "account|<名称>")`，两台手机各自迁移得到同一条记录。用户新建的账户用随机 uuid v4。
+- 解码账单时：`account_uuid` 能找到就用；没有（老客户端）则按 `account` 名称在本账本里匹配。
+
+### 3.8 v6：账单标题 `title`
+
+- `bills` 与 `recurring_rules`（模板）新增可选文本字段 `title`（默认空串）。记录的 `data.title` 随同步上传/下发；老客户端发来的记录没有该字段时按空串处理。
+- 显示规则：`title` 非空时用它作为标题，否则用分类名（没有分类时用「支出 / 收入 / 转账」）。`merchant` 仍照常保存，只在账单详情里作为「商户」显示，不再作为标题。
+- 周期规则生成的账单继承规则模板的 `title`。
+- AI 识别的草稿与保存的账单也带 `title`（简短标题，规则见 `docs/ai-import.md`）；`context.hints` 同时带上最近账单的 `title`。
+
+### 3.9 v7：优惠、预算、存钱计划、物品管理
+
+- `bills` 新增两个整数字段：`original_amount`（优惠前原价，分，0=没有优惠）、`discount_amount`（优惠金额，分）。`amount` 仍是优惠后的**实付**金额；`original_amount = amount + discount_amount`（没有优惠时两个都为 0）。老记录缺字段按 0 处理。
+- 新表（服务端白名单已加入，均带 `ledger_uuid`）：
+  - `budgets`：`category_uuid`（null=总预算）、`period`（`monthly|yearly`）、`amount`（分）、`name`、`color_slot`、`sort`。
+  - `savings_goals`：`name`、`target_amount`（分）、`deadline`（ISO 或 null）、`note`、`color_slot`、`sort`、`archived`。
+  - `savings_entries`：`goal_uuid`、`amount`（分，存入为正/取出为负）、`occurred_at`、`note`。
+  - `item_types`：`name`、`sort`。默认类型（纸尿裤/衣服/婴儿纸/奶瓶/化妆品/其他）uuid = `UUIDv5(6ba7b811-9dad-11d1-80b4-00c04fd430c8, "item_type|<名称>")`，两台手机各自补齐也会合并。注意 `created_at/updated_at` 必须是秒（不是毫秒），客户端同步编码也会兜底把毫秒折算成秒。
+  - `items`：`type_uuid`（null=未分类）、`name`、`brand`、`spec`、`unit`、`quantity`（当前库存）、`total_cost`（累计花费，分）、`purchased_at`、`channel`、`location`、`expiry_at`、`tracking_mode`（`count|days`）、`used_count`、`target_cost`（分，0=未设置）、`color_slot`、`sort`、`archived`。
+  - `item_logs`：`item_uuid`、`kind`（`create|buy|use|adjust`）、`delta_quantity`、`amount`（分）、`unit_price`（分）、`note`、`occurred_at`。
+- 客户端应用顺序：…… → budgets / savings_goals → savings_entries / item_types → items → item_logs → bills → …（引用的父记录不存在时延迟重试）。
+- 标签方案导入：`ledgerd tag import-preset --username U --dir <预设目录> [--dry-run]`，按「父级 + 名字」合并写入 `tags`，可重复执行。预设文件需自行准备（格式见 `server/tag_import.go` 的 `tagPreset`：`{"groups":[{"name":"购物","children":[{"name":"淘宝","emoji":"🛒"}]}]}`，`emoji` 可选），仓库不附带。已有标签不会重复创建；预设带 `emoji` 且该标签还没有表情时会补上（rev+1），用户自己设过的表情不覆盖。标签在 App 里显示为彩色胶囊，名字前后自动带表情（映射在 `app/lib/core/utils/tag_style.dart`，自建标签按父级/关键字/稳定哈希兜底）。
+
+### 3.10 v8：标签自定义表情 `emoji`
+
+- `tags` 新增文本字段 `emoji`（默认空串）。为空时客户端按名字/父级/关键字自动匹配默认表情；用户可在标签重命名 / 新建时选择或输入表情，写入 `data.emoji` 随同步上传/下发，另一台手机同步后也会显示同一个表情。
+- 老客户端没有 `emoji` 字段时按空串处理；服务端白名单不需要改动（`tags` 已在白名单里，字段透传）。
+
+### 3.10.1 v9 扩展：图片附件支持物品与存钱目标
+
+- `attachments.data.owner_type` 新增 `item`（对应 `items` 表）和 `savingsGoal`（对应 `savings_goals` 表）；`owner_uuid` 填对应记录 uuid。客户端同步解码兼容 `savings_goal`。物品详情和存钱目标卡片直接读这些附件展示缩略图/大图。
+
+### 3.11 v9：标签自定义颜色 `color`
+
+- `tags` 再新增文本字段 `color`（`#RRGGBB`，默认空串 = 按名字自动配色）。标签管理里新建/重命名/「换颜色」可自定义颜色或选预设色块，写入 `data.color` 随同步透传；老客户端没有该字段按空串处理。
+
+## 4. 客户端实现要点
+
+### 4.1 待推送队列：用 SQLite 触发器
+
+- 新表 `sync_outbox(table_name, row_uuid, PRIMARY KEY(table_name,row_uuid))` 与 `sync_meta(key PRIMARY KEY, value)`。schema 升 v3。
+- 为 8 张表建 `AFTER INSERT / AFTER UPDATE / BEFORE DELETE` 触发器，`INSERT OR IGNORE` 进 outbox。
+  这样**所有写入路径自动入队**，不依赖每个 repository 记得调用。
+- 应用远端记录时先 `sync_meta.applying_remote=1`，触发器带 `WHEN (SELECT value FROM sync_meta WHERE key='applying_remote') IS NOT '1'`，结束后清掉。
+- 硬删除的行在 `BEFORE DELETE` 时把 uuid 写进 `sync_tombstones(table_name, row_uuid, deleted_at)`，推送时生成墓碑记录。（或把现有硬删除全部改成软删除，二选一，但必须覆盖：删账单、删附件、删退款、移除标签、清空演示数据、删分类。）
+
+### 4.2 图片
+
+- 推送记录前，先确保该附件的 blob 已上传：`HEAD /v1/blobs/<sha>` 不存在就 `PUT /v1/blobs/<sha>`（原图）和 `PUT /v1/blobs/<sha>/thumb`（缩略图）。
+- 拉到别人的附件：后台下载缩略图；原图在**全屏查看时**才下载，下载中显示缩略图 + 转圈。
+- 本地缺图时 UI 不能崩，显示占位。
+
+### 4.3 首次登录（合并本机数据）
+
+登录成功后，按服务端账本是否为空分两种情况：
+1. **服务端空**：把本机账本的 uuid 改写为服务端账本 uuid（本地 `ledgers.uuid` 更新，同时其他表的 ledger 外键不变），然后全量推送。
+2. **服务端已有数据**：先全量拉取；本机分类按 `(kind, 父分类名, 名称)` 对上服务端分类则把本机账单改挂到对应分类、删掉本机重复分类（不产生墓碑），对不上的上传；标签按名称同理；账单、退款、附件全部上传。
+- 本机若还有演示数据，登录前提示先清空，不允许把演示数据推上服务器。
+- 成员：成员记录由服务端 `user add` 创建，客户端**不再上传本机的"我/她"成员**。首次登录时：本机默认成员（"我"）名下的账单改挂到 `user.member_uuid`；本机"她"名下的账单改挂到另一个用户的成员（拉取后按"不是自己的那个成员"确定；若对方账号还没建，先挂自己并在界面提示）。然后删掉本机旧成员行（不产生墓碑）。
+- 显示规则：成员 uuid 等于当前登录用户的 `member_uuid` 显示"我"，否则显示该成员的 `name`（如"小明"）。所以同一笔账在两台手机上分别显示"我记"和"小明记"。
+
+### 4.4 界面
+
+- 「我的 › 账号」：服务器地址（例如 `https://ledger.example.com`，开发时可改成局域网地址调试）、登录、注册、退出。
+- 「我的 › 同步与更多 › 同步方式」：这本账属于哪个账号、上次同步时间、没同步的条数、立即同步按钮、错误信息。
+- 主页顶部一个很小的同步状态点：已同步 / 同步中 / 离线 / 出错。
+- 账单卡片和详情继续显示"我记 / 她记"。
+
+## 5. 服务端实现要点
+
+- 表：`users`、`devices(token_hash, user_id, device_id, name, last_seen)`、`ledgers`、`records(ledger_id, table_name, uuid, rev, updated_at, device_id, deleted_at, data_json, seq, PRIMARY KEY(ledger_id, uuid))`、`seq` 计数用 `ledgers.max_seq` 在同一事务里自增。
+- push 整批一个事务；`seq` 严格递增、无空洞不是必须，但**必须单调**。
+- blob：`HEAD/GET/PUT /v1/blobs/<sha>` 与 `/v1/blobs/<sha>/thumb`；PUT 时校验内容的 sha256（thumb 不校验，但 sha 对应的原图记录要属于本账本或稍后补齐）；单文件上限 30MB；先写临时文件再原子 rename。
+- `GET /healthz` 返回 `{ok, version, db_ok, blobs_dir_ok}`，数据目录不可写时 `blobs_dir_ok=false`。
+- 所有请求日志一行：时间、用户、路径、状态码、耗时；**不要打印 token 和密码**。
+- CLI：`ledgerd serve`、`ledgerd user add/list/passwd/rename`（rename 改显示名，同时更新对应 members 记录并分配新 seq）、`ledgerd token list/revoke`、`ledgerd backup <dir>`（SQLite `VACUUM INTO` + blobs 硬链接/复制）。
+- 测试：LWW 冲突（新旧、相等幂等）、跨账本隔离、401、pull 分页、blob sha 校验失败、并发 push 不丢 seq。
+
+## 5.1 初始账号
+
+账本 `home`；示例用户 `alice`、`bob`。密码由用户部署时在终端输入。
+
+## 6. 验收
+
+1. 两个模拟设备（两个独立 App 数据目录或集成测试）：A 离线记 3 笔带图 → 上线同步 → B 拉到 3 笔且缩略图可见。
+2. A、B 同时改同一笔账单 → 两边最终一致（后改的赢）。
+3. A 删除一笔 → B 上也消失；退款、附件一起消失。
+4. 服务端不可用时 App 照常记账，状态显示离线；恢复后自动补推。
+5. 数据卷未挂载或不可写时服务端拒绝写入并在 healthz 报错。

@@ -1,0 +1,415 @@
+package cn.rexding.tuantuan
+
+import android.app.Activity
+import android.app.Application
+import android.content.ContentValues
+import android.content.Intent
+import android.graphics.BitmapFactory
+import android.net.Uri
+import android.os.Build
+import android.os.Handler
+import android.os.Looper
+import android.provider.MediaStore
+import android.provider.OpenableColumns
+import android.provider.Settings
+import com.google.mlkit.vision.common.InputImage
+import com.google.mlkit.vision.text.TextRecognition
+import com.google.mlkit.vision.text.chinese.ChineseTextRecognizerOptions
+import io.flutter.plugin.common.BinaryMessenger
+import io.flutter.plugin.common.MethodChannel
+import java.io.File
+
+/**
+ * 给 Flutter 用的原生功能：截屏记账设置、本机 OCR、应用信息、文件选择与保存。
+ *
+ * 跟着引擎走，不跟着界面走：界面关掉后 Dart 还在运行（后台同步、AI 识别），
+ * 这些功能不能随界面一起失效。只有选文件、存文件必须有界面。
+ */
+class AppChannels(private val app: Application, messenger: BinaryMessenger) {
+    companion object {
+        private const val CHANNEL = "cn.rexding.chengtuan/screenshot_capture"
+        private const val OCR_CHANNEL = "cn.rexding.chengtuan/ocr"
+        private const val FILE_CHANNEL = "cn.rexding.chengtuan/file_picker"
+        private const val INFO_CHANNEL = "cn.rexding.chengtuan/app_info"
+        private const val COPY_BUFFER = 256 * 1024
+        private const val REQUEST_PICK_IMPORT = 4301
+        private const val REQUEST_SAVE_FILE = 4302
+        private const val REQUEST_PICK_BACKUP = 4303
+    }
+
+    private val main = Handler(Looper.getMainLooper())
+    private val channel = MethodChannel(messenger, CHANNEL)
+    private var activity: Activity? = null
+    private var pendingFileResult: MethodChannel.Result? = null
+    private var pendingSaveResult: MethodChannel.Result? = null
+    private var pendingSaveSourcePath: String? = null
+    private val ocrRecognizer by lazy {
+        TextRecognition.getClient(ChineseTextRecognizerOptions.Builder().build())
+    }
+
+    init {
+        channel.setMethodCallHandler { call, result ->
+            when (call.method) {
+                "isAccessibilityEnabled" ->
+                    result.success(AutoBillAccessibilityService.isAccessibilityEnabled(app))
+                "openAppDetailsSettings" -> {
+                    try {
+                        app.startActivity(
+                            Intent(
+                                Settings.ACTION_APPLICATION_DETAILS_SETTINGS,
+                                Uri.parse("package:${app.packageName}"),
+                            ).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK),
+                        )
+                        result.success(null)
+                    } catch (e: Exception) {
+                        result.error("open_failed", e.message, null)
+                    }
+                }
+                "openAccessibilitySettings" -> {
+                    try {
+                        app.startActivity(
+                            Intent(Settings.ACTION_ACCESSIBILITY_SETTINGS)
+                                .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK),
+                        )
+                        result.success(null)
+                    } catch (e: Exception) {
+                        result.error("open_failed", e.message, null)
+                    }
+                }
+                "isCaptureEnabled" ->
+                    result.success(AutoBillAccessibilityService.isCaptureEnabled(app))
+                "setCaptureEnabled" -> {
+                    val enabled = call.arguments as? Boolean ?: true
+                    AutoBillAccessibilityService.setCaptureEnabled(app, enabled)
+                    result.success(enabled)
+                }
+                "isOcrOnly" ->
+                    result.success(AutoBillAccessibilityService.isOcrOnly(app))
+                "setOcrOnly" -> {
+                    val enabled = call.arguments as? Boolean ?: true
+                    AutoBillAccessibilityService.setOcrOnly(app, enabled)
+                    result.success(enabled)
+                }
+                "isAlwaysShow" ->
+                    result.success(AutoBillAccessibilityService.isAlwaysShow(app))
+                "setAlwaysShow" -> {
+                    val alwaysShow = call.arguments as? Boolean ?: false
+                    AutoBillAccessibilityService.setAlwaysShow(app, alwaysShow)
+                    result.success(alwaysShow)
+                }
+                "getAutoHideSeconds" ->
+                    result.success(AutoBillAccessibilityService.getAutoHideSeconds(app))
+                "setAutoHideSeconds" -> {
+                    val seconds = (call.arguments as? Number)?.toInt() ?: 15
+                    AutoBillAccessibilityService.setAutoHideSeconds(app, seconds)
+                    result.success(AutoBillAccessibilityService.getAutoHideSeconds(app))
+                }
+                "getCaptureDiagnostics" ->
+                    result.success(AutoBillAccessibilityService.diagnosticsSnapshot(app))
+                "isSamplingEnabled" ->
+                    result.success(AutoBillAccessibilityService.isSamplingEnabled(app))
+                "setSamplingEnabled" -> {
+                    val enabled = call.arguments as? Boolean ?: false
+                    AutoBillAccessibilityService.setSamplingEnabled(app, enabled)
+                    result.success(AutoBillAccessibilityService.isSamplingEnabled(app))
+                }
+                "getPageSamples" ->
+                    result.success(AutoBillAccessibilityService.getPageSamplesForUi(app))
+                "clearPageSamples" -> {
+                    AutoBillAccessibilityService.clearPageSamples(app)
+                    result.success(null)
+                }
+                "getTriggerRules" ->
+                    result.success(AutoBillAccessibilityService.getTriggerRulesForUi(app))
+                "addTriggerRuleFromSample" -> {
+                    val id = (call.arguments as? Number)?.toLong() ?: 0L
+                    result.success(AutoBillAccessibilityService.addTriggerRuleFromSample(app, id))
+                }
+                "removeTriggerRule" -> {
+                    val id = (call.arguments as? Number)?.toLong() ?: 0L
+                    result.success(AutoBillAccessibilityService.removeTriggerRule(app, id))
+                }
+                "consumePendingCapture" ->
+                    result.success(AutoBillAccessibilityService.consumePendingCapture(app))
+                "isScreenshotSupported" ->
+                    result.success(Build.VERSION.SDK_INT >= Build.VERSION_CODES.R)
+                else -> result.notImplemented()
+            }
+        }
+        // 本地 OCR：供 AI 识图先用 ML Kit 做中文文字识别，图片不出手机。
+        val ocrChannel = MethodChannel(messenger, OCR_CHANNEL)
+        ocrChannel.setMethodCallHandler { call, result ->
+            when (call.method) {
+                "recognizeText" -> {
+                    val path = call.arguments as? String
+                    if (path.isNullOrBlank()) {
+                        result.error("bad_path", "图片路径为空", null)
+                        return@setMethodCallHandler
+                    }
+                    val bitmap = try {
+                        BitmapFactory.decodeFile(path)
+                    } catch (e: Exception) {
+                        null
+                    }
+                    if (bitmap == null) {
+                        result.error("decode_failed", "无法读取图片", null)
+                        return@setMethodCallHandler
+                    }
+                    val image = InputImage.fromBitmap(bitmap, 0)
+                    ocrRecognizer.process(image)
+                        .addOnSuccessListener { text -> result.success(text.text) }
+                        .addOnFailureListener { e ->
+                            result.error("ocr_failed", e.message ?: "OCR 失败", null)
+                        }
+                }
+                else -> result.notImplemented()
+            }
+        }
+        MethodChannel(messenger, INFO_CHANNEL).setMethodCallHandler { call, result ->
+            when (call.method) {
+                "getAppInfo" -> {
+                    val info = app.packageManager.getPackageInfo(app.packageName, 0)
+                    @Suppress("DEPRECATION")
+                    val code = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) info.longVersionCode else info.versionCode.toLong()
+                    result.success(mapOf("version" to (info.versionName ?: ""), "build" to code.toString()))
+                }
+                "openUrl" -> {
+                    val uri = (call.arguments as? String)?.let(Uri::parse)
+                    if (uri?.scheme != "https") {
+                        result.success(false)
+                        return@setMethodCallHandler
+                    }
+                    try {
+                        app.startActivity(Intent(Intent.ACTION_VIEW, uri).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
+                        result.success(true)
+                    } catch (e: android.content.ActivityNotFoundException) {
+                        result.success(false)
+                    }
+                }
+                "saveImageToAlbum" -> {
+                    val name = call.argument<String>("name")
+                    val bytes = call.argument<ByteArray>("bytes")
+                    // Android 10 起存自己的图片不需要权限；更早的系统让用户截屏，不为此多要一个存储权限。
+                    if (name == null || bytes == null || Build.VERSION.SDK_INT < Build.VERSION_CODES.Q) {
+                        result.success(false)
+                    } else {
+                        inBackground(result, "保存图片失败") { saveJpegToAlbum(name, bytes) }
+                    }
+                }
+                else -> result.notImplemented()
+            }
+        }
+        val fileChannel = MethodChannel(messenger, FILE_CHANNEL)
+        fileChannel.setMethodCallHandler { call, result ->
+            when (call.method) {
+                // 格式太杂（zip / xls / csv / 没有类型的），让用户什么都能选，读的时候再判断。
+                "pickImportFile" -> launchPicker(result, REQUEST_PICK_IMPORT, arrayOf("*/*"))
+                "decodeLegacyText" -> {
+                    val bytes = call.arguments as? ByteArray
+                    result.success(bytes?.let { String(it, java.nio.charset.Charset.forName("GB18030")) })
+                }
+                "pickBackupFile" -> launchPicker(
+                    result,
+                    REQUEST_PICK_BACKUP,
+                    arrayOf("*/*"),
+                )
+                "saveFileFromPath" -> {
+                    if (pendingSaveResult != null || pendingFileResult != null) {
+                        result.error("busy", "正在处理文件选择", null)
+                        return@setMethodCallHandler
+                    }
+                    val args = call.arguments as? Map<*, *>
+                    val name = (args?.get("name") as? String)?.ifBlank { "backup.json" } ?: "backup.json"
+                    val path = args?.get("path") as? String
+                    val mime = (args?.get("mimeType") as? String)?.ifBlank { "application/json" }
+                        ?: "application/json"
+                    if (path.isNullOrBlank() || !File(path).exists()) {
+                        result.error("bad_path", "待保存的临时文件不存在", null)
+                        return@setMethodCallHandler
+                    }
+                    val host = activity
+                    if (host == null) {
+                        result.error("no_activity", "请先打开应用界面", null)
+                        return@setMethodCallHandler
+                    }
+                    pendingSaveResult = result
+                    pendingSaveSourcePath = path
+                    try {
+                        val intent = Intent(Intent.ACTION_CREATE_DOCUMENT).apply {
+                            addCategory(Intent.CATEGORY_OPENABLE)
+                            type = mime
+                            putExtra(Intent.EXTRA_TITLE, name)
+                        }
+                        @Suppress("DEPRECATION")
+                        host.startActivityForResult(intent, REQUEST_SAVE_FILE)
+                    } catch (e: Exception) {
+                        pendingSaveResult = null
+                        pendingSaveSourcePath = null
+                        result.error("save_failed", e.message ?: "无法打开文件保存器", null)
+                    }
+                }
+                else -> result.notImplemented()
+            }
+        }
+    }
+
+    fun attach(host: Activity) {
+        activity = host
+    }
+
+    /** 新界面可能先接上、旧界面后销毁，只有还是自己时才清掉。 */
+    fun detach(host: Activity) {
+        if (activity !== host) return
+        activity = null
+        // 界面是被用户关掉的，不会再有选择结果；系统回收后重建的则还会送回来。
+        if (host.isFinishing) cancelPending()
+    }
+
+    /** 让还在等的一方收到「没选」，否则之后每次选文件都会提示正在处理。 */
+    fun cancelPending() {
+        pendingFileResult?.success(null)
+        pendingFileResult = null
+        pendingSaveResult?.success(false)
+        pendingSaveResult = null
+        pendingSaveSourcePath = null
+    }
+
+    fun notifyCaptureReady() {
+        channel.invokeMethod("onCaptureReady", null)
+    }
+
+    /** 返回 true 表示这个结果由这里处理。 */
+    fun onActivityResult(requestCode: Int, resultCode: Int, data: Intent?): Boolean {
+        when (requestCode) {
+            REQUEST_PICK_IMPORT, REQUEST_PICK_BACKUP -> {
+                val result = pendingFileResult ?: return true
+                pendingFileResult = null
+                val uri = data?.data
+                if (resultCode != Activity.RESULT_OK || uri == null) {
+                    result.success(null)
+                    return true
+                }
+                copyToCache(uri, if (requestCode == REQUEST_PICK_BACKUP) "restores" else "imports", result)
+            }
+            REQUEST_SAVE_FILE -> {
+                val result = pendingSaveResult ?: return true
+                val sourcePath = pendingSaveSourcePath
+                pendingSaveResult = null
+                pendingSaveSourcePath = null
+                if (resultCode != Activity.RESULT_OK || data?.data == null) {
+                    result.success(false)
+                    return true
+                }
+                if (sourcePath.isNullOrBlank()) {
+                    result.error("bad_path", "临时文件路径丢失", null)
+                    return true
+                }
+                val target = data.data!!
+                inBackground(result, "保存文件失败") {
+                    val out = app.contentResolver.openOutputStream(target)
+                        ?: throw IllegalStateException("无法写入所选文件")
+                    out.use { to -> File(sourcePath).inputStream().use { it.copyTo(to, COPY_BUFFER) } }
+                    true
+                }
+            }
+            else -> return false
+        }
+        return true
+    }
+
+    @androidx.annotation.RequiresApi(Build.VERSION_CODES.Q)
+    private fun saveJpegToAlbum(name: String, bytes: ByteArray): Boolean {
+        val values = ContentValues().apply {
+            put(MediaStore.Images.Media.DISPLAY_NAME, name)
+            put(MediaStore.Images.Media.MIME_TYPE, "image/jpeg")
+            put(MediaStore.Images.Media.RELATIVE_PATH, "Pictures/橙团记账")
+            put(MediaStore.Images.Media.IS_PENDING, 1)
+        }
+        val uri = app.contentResolver.insert(MediaStore.Images.Media.EXTERNAL_CONTENT_URI, values) ?: return false
+        try {
+            val out = app.contentResolver.openOutputStream(uri) ?: throw IllegalStateException("无法写入相册")
+            out.use { it.write(bytes) }
+            values.clear()
+            values.put(MediaStore.Images.Media.IS_PENDING, 0)
+            app.contentResolver.update(uri, values, null, null)
+            return true
+        } catch (e: Exception) {
+            app.contentResolver.delete(uri, null, null)
+            throw e
+        }
+    }
+
+    private fun launchPicker(
+        result: MethodChannel.Result,
+        requestCode: Int,
+        mimeTypes: Array<String>,
+    ) {
+        if (pendingFileResult != null || pendingSaveResult != null) {
+            result.error("busy", "正在处理文件选择", null)
+            return
+        }
+        val host = activity
+        if (host == null) {
+            result.error("no_activity", "请先打开应用界面", null)
+            return
+        }
+        pendingFileResult = result
+        try {
+            val intent = Intent(Intent.ACTION_OPEN_DOCUMENT).apply {
+                addCategory(Intent.CATEGORY_OPENABLE)
+                type = "*/*"
+                putExtra(Intent.EXTRA_MIME_TYPES, mimeTypes)
+            }
+            @Suppress("DEPRECATION")
+            host.startActivityForResult(intent, requestCode)
+        } catch (e: Exception) {
+            pendingFileResult = null
+            result.error("pick_failed", e.message ?: "无法打开文件选择器", null)
+        }
+    }
+
+    /** 文件可能上 GB：在后台做，不卡界面；成功和失败都回到主线程告诉 Flutter。 */
+    private fun inBackground(result: MethodChannel.Result, failure: String, work: () -> Any?) {
+        Thread {
+            try {
+                val value = work()
+                main.post { result.success(value) }
+            } catch (e: Exception) {
+                main.post { result.error("io_failed", e.message ?: failure, null) }
+            }
+        }.start()
+    }
+
+    /** 把选中的文件复制到缓存目录 [folder]（先清掉上次留下的），返回文件名和路径。 */
+    private fun copyToCache(uri: Uri, folder: String, result: MethodChannel.Result) {
+        val dir = File(app.cacheDir, folder)
+        inBackground(result, "读取文件失败") {
+            dir.deleteRecursively()
+            dir.mkdirs()
+            try {
+                val dest = File(dir, "file-${System.currentTimeMillis()}")
+                val input = app.contentResolver.openInputStream(uri)
+                    ?: throw IllegalStateException("无法读取这个文件")
+                input.use { from -> dest.outputStream().use { from.copyTo(it, COPY_BUFFER) } }
+                mapOf("name" to displayNameOf(uri, "文件"), "path" to dest.absolutePath)
+            } catch (e: Exception) {
+                dir.deleteRecursively()
+                throw e
+            }
+        }
+    }
+
+    private fun displayNameOf(uri: Uri, fallback: String): String {
+        var name = fallback
+        app.contentResolver.query(uri, arrayOf(OpenableColumns.DISPLAY_NAME), null, null, null)?.use { cursor ->
+            if (cursor.moveToFirst()) {
+                val idx = cursor.getColumnIndex(OpenableColumns.DISPLAY_NAME)
+                if (idx >= 0) {
+                    val value = cursor.getString(idx)
+                    if (!value.isNullOrBlank()) name = value
+                }
+            }
+        }
+        return name
+    }
+}

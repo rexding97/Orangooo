@@ -1,0 +1,2185 @@
+import 'dart:async';
+import 'dart:io';
+
+import 'package:flutter_riverpod/flutter_riverpod.dart';
+import 'package:go_router/go_router.dart';
+import 'package:material_ui/material_ui.dart';
+
+import '../../core/router/app_router.dart';
+import '../../core/services/image_picker_service.dart';
+import '../../core/services/screenshot_capture_service.dart';
+import '../../core/theme/app_colors.dart';
+import '../../core/theme/app_tints.dart';
+import '../../core/utils/tag_style.dart';
+import '../../core/utils/format.dart';
+import '../../core/utils/money.dart';
+import '../../core/widgets/account_picker_sheet.dart';
+import '../../core/widgets/candy_widgets.dart';
+import '../../core/widgets/option_sheet.dart';
+import '../../core/widgets/tag_picker_sheet.dart';
+import '../../core/theme/theme_controller.dart';
+import '../../core/widgets/themed_svg.dart';
+import '../../data/database/app_database.dart';
+import '../../data/database/tables.dart';
+import '../../data/ledgers/ledger_providers.dart';
+import '../../data/providers.dart';
+import '../../data/repositories/models.dart';
+import '../../sync/member_label.dart';
+import '../../sync/sync_backend.dart';
+import '../../sync/sync_providers.dart';
+import '../../sync/sync_service.dart';
+import '../../ai/ai_channel.dart';
+import '../../ai/ai_import_job.dart';
+import '../ai_import/ai_import_page.dart';
+import '../categories/category_grid_picker.dart';
+import '../ai_import/ai_jobs_strip.dart';
+import '../image_viewer/fullscreen_image_viewer.dart';
+import '../settings/ai_server_gate.dart';
+import '../ledgers/ledger_widgets.dart';
+import '../ledgers/ledger_writable.dart';
+import '../ledgers/moved_ledger_banner.dart';
+import 'widgets/bill_card.dart';
+
+typedef MonthBillsArg = ({
+  DateTime start,
+  DateTime end,
+  int? memberId,
+  int? tagId,
+});
+
+final monthBillsProvider =
+    StreamProvider.family<List<BillListItem>, MonthBillsArg>((ref, arg) {
+      return ref
+          .watch(billRepositoryProvider)
+          .watchBillList(
+            start: arg.start,
+            end: arg.end,
+            memberId: arg.memberId,
+            tagId: arg.tagId,
+          );
+    });
+
+/// 金额带符号显示：负数写成「-¥12.00」而不是「¥-12.00」（结余为负很常见）。
+String _money(int cents) => cents < 0
+    ? '-${formatCents(-cents, withSymbol: true)}'
+    : formatCents(cents, withSymbol: true);
+
+class HomePage extends ConsumerStatefulWidget {
+  const HomePage({super.key});
+
+  @override
+  ConsumerState<HomePage> createState() => _HomePageState();
+}
+
+class _HomePageState extends ConsumerState<HomePage>
+    with WidgetsBindingObserver {
+  int? _memberId;
+  int? _tagId;
+  bool _pendingReimburseOnly = false;
+  bool _selecting = false;
+
+  /// 主页正在看的月份（当月 1 日）；为空表示跟随当前月。
+  DateTime? _viewMonth;
+
+  DateTime get _currentMonth {
+    final now = DateTime.now();
+    return DateTime(now.year, now.month);
+  }
+
+  DateTime get _shownMonth => _viewMonth ?? _currentMonth;
+
+  bool get _isCurrentMonth {
+    final m = _shownMonth;
+    final c = _currentMonth;
+    return m.year == c.year && m.month == c.month;
+  }
+
+  void _setMonth(DateTime month) {
+    final m = DateTime(month.year, month.month);
+    final c = _currentMonth;
+    setState(() {
+      _viewMonth = (m.year == c.year && m.month == c.month) ? null : m;
+      _selecting = false;
+      _selectedIds.clear();
+    });
+  }
+
+  void _shiftMonth(int delta) {
+    final m = _shownMonth;
+    _setMonth(DateTime(m.year, m.month + delta));
+  }
+
+  String _monthLabel(DateTime m) =>
+      m.year == DateTime.now().year ? '${m.month}月' : '${m.year}年${m.month}月';
+
+  Future<void> _pickMonth() async {
+    final c = context.colors;
+    final cur = _currentMonth;
+    final months = [
+      for (var i = 0; i < 36; i++) DateTime(cur.year, cur.month - i),
+    ];
+    final picked = await showModalBottomSheet<DateTime>(
+      context: context,
+      backgroundColor: c.surface,
+      showDragHandle: true,
+      builder: (ctx) => SafeArea(
+        child: SizedBox(
+          height: 420,
+          child: ListView(
+            children: [
+              for (final m in months)
+                ListTile(
+                  key: ValueKey('month-option-${m.year}-${m.month}'),
+                  title: Text(
+                    m == cur
+                        ? '${_monthLabel(m)}（本月）'
+                        : '${m.year}年${m.month}月',
+                    style: TextStyle(
+                      fontWeight: FontWeight.w700,
+                      color:
+                          (m.year == _shownMonth.year &&
+                              m.month == _shownMonth.month)
+                          ? c.pInk
+                          : c.text,
+                    ),
+                  ),
+                  onTap: () => Navigator.of(ctx).pop(m),
+                ),
+            ],
+          ),
+        ),
+      ),
+    );
+    if (picked != null && mounted) _setMonth(picked);
+  }
+
+  final Set<int> _selectedIds = <int>{};
+
+  StreamSubscription<AiJobEvent>? _aiEventsSub;
+
+  /// AI 保存后「跳转」：等目标账单滚到可视区域并短暂高亮。
+  final ScrollController _scrollController = ScrollController();
+
+  /// 已经往下翻了一段：顶栏提示可以点回最上面。
+  final ValueNotifier<bool> _scrolledDown = ValueNotifier(false);
+
+  void _onScroll() => _scrolledDown.value = _scrollController.offset > 400;
+
+  void _scrollToTop() {
+    if (!_scrollController.hasClients) return;
+    // 离得很远时先跳近一点再滚，不用把中间几百张卡片都画一遍。
+    final near = _scrollController.position.viewportDimension * 2;
+    if (_scrollController.offset > near) _scrollController.jumpTo(near);
+    _scrollController.animateTo(
+      0,
+      duration: const Duration(milliseconds: 260),
+      curve: Curves.easeOutCubic,
+    );
+  }
+
+  final GlobalKey _jumpBillKey = GlobalKey();
+  int? _pendingJumpBillId;
+  int? _highlightBillId;
+  Timer? _highlightTimer;
+
+  /// 截屏记账：原生侧点「确定」后拉起 App 时的待处理截图路径。
+  ScreenshotCaptureService? _captureService;
+  List<String>? _pendingCapturePaths;
+  bool _checkingCapture = false;
+  bool _captureFlowBusy = false;
+
+  @override
+  void initState() {
+    super.initState();
+    WidgetsBinding.instance.addObserver(this);
+    _scrollController.addListener(_onScroll);
+    _aiEventsSub = ref
+        .read(aiJobsProvider.notifier)
+        .events
+        .listen(_onAiJobEvent);
+    final captureService = ref.read(screenshotCaptureServiceProvider);
+    _captureService = captureService;
+    captureService.setCaptureListener(
+      () => unawaited(_checkPendingScreenshotCapture()),
+    );
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      unawaited(_checkPendingScreenshotCapture());
+    });
+  }
+
+  @override
+  void dispose() {
+    WidgetsBinding.instance.removeObserver(this);
+    _captureService?.setCaptureListener(null);
+    _aiEventsSub?.cancel();
+    _highlightTimer?.cancel();
+    _scrollController.dispose();
+    _scrolledDown.dispose();
+    super.dispose();
+  }
+
+  /// 从通知「跳转」回到首页对应账单：切换月份/清除筛选，滚动到卡片并高亮。
+  Future<void> _jumpToBill(int billId) async {
+    final bill = await ref.read(billRepositoryProvider).getBill(billId);
+    if (!mounted || bill == null) return;
+    // 若用户已经离开首页，先回到根路由（首页实例仍在栈底，保留状态）。
+    if (ModalRoute.of(context)?.isCurrent != true) {
+      Navigator.of(context).popUntil((route) => route.isFirst);
+    }
+    final t = bill.occurredAt;
+    final targetMonth = DateTime(t.year, t.month);
+    final cMonth = _currentMonth;
+    _highlightTimer?.cancel();
+    setState(() {
+      _viewMonth =
+          (targetMonth.year == cMonth.year && targetMonth.month == cMonth.month)
+          ? null
+          : targetMonth;
+      _memberId = null;
+      _tagId = null;
+      _pendingReimburseOnly = false;
+      _selecting = false;
+      _selectedIds.clear();
+      _pendingJumpBillId = billId;
+      _highlightBillId = null;
+    });
+    // 目标月份的数据可能还在加载；等卡片挂上 key 后滚到可见位置。
+    for (var attempt = 0; attempt < 120; attempt++) {
+      await WidgetsBinding.instance.endOfFrame;
+      if (!mounted || _pendingJumpBillId != billId) return;
+      final ctx = _jumpBillKey.currentContext;
+      if (ctx == null || !ctx.mounted) {
+        await Future<void>.delayed(const Duration(milliseconds: 16));
+        continue;
+      }
+      await Scrollable.ensureVisible(
+        ctx,
+        alignment: 0.25,
+        duration: const Duration(milliseconds: 280),
+        curve: Curves.easeOutCubic,
+      );
+      if (!mounted || _pendingJumpBillId != billId) return;
+      setState(() {
+        _pendingJumpBillId = null;
+        _highlightBillId = billId;
+      });
+      _highlightTimer?.cancel();
+      _highlightTimer = Timer(const Duration(milliseconds: 2400), () {
+        if (mounted && _highlightBillId == billId) {
+          setState(() => _highlightBillId = null);
+        }
+      });
+      return;
+    }
+    if (mounted && _pendingJumpBillId == billId) {
+      setState(() => _pendingJumpBillId = null);
+    }
+  }
+
+  @override
+  void didChangeAppLifecycleState(AppLifecycleState state) {
+    if (state == AppLifecycleState.resumed) {
+      unawaited(_checkPendingScreenshotCapture());
+    }
+  }
+
+  /// 检查原生截屏条提交的截图；AI 可用时自动开始识别。
+  Future<void> _checkPendingScreenshotCapture() async {
+    if (_checkingCapture || !Platform.isAndroid) return;
+    // 不能记账时先不取，截图留在系统那边；换到能记账的账本后再识别。
+    if (ref.read(ledgerReadOnlyReasonProvider) != null) return;
+    _checkingCapture = true;
+    try {
+      if (_pendingCapturePaths == null) {
+        final paths = await ref
+            .read(screenshotCaptureServiceProvider)
+            .consumePendingCapture();
+        if (paths.isEmpty || !mounted) return;
+        _pendingCapturePaths = paths;
+      }
+      if (!mounted) return;
+      await _resumePendingScreenshotCapture();
+    } finally {
+      _checkingCapture = false;
+    }
+  }
+
+  Future<void> _resumePendingScreenshotCapture() async {
+    if (_captureFlowBusy) return;
+    final paths = _pendingCapturePaths;
+    if (paths == null || paths.isEmpty) return;
+    _captureFlowBusy = true;
+    try {
+      final ok = await _ensureAiReady();
+      if (!mounted) return;
+      if (!ok) {
+        _pendingCapturePaths = null;
+        showAppSnack(context, '截屏未上传：需要先登录服务器同步');
+        return;
+      }
+      if (!identical(_pendingCapturePaths, paths)) return;
+      _pendingCapturePaths = null;
+      await _launchAiImport(paths);
+    } finally {
+      _captureFlowBusy = false;
+    }
+  }
+
+  /// 后台识别完成：如果草稿页没开着，弹个提示，点「去确认」直接打开。
+  void _onAiJobEvent(AiJobEvent e) {
+    if (!mounted) return;
+    final job = ref.read(aiJobsProvider.notifier).byId(e.jobId);
+    if (job == null || job.viewing) return;
+    final c = context.colors;
+    final ok = e.status == AiJobStatus.ready;
+    ScaffoldMessenger.of(context)
+      ..hideCurrentSnackBar()
+      ..showSnackBar(
+        SnackBar(
+          key: const ValueKey('ai-job-done-snack'),
+          behavior: SnackBarBehavior.floating,
+          backgroundColor: c.text,
+          elevation: 0,
+          duration: const Duration(seconds: 6),
+          shape: RoundedRectangleBorder(
+            borderRadius: BorderRadius.circular(12),
+          ),
+          margin: const EdgeInsets.fromLTRB(20, 0, 20, 20),
+          content: Text(
+            ok ? 'AI 识别好了，去确认一下吧' : 'AI 识别失败了',
+            style: TextStyle(
+              color: c.bg,
+              fontSize: 12.5,
+              fontWeight: FontWeight.w700,
+            ),
+          ),
+          action: SnackBarAction(
+            label: ok ? '去确认' : '查看',
+            textColor: c.primary,
+            onPressed: () => _openAiJob(e.jobId),
+          ),
+        ),
+      );
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final readOnly = ref.watch(ledgerReadOnlyReasonProvider);
+    final c = context.colors;
+    final now = DateTime.now();
+    final range = monthRange(_shownMonth);
+    final tags = ref.watch(tagsProvider).value ?? const <Tag>[];
+    final effectiveTagId = tags.any((t) => t.id == _tagId) ? _tagId : null;
+    final arg = (
+      start: range.$1,
+      end: range.$2,
+      memberId: _memberId,
+      tagId: effectiveTagId,
+    );
+    final billsAsync = ref.watch(monthBillsProvider(arg));
+    final members = ref.watch(membersProvider).value ?? const <Member>[];
+    final categories =
+        ref.watch(categoriesProvider).value ?? const <Category>[];
+    final categoryById = {for (final cat in categories) cat.id: cat};
+
+    final baseItems = billsAsync.value ?? const <BillListItem>[];
+    final pendingItems = baseItems
+        .where((it) => it.bill.reimburseStatus == ReimburseStatus.pending)
+        .toList();
+    final pendingReimburseTotal = pendingItems.fold<int>(
+      0,
+      (sum, it) => sum + it.bill.amount,
+    );
+    final items = _pendingReimburseOnly ? pendingItems : baseItems;
+    final summary = summarizeBillItems(items);
+    final rows = _buildRows(items);
+
+    // 多选时按系统返回键先退出多选，而不是直接离开主页。
+    return PopScope(
+      canPop: !_selecting,
+      onPopInvokedWithResult: (didPop, _) {
+        if (!didPop) _exitSelection();
+      },
+      child: Scaffold(
+        backgroundColor: c.bg,
+        body: SafeArea(
+          bottom: false,
+          child: Column(
+            children: [
+              // 顶栏固定：翻到哪里都能搜索、记一笔；点标题回到最上面。
+              _buildHeader(context, now),
+              Expanded(
+                child: CustomScrollView(
+                  controller: _scrollController,
+                  scrollCacheExtent: _pendingJumpBillId != null
+                      ? const ScrollCacheExtent.pixels(100000)
+                      : null,
+                  slivers: [
+                    const SliverToBoxAdapter(
+                      child: MovedLedgerBanner(padding: EdgeInsets.fromLTRB(16, 4, 16, 8)),
+                    ),
+                    if (readOnly != null)
+                      SliverToBoxAdapter(
+                        child: Padding(
+                          padding: const EdgeInsets.fromLTRB(16, 4, 16, 8),
+                          child: NoticeBox(
+                            readOnly,
+                            key: const ValueKey('home-read-only'),
+                            tone: NoticeTone.warning,
+                          ),
+                        ),
+                      ),
+                    SliverToBoxAdapter(child: AiJobsStrip(onOpen: _openAiJob)),
+                    // 多选时概览和筛选照常显示（「已选 N 笔」条放到底部操作栏上），
+                    // 避免列表上方内容高度突变、刚长按的那张卡片被顶出屏幕。
+                    SliverToBoxAdapter(
+                      child: _SummaryCard(
+                        summary: summary,
+                        monthLabel: _monthLabel(_shownMonth),
+                        isCurrentMonth: _isCurrentMonth,
+                        onPickMonth: _pickMonth,
+                        onPrevMonth: () => _shiftMonth(-1),
+                        onNextMonth: _isCurrentMonth
+                            ? null
+                            : () => _shiftMonth(1),
+                      ),
+                    ),
+                    SliverToBoxAdapter(
+                      child: _buildFilters(
+                        context,
+                        members,
+                        tags,
+                        items.length,
+                        effectiveTagId,
+                        pendingReimburseTotal: pendingReimburseTotal,
+                      ),
+                    ),
+                    if (billsAsync.hasError)
+                      SliverFillRemaining(
+                        hasScrollBody: false,
+                        child: Center(
+                          child: Padding(
+                            padding: const EdgeInsets.all(24),
+                            child: Text(
+                              '账单加载失败：${billsAsync.error}',
+                              textAlign: TextAlign.center,
+                              style: TextStyle(color: c.text2, fontSize: 12),
+                            ),
+                          ),
+                        ),
+                      )
+                    else if (items.isEmpty && billsAsync.isLoading)
+                      SliverFillRemaining(
+                        hasScrollBody: false,
+                        child: Center(
+                          child: SizedBox(
+                            width: 26,
+                            height: 26,
+                            child: CircularProgressIndicator(
+                              strokeWidth: 3,
+                              color: c.primary,
+                            ),
+                          ),
+                        ),
+                      )
+                    else if (items.isEmpty)
+                      SliverFillRemaining(
+                        hasScrollBody: false,
+                        child: _EmptyState(
+                          onAiAdd: readOnly == null ? _startAiImport : null,
+                          onManualAdd: readOnly == null
+                              ? () => context.push(AppRoutes.billNew)
+                              : null,
+                        ),
+                      )
+                    else
+                      SliverPadding(
+                        padding: const EdgeInsets.symmetric(horizontal: 16),
+                        sliver: SliverList.builder(
+                          itemCount: rows.length,
+                          itemBuilder: (context, index) {
+                            final row = rows[index];
+                            if (row.isHeader) {
+                              return _DayHeader(
+                                day: row.day!,
+                                expenseCents: row.dayExpense!,
+                                incomeCents: row.dayIncome,
+                              );
+                            }
+                            final item = row.item!;
+                            final highlighted =
+                                _highlightBillId == item.bill.id;
+                            final card = BillCard(
+                              key: ValueKey('bill-${item.bill.id}'),
+                              item: item,
+                              categoryPath: _categoryPath(item, categoryById),
+                              selected:
+                                  (_selecting &&
+                                      _selectedIds.contains(item.bill.id)) ||
+                                  highlighted,
+                              selectionMode: _selecting,
+                              onTap: () => _selecting
+                                  ? _toggleSelected(item.bill.id)
+                                  : context.push(
+                                      AppRoutes.billDetailPath(item.bill.id),
+                                    ),
+                              onLongPress: _selecting
+                                  ? null
+                                  : () => _enterSelection(item.bill.id),
+                              onThumbTap: _selecting
+                                  ? null
+                                  : (i) => openImageViewer(
+                                      context,
+                                      attachments: item.attachments,
+                                      mediaStore: ref.read(mediaStoreProvider),
+                                      initialIndex: i,
+                                    ),
+                            );
+                            if (_pendingJumpBillId == item.bill.id ||
+                                highlighted) {
+                              return KeyedSubtree(
+                                key: _jumpBillKey,
+                                child: card,
+                              );
+                            }
+                            return card;
+                          },
+                        ),
+                      ),
+                    const SliverToBoxAdapter(child: SizedBox(height: 18)),
+                  ],
+                ),
+              ),
+            ],
+          ),
+        ),
+        bottomNavigationBar: _selecting
+            ? _buildBatchBar(context, items)
+            : _HomeBottomBar(
+                onAdd: readOnly == null ? _startAiImport : null,
+                onStats: () => context.push(AppRoutes.stats),
+                onAssistant: () => context.push(AppRoutes.assistant),
+                onMe: () => context.push(AppRoutes.settings),
+              ),
+      ),
+    );
+  }
+
+  /// 用自己的 AI 渠道不用登录（没填完整时由识别任务提示去补）；用服务器的要先登录账号。
+  Future<bool> _ensureAiReady() async =>
+      AiChannelSettings.load(ref.read(sharedPreferencesProvider)).isCustom ||
+      await openAiServer(context, ref) != null;
+
+  Future<void> _startAiImport() async {
+    if (!await _ensureAiReady() || !mounted) return;
+    try {
+      final picked = await ref
+          .read(imagePickerServiceProvider)
+          .pickMultiple(limit: AiImportMode.maxImages);
+      if (!mounted || picked.isEmpty) return;
+      await _launchAiImport([for (final f in picked) f.path]);
+    } catch (e) {
+      if (mounted) showAppSnack(context, '选择图片失败：$e');
+    }
+  }
+
+  /// 用已有的图片路径启动一次 AI 识别并打开确认页（选图和截屏记账共用）。
+  Future<void> _launchAiImport(List<String> paths) async {
+    final usable = <String>[];
+    for (final path in paths) {
+      if (usable.length >= AiImportMode.maxImages) break;
+      try {
+        if (File(path).existsSync()) usable.add(path);
+      } catch (_) {
+        // 路径失效的跳过。
+      }
+    }
+    if (usable.isEmpty) {
+      if (mounted) showAppSnack(context, '截屏图片已失效，请重新截屏');
+      return;
+    }
+    final id = ref.read(aiJobsProvider.notifier).start(usable);
+    await _openAiJob(id);
+  }
+
+  /// 打开某个识别任务的草稿页；保存后提示并在需要时跳到账单所在月份。
+  Future<void> _openAiJob(int jobId) async {
+    if (ref.read(aiJobsProvider.notifier).byId(jobId) == null) return;
+    ScaffoldMessenger.of(context).hideCurrentSnackBar();
+    final result = await Navigator.of(context).push<AiImportSaveResult>(
+      MaterialPageRoute(builder: (_) => AiImportPage(jobId: jobId)),
+    );
+    if (!mounted || result == null) return;
+    final dupNote = result.skippedDuplicates > 0
+        ? '，${result.skippedDuplicates} 条重复未保存'
+        : '';
+    if (result.count == 0) {
+      showAppSnack(
+        context,
+        result.skippedDuplicates > 0 ? '都是已经记过的账单，没有重复保存' : '没有保存账单',
+      );
+      return;
+    }
+    // AI 按截图上的交易时间入账，可能不在正在看的月份：自动切过去，避免「保存了却看不到」。
+    final shown = _shownMonth;
+    final outside =
+        result.billDates
+            .where((d) => d.year != shown.year || d.month != shown.month)
+            .toList()
+          ..sort((a, b) => b.compareTo(a));
+    final savedBillId = result.billIds.isEmpty ? null : result.billIds.last;
+
+    if (outside.isEmpty) {
+      showAppSnack(
+        context,
+        '已导入 ${result.count} 条账单$dupNote',
+        actionLabel: '跳转',
+        onAction: savedBillId == null ? null : () => _jumpToBill(savedBillId),
+      );
+    } else {
+      final target = outside.first;
+      _setMonth(target);
+      showAppSnack(
+        context,
+        '已导入 ${result.count} 条账单，日期在 ${target.month}月${target.day}日，已切到${_monthLabel(target)}$dupNote',
+        actionLabel: '跳转',
+        onAction: savedBillId == null ? null : () => _jumpToBill(savedBillId),
+      );
+    }
+  }
+
+  // ---------------------------------------------------------------------------
+  // 多选批量编辑
+  // ---------------------------------------------------------------------------
+
+  void _enterSelection(int billId) {
+    setState(() {
+      _selecting = true;
+      _selectedIds
+        ..clear()
+        ..add(billId);
+    });
+  }
+
+  void _exitSelection() {
+    if (!_selecting && _selectedIds.isEmpty) return;
+    setState(() {
+      _selecting = false;
+      _selectedIds.clear();
+    });
+  }
+
+  /// 改筛选条件：同时退出多选，免得批量操作作用到已经看不见的账单上。
+  void _setFilter(VoidCallback change) {
+    setState(() {
+      change();
+      _selecting = false;
+      _selectedIds.clear();
+    });
+  }
+
+  void _toggleSelected(int billId) {
+    setState(() {
+      if (!_selectedIds.remove(billId)) _selectedIds.add(billId);
+    });
+  }
+
+  void _toggleSelectAll(List<BillListItem> items) {
+    final allIds = {for (final it in items) it.bill.id};
+    setState(() {
+      if (allIds.isNotEmpty && allIds.every(_selectedIds.contains)) {
+        _selectedIds.clear();
+      } else {
+        _selectedIds.addAll(allIds);
+      }
+    });
+  }
+
+  List<int> _requireSelection() {
+    final ids = _selectedIds.toList();
+    if (ids.isEmpty) {
+      showAppSnack(context, '请先选择账单');
+      return const [];
+    }
+    return ids;
+  }
+
+  Widget _buildSelectionBar(BuildContext context, List<BillListItem> items) {
+    final c = context.colors;
+    final allSelected =
+        items.isNotEmpty &&
+        items.every((it) => _selectedIds.contains(it.bill.id));
+    return Padding(
+      padding: const EdgeInsets.fromLTRB(2, 0, 0, 6),
+      child: Row(
+        children: [
+          Icon(Icons.check_circle_rounded, size: 18, color: c.primary),
+          const SizedBox(width: 6),
+          Expanded(
+            child: Text(
+              '已选 ${_selectedIds.length} / 共 ${items.length} 笔',
+              style: TextStyle(
+                fontSize: 12,
+                fontWeight: FontWeight.w800,
+                color: c.text,
+              ),
+            ),
+          ),
+          TextButton(
+            key: const ValueKey('batch-select-all'),
+            style: TextButton.styleFrom(
+              visualDensity: VisualDensity.compact,
+              padding: const EdgeInsets.symmetric(horizontal: 8),
+            ),
+            onPressed: items.isEmpty ? null : () => _toggleSelectAll(items),
+            child: Text(
+              allSelected ? '取消全选' : '全选',
+              style: TextStyle(
+                fontSize: 11,
+                fontWeight: FontWeight.w800,
+                color: c.pInk,
+              ),
+            ),
+          ),
+          TextButton(
+            key: const ValueKey('batch-cancel'),
+            style: TextButton.styleFrom(
+              visualDensity: VisualDensity.compact,
+              padding: const EdgeInsets.symmetric(horizontal: 8),
+            ),
+            onPressed: _exitSelection,
+            child: Text(
+              '取消',
+              style: TextStyle(
+                fontSize: 11,
+                fontWeight: FontWeight.w700,
+                color: c.text2,
+              ),
+            ),
+          ),
+        ],
+      ),
+    );
+  }
+
+  Widget _batchAction({
+    required String keyName,
+    required IconData icon,
+    required String label,
+    required VoidCallback onTap,
+    bool danger = false,
+  }) {
+    final c = context.colors;
+    final fg = danger ? c.dangerInk : c.text;
+    return Material(
+      key: ValueKey(keyName),
+      color: danger ? c.dangerTint : c.surface2,
+      shape: RoundedRectangleBorder(
+        borderRadius: BorderRadius.circular(12),
+        side: BorderSide(
+          color: danger ? c.danger.withValues(alpha: 0.3) : c.border,
+        ),
+      ),
+      clipBehavior: Clip.antiAlias,
+      child: InkWell(
+        onTap: onTap,
+        child: Padding(
+          padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 8),
+          child: Row(
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              Icon(icon, size: 15, color: fg),
+              const SizedBox(width: 4),
+              Text(
+                label,
+                style: TextStyle(
+                  fontSize: 11,
+                  fontWeight: FontWeight.w800,
+                  color: fg,
+                ),
+              ),
+            ],
+          ),
+        ),
+      ),
+    );
+  }
+
+  Widget _buildBatchBar(BuildContext context, List<BillListItem> items) {
+    final c = context.colors;
+    return SafeArea(
+      top: false,
+      child: Container(
+        decoration: BoxDecoration(
+          color: c.surface,
+          border: Border(top: BorderSide(color: c.border)),
+          boxShadow: c.shadow1,
+        ),
+        padding: const EdgeInsets.fromLTRB(10, 4, 10, 8),
+        child: Column(
+          mainAxisSize: MainAxisSize.min,
+          crossAxisAlignment: CrossAxisAlignment.stretch,
+          children: [
+            _buildSelectionBar(context, items),
+            Wrap(
+              spacing: 6,
+              runSpacing: 6,
+              children: [
+                _batchAction(
+                  keyName: 'batch-action-add-tag',
+                  icon: Icons.label_outline_rounded,
+                  label: '加标签',
+                  onTap: () => _batchPickTags(add: true),
+                ),
+                _batchAction(
+                  keyName: 'batch-action-remove-tag',
+                  icon: Icons.label_off_outlined,
+                  label: '去标签',
+                  onTap: () => _batchPickTags(add: false),
+                ),
+                _batchAction(
+                  keyName: 'batch-action-category',
+                  icon: Icons.category_outlined,
+                  label: '改分类',
+                  onTap: _batchPickCategory,
+                ),
+                _batchAction(
+                  keyName: 'batch-action-account',
+                  icon: Icons.account_balance_wallet_outlined,
+                  label: '改账户',
+                  onTap: _batchPickAccount,
+                ),
+                _batchAction(
+                  keyName: 'batch-action-member',
+                  icon: Icons.person_outline_rounded,
+                  label: '改成员',
+                  onTap: _batchPickMember,
+                ),
+                _batchAction(
+                  keyName: 'batch-action-reimburse',
+                  icon: Icons.receipt_long_outlined,
+                  label: '改报销',
+                  onTap: _batchPickReimburse,
+                ),
+                _batchAction(
+                  keyName: 'batch-action-delete',
+                  icon: Icons.delete_outline_rounded,
+                  label: '删除',
+                  danger: true,
+                  onTap: _batchDelete,
+                ),
+              ],
+            ),
+          ],
+        ),
+      ),
+    );
+  }
+
+  Future<void> _batchPickTags({required bool add}) async {
+    final ids = _requireSelection();
+    if (ids.isEmpty) return;
+    final tags = ref.read(tagsProvider).value ?? const <Tag>[];
+    if (tags.isEmpty) {
+      showAppSnack(context, '还没有标签，可先到「我的 › 标签」新建');
+      return;
+    }
+    final picked = await showTagPickerSheet(
+      context,
+      initialSelected: const <int>{},
+      keyPrefix: 'batch-tag',
+      confirmKey: 'batch-tag-confirm',
+      title: add ? '给选中的 ${ids.length} 笔账单加标签' : '把选中的 ${ids.length} 笔账单去掉标签',
+      confirmLabel: add ? '加上' : '去掉',
+      allowEmptyConfirm: false,
+    );
+    if (picked == null || picked.isEmpty || !mounted) return;
+    try {
+      final repo = ref.read(billRepositoryProvider);
+      if (add) {
+        await repo.batchAddTags(ids, picked.toList());
+      } else {
+        await repo.batchRemoveTags(ids, picked.toList());
+      }
+      if (!mounted) return;
+      _exitSelection();
+      showAppSnack(
+        context,
+        add ? '已为 ${ids.length} 笔账单加上标签' : '已从 ${ids.length} 笔账单去掉标签',
+      );
+    } catch (e) {
+      if (mounted) showAppSnack(context, '批量操作失败：$e');
+    }
+  }
+
+  Future<void> _batchPickCategory() async {
+    final ids = _requireSelection();
+    if (ids.isEmpty) return;
+    final all = ref.read(categoriesProvider).value ?? const <Category>[];
+    // 选中的都是收入就默认显示收入分类。
+    final bills = await ref.read(billRepositoryProvider).getBillsByIds(ids);
+    if (!mounted) return;
+    final allIncome =
+        bills.isNotEmpty && bills.every((b) => b.type == BillType.income);
+    final picked = await showCategoryPickSheet(
+      context,
+      title: '把 ${ids.length} 笔账单改到分类',
+      categories: all,
+      kind: allIncome ? CategoryKind.income : CategoryKind.expense,
+      allowKindSwitch: true,
+      confirmLabel: '改到这里',
+      keyPrefix: 'batch-category',
+    );
+    if (picked == null || !mounted) return;
+    try {
+      await ref.read(billRepositoryProvider).batchSetCategory(ids, picked.id);
+      if (!mounted) return;
+      _exitSelection();
+      showAppSnack(
+        context,
+        '已把 ${ids.length} 笔账单改到「${categoryPathName(picked, all)}」',
+      );
+    } catch (e) {
+      if (mounted) showAppSnack(context, '批量改分类失败：$e');
+    }
+  }
+
+  Future<void> _batchPickAccount() async {
+    final ids = _requireSelection();
+    if (ids.isEmpty) return;
+    final accounts = await ref
+        .read(accountRepositoryProvider)
+        .getAccounts(includeArchived: false);
+    if (!mounted) return;
+    if (accounts.isEmpty) {
+      showAppSnack(context, '没有可用账户，请先到「我的 › 资产账户」新建');
+      return;
+    }
+    final pickedId = await showAccountPicker(
+      context,
+      title: '把 ${ids.length} 笔账单改到账户…',
+      accounts: accounts,
+      keyPrefix: 'batch-account-',
+    );
+    if (pickedId == null || !mounted) return;
+    final picked = accounts.firstWhere((a) => a.id == pickedId);
+    try {
+      await ref.read(billRepositoryProvider).batchSetAccount(ids, picked.id);
+      if (!mounted) return;
+      _exitSelection();
+      showAppSnack(context, '已把 ${ids.length} 笔账单改到账户「${picked.name}」');
+    } catch (e) {
+      if (mounted) showAppSnack(context, '批量改账户失败：$e');
+    }
+  }
+
+  Future<void> _batchPickMember() async {
+    final ids = _requireSelection();
+    if (ids.isEmpty) return;
+    final members = ref.read(membersProvider).value ?? const <Member>[];
+    if (members.isEmpty) {
+      showAppSnack(context, '还没有成员');
+      return;
+    }
+    final myMemberUuid = ref.read(ledgerIdentityProvider).memberUuid;
+    final picked = await showOptionSheet<Member>(
+      context,
+      title: '把 ${ids.length} 笔账单改到成员…',
+      options: members,
+      keyOf: (m) => 'batch-member-${m.id}',
+      labelOf: (m) => memberDisplayName(m, myMemberUuid),
+      subtitleOf: (m) => memberRecorderLabel(m, myMemberUuid),
+      leadingOf: (m, c) => MiniAvatar(
+        name: memberAvatarName(m, myMemberUuid),
+        slot: m.colorSlot,
+        size: 20,
+      ),
+    );
+    if (picked == null || !mounted) return;
+    try {
+      await ref.read(billRepositoryProvider).batchSetMember(ids, picked.id);
+      if (!mounted) return;
+      _exitSelection();
+      showAppSnack(
+        context,
+        '已把 ${ids.length} 笔账单改到「${memberRecorderLabel(picked, myMemberUuid)}」名下',
+      );
+    } catch (e) {
+      if (mounted) showAppSnack(context, '批量改成员失败：$e');
+    }
+  }
+
+  Future<void> _batchPickReimburse() async {
+    final ids = _requireSelection();
+    if (ids.isEmpty) return;
+    final picked = await showOptionSheet<ReimburseStatus>(
+      context,
+      title: '把 ${ids.length} 笔账单的报销状态改为…',
+      options: const [
+        ReimburseStatus.none,
+        ReimburseStatus.pending,
+        ReimburseStatus.done,
+      ],
+      keyOf: (s) => 'batch-reimburse-${s.name}',
+      labelOf: (s) => switch (s) {
+        ReimburseStatus.none => '不报销',
+        ReimburseStatus.pending => '待报销',
+        ReimburseStatus.done => '已报销（按全额）',
+      },
+      subtitleOf: (s) => switch (s) {
+        ReimburseStatus.none => '清除报销状态和金额',
+        ReimburseStatus.pending => '只标记，不从净额里扣除',
+        ReimburseStatus.done => '每笔按原金额记为已报销，可在详情里改金额',
+      },
+    );
+    if (picked == null || !mounted) return;
+    try {
+      await ref.read(billRepositoryProvider).batchSetReimbursement(ids, picked);
+      if (!mounted) return;
+      _exitSelection();
+      showAppSnack(context, '已更新 ${ids.length} 笔账单的报销状态');
+    } catch (e) {
+      if (mounted) showAppSnack(context, '批量改报销失败：$e');
+    }
+  }
+
+  Future<void> _batchDelete() async {
+    final ids = _requireSelection();
+    if (ids.isEmpty) return;
+    final ok = await showDialog<bool>(
+      context: context,
+      builder: (ctx) {
+        final c = ctx.colors;
+        return AlertDialog(
+          backgroundColor: c.surface,
+          shape: RoundedRectangleBorder(
+            borderRadius: BorderRadius.circular(20),
+          ),
+          title: Text(
+            '删除选中的 ${ids.length} 笔账单？',
+            style: TextStyle(
+              fontSize: 15,
+              fontWeight: FontWeight.w800,
+              color: c.text,
+            ),
+          ),
+          content: Text(
+            '账单的退款和图片也会一起删除；同步后对方手机上也会消失。删除后不可恢复。',
+            style: TextStyle(fontSize: 12, color: c.text2, height: 1.5),
+          ),
+          actions: [
+            TextButton(
+              onPressed: () => Navigator.of(ctx).pop(false),
+              child: Text('取消', style: TextStyle(color: c.text2)),
+            ),
+            TextButton(
+              key: const ValueKey('batch-delete-confirm'),
+              onPressed: () => Navigator.of(ctx).pop(true),
+              child: Text(
+                '删除',
+                style: TextStyle(
+                  color: c.dangerInk,
+                  fontWeight: FontWeight.w800,
+                ),
+              ),
+            ),
+          ],
+        );
+      },
+    );
+    if (ok != true || !mounted) return;
+    try {
+      await ref.read(billRepositoryProvider).batchDeleteBills(ids);
+      if (!mounted) return;
+      _exitSelection();
+      showAppSnack(context, '已删除 ${ids.length} 笔账单');
+    } catch (e) {
+      if (mounted) showAppSnack(context, '批量删除失败：$e');
+    }
+  }
+
+  Widget _buildHeader(BuildContext context, DateTime now) {
+    final c = context.colors;
+    return Padding(
+      padding: const EdgeInsets.fromLTRB(16, 4, 16, 8),
+      child: Row(
+        children: [
+          Expanded(
+            child: GestureDetector(
+              key: const ValueKey('home-scroll-top'),
+              behavior: HitTestBehavior.opaque,
+              onTap: _scrollToTop,
+              child: Row(
+                children: [
+                  const ChengtuanLogo(size: 36),
+                  const SizedBox(width: 9),
+                  Expanded(
+                    child: Column(
+                      crossAxisAlignment: CrossAxisAlignment.start,
+                      children: [
+                        // 顶栏按钮多，窄屏 / 大字号时标题缩小、副标题截断，不折行把顶栏撑高。
+                        FittedBox(
+                          fit: BoxFit.scaleDown,
+                          alignment: Alignment.centerLeft,
+                          child: Text(
+                            '橙团记账',
+                            maxLines: 1,
+                            style: TextStyle(
+                              fontSize: 18,
+                              fontWeight: FontWeight.w800,
+                              color: c.text,
+                              height: 1.1,
+                              letterSpacing: 0.4,
+                            ),
+                          ),
+                        ),
+                        const SizedBox(height: 3),
+                        ValueListenableBuilder<bool>(
+                          valueListenable: _scrolledDown,
+                          builder: (context, down, _) => Text(
+                            down
+                                ? '点这里回到最上面 ↑'
+                                : '${friendlyDate(now)} · 一起记下小日子',
+                            maxLines: 1,
+                            overflow: TextOverflow.ellipsis,
+                            style: TextStyle(
+                              fontSize: 10,
+                              fontWeight: down
+                                  ? FontWeight.w800
+                                  : FontWeight.w600,
+                              color: down ? c.pInk : c.text2,
+                            ),
+                          ),
+                        ),
+                      ],
+                    ),
+                  ),
+                ],
+              ),
+            ),
+          ),
+          CandyIconButton(
+            key: const ValueKey('home-search-button'),
+            icon: Icons.search_rounded,
+            tooltip: '搜索账单',
+            size: 32,
+            onTap: () => context.push(AppRoutes.search),
+          ),
+          const SizedBox(width: 2),
+          const _SyncDot(),
+          const SizedBox(width: 2),
+          const SizedBox(width: 4),
+          Material(
+            color: c.surface,
+            shape: StadiumBorder(side: BorderSide(color: c.pLine, width: 1.5)),
+            clipBehavior: Clip.antiAlias,
+            child: InkWell(
+              key: const ValueKey('home-manual-button'),
+              onTap: ref.watch(ledgerReadOnlyReasonProvider) == null
+                  ? () => context.push(AppRoutes.billNew)
+                  : null,
+              child: SizedBox(
+                height: 32,
+                child: Padding(
+                  padding: const EdgeInsets.symmetric(horizontal: 10),
+                  child: Row(
+                    mainAxisSize: MainAxisSize.min,
+                    children: [
+                      Icon(Icons.add_rounded, size: 16, color: c.pInk),
+                      const SizedBox(width: 2),
+                      Text(
+                        '记一笔',
+                        // 按钮高度固定，字号再大也放不下，还会把顶栏挤溢出。
+                        textScaler: MediaQuery.textScalerOf(context).clamp(maxScaleFactor: 1.5),
+                        style: TextStyle(
+                          fontSize: 11.5,
+                          fontWeight: FontWeight.w800,
+                          color: c.pInk,
+                        ),
+                      ),
+                    ],
+                  ),
+                ),
+              ),
+            ),
+          ),
+        ],
+      ),
+    );
+  }
+
+  Widget _buildFilters(
+    BuildContext context,
+    List<Member> members,
+    List<Tag> tags,
+    int count,
+    int? selectedTagId, {
+    int pendingReimburseTotal = 0,
+  }) {
+    final c = context.colors;
+    final myMemberUuid = ref.watch(ledgerIdentityProvider).memberUuid;
+    final idSet = {for (final t in tags) t.id};
+    final tops = tags
+        .where((t) => t.parentId == null || !idSet.contains(t.parentId))
+        .toList();
+    Tag? selectedTag;
+    for (final t in tags) {
+      if (t.id == selectedTagId) {
+        selectedTag = t;
+        break;
+      }
+    }
+    Tag? activeTop;
+    final selected = selectedTag;
+    if (selected != null) {
+      if (selected.parentId == null) {
+        activeTop = selected;
+      } else {
+        for (final t in tops) {
+          if (t.id == selected.parentId) {
+            activeTop = t;
+            break;
+          }
+        }
+      }
+    }
+    final top = activeTop;
+    final topChildren = top == null
+        ? const <Tag>[]
+        : tags.where((t) => t.parentId == top.id).toList();
+
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.stretch,
+      children: [
+        SizedBox(
+          height: 30,
+          child: Row(
+            children: [
+              Expanded(
+                child: ListView(
+                  scrollDirection: Axis.horizontal,
+                  padding: const EdgeInsets.only(left: 16, right: 8),
+                  children: [
+                    _FilterPill(
+                      label: '全部成员',
+                      active: _memberId == null,
+                      onTap: () => _setFilter(() => _memberId = null),
+                    ),
+                    for (final member in members) ...[
+                      const SizedBox(width: 6),
+                      _FilterPill(
+                        label: memberDisplayName(member, myMemberUuid),
+                        avatar: MiniAvatar(
+                          name: memberAvatarName(member, myMemberUuid),
+                          slot: member.colorSlot,
+                          size: 18,
+                        ),
+                        active: _memberId == member.id,
+                        onTap: () => _setFilter(() => _memberId = member.id),
+                      ),
+                    ],
+                    const SizedBox(width: 6),
+                    _FilterPill(
+                      key: const ValueKey('reimburse-pending-filter'),
+                      label: pendingReimburseTotal > 0
+                          ? '待报销 ${formatCents(pendingReimburseTotal, withSymbol: true)}'
+                          : '待报销',
+                      active: _pendingReimburseOnly,
+                      onTap: () => _setFilter(
+                        () => _pendingReimburseOnly = !_pendingReimburseOnly,
+                      ),
+                    ),
+                  ],
+                ),
+              ),
+              Padding(
+                padding: const EdgeInsets.only(left: 6, right: 16),
+                child: Text(
+                  '共 $count 笔 · ${_isCurrentMonth ? '本月' : _monthLabel(_shownMonth)}',
+                  style: TextStyle(
+                    fontSize: 10,
+                    fontWeight: FontWeight.w700,
+                    color: c.text2,
+                  ),
+                ),
+              ),
+            ],
+          ),
+        ),
+        if (tops.isNotEmpty) ...[
+          const SizedBox(height: 6),
+          SizedBox(
+            height: 30,
+            child: ListView(
+              scrollDirection: Axis.horizontal,
+              padding: const EdgeInsets.only(left: 16, right: 8),
+              children: [
+                _FilterPill(
+                  key: const ValueKey('tag-filter-all'),
+                  label: '全部标签',
+                  active: selectedTagId == null,
+                  onTap: () => _setFilter(() => _tagId = null),
+                ),
+                for (final t in tops) ...[
+                  const SizedBox(width: 6),
+                  _FilterPill(
+                    key: ValueKey('tag-filter-${t.id}'),
+                    label: tagLabel(t.name, emoji: t.emoji),
+                    background: tagBackground(c, t.name, color: t.color),
+                    foreground: tagForeground(c, t.name, color: t.color),
+                    borderColor: tagBorderColor(c, t.name, color: t.color),
+                    active: selectedTagId == t.id || selected?.parentId == t.id,
+                    onTap: () => _setFilter(() => _tagId = t.id),
+                  ),
+                ],
+              ],
+            ),
+          ),
+        ],
+        if (top != null && topChildren.isNotEmpty) ...[
+          const SizedBox(height: 6),
+          SizedBox(
+            height: 30,
+            child: ListView(
+              scrollDirection: Axis.horizontal,
+              padding: const EdgeInsets.only(left: 16, right: 8),
+              children: [
+                _FilterPill(
+                  key: ValueKey('tag-filter-parent-all-${top.id}'),
+                  label: '含二级标签',
+                  active: selectedTagId == top.id,
+                  onTap: () => _setFilter(() => _tagId = top.id),
+                ),
+                for (final child in topChildren) ...[
+                  const SizedBox(width: 6),
+                  _FilterPill(
+                    key: ValueKey('tag-filter-${child.id}'),
+                    label: tagLabel(
+                      child.name,
+                      parentName: top.name,
+                      emoji: child.emoji,
+                    ),
+                    background: tagBackground(
+                      c,
+                      child.name,
+                      color: child.color,
+                    ),
+                    foreground: tagForeground(
+                      c,
+                      child.name,
+                      color: child.color,
+                    ),
+                    borderColor: tagBorderColor(
+                      c,
+                      child.name,
+                      color: child.color,
+                    ),
+                    active: selectedTagId == child.id,
+                    onTap: () => _setFilter(() => _tagId = child.id),
+                  ),
+                ],
+              ],
+            ),
+          ),
+        ],
+      ],
+    );
+  }
+
+  List<_FeedRow> _buildRows(List<BillListItem> items) {
+    final buckets = <DateTime, List<BillListItem>>{};
+    for (final item in items) {
+      final t = item.bill.occurredAt;
+      final day = DateTime(t.year, t.month, t.day);
+      buckets.putIfAbsent(day, () => []).add(item);
+    }
+    final rows = <_FeedRow>[];
+    buckets.forEach((day, dayItems) {
+      var expense = 0;
+      var income = 0;
+      for (final item in dayItems) {
+        if (item.bill.type == BillType.expense) expense += item.netAmountCents;
+        if (item.bill.type == BillType.income) income += item.netAmountCents;
+      }
+      rows.add(_FeedRow.header(day, expense, income));
+      for (final item in dayItems) {
+        rows.add(_FeedRow.bill(item));
+      }
+    });
+    return rows;
+  }
+
+  String _categoryPath(BillListItem item, Map<int, Category> byId) {
+    final cat = item.category;
+    if (cat == null) return '未分类';
+    final parent = cat.parentId == null ? null : byId[cat.parentId];
+    return parent == null ? cat.name : '${parent.name} / ${cat.name}';
+  }
+}
+
+class _FeedRow {
+  _FeedRow.header(DateTime this.day, int this.dayExpense, this.dayIncome)
+    : item = null;
+  _FeedRow.bill(BillListItem this.item)
+    : day = null,
+      dayExpense = 0,
+      dayIncome = 0;
+
+  final DateTime? day;
+  final int? dayExpense;
+  final int dayIncome;
+  final BillListItem? item;
+
+  bool get isHeader => day != null;
+}
+
+class _DayHeader extends StatelessWidget {
+  const _DayHeader({
+    required this.day,
+    required this.expenseCents,
+    this.incomeCents = 0,
+  });
+
+  final DateTime day;
+  final int expenseCents;
+  final int incomeCents;
+
+  /// 只有收入的一天（如发工资）显示「当日收入」，不再显示「当日支出 ¥0.00」。
+  String get _totals {
+    if (incomeCents == 0) return '当日支出 ${_money(expenseCents)}';
+    if (expenseCents == 0) return '当日收入 ${_money(incomeCents)}';
+    return '支出 ${_money(expenseCents)} · 收入 ${_money(incomeCents)}';
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final c = context.colors;
+    return Padding(
+      padding: const EdgeInsets.fromLTRB(2, 4, 2, 6),
+      child: Row(
+        children: [
+          Text(
+            dayLabel(day),
+            style: TextStyle(
+              fontSize: 12.5,
+              fontWeight: FontWeight.w800,
+              color: c.text,
+            ),
+          ),
+          const SizedBox(width: 8),
+          Expanded(
+            child: Text(
+              _totals,
+              maxLines: 1,
+              overflow: TextOverflow.ellipsis,
+              textAlign: TextAlign.right,
+              style: TextStyle(
+                fontSize: 10.5,
+                fontWeight: FontWeight.w700,
+                color: c.text2,
+              ),
+            ),
+          ),
+        ],
+      ),
+    );
+  }
+}
+
+class _FilterPill extends StatelessWidget {
+  const _FilterPill({
+    super.key,
+    required this.label,
+    required this.active,
+    required this.onTap,
+    this.avatar,
+    this.background,
+    this.foreground,
+    this.borderColor,
+  });
+
+  final String label;
+  final bool active;
+  final VoidCallback onTap;
+  final Widget? avatar;
+  final Color? background;
+  final Color? foreground;
+  final Color? borderColor;
+
+  @override
+  Widget build(BuildContext context) {
+    final c = context.colors;
+    return Material(
+      color: active ? c.text : (background ?? c.surface),
+      shape: StadiumBorder(
+        side: BorderSide(color: active ? c.text : (borderColor ?? c.border)),
+      ),
+      clipBehavior: Clip.antiAlias,
+      child: InkWell(
+        onTap: onTap,
+        child: SizedBox(
+          height: 30,
+          child: Padding(
+            padding: const EdgeInsets.symmetric(horizontal: 10),
+            child: Row(
+              mainAxisSize: MainAxisSize.min,
+              children: [
+                if (avatar != null) ...[avatar!, const SizedBox(width: 5)],
+                Text(
+                  label,
+                  style: TextStyle(
+                    fontSize: 11,
+                    fontWeight: FontWeight.w700,
+                    color: active ? c.bg : (foreground ?? c.text2),
+                  ),
+                ),
+              ],
+            ),
+          ),
+        ),
+      ),
+    );
+  }
+}
+
+class _DecoCircle extends StatelessWidget {
+  const _DecoCircle({required this.size, required this.color});
+
+  final double size;
+  final Color color;
+
+  @override
+  Widget build(BuildContext context) {
+    return Container(
+      width: size,
+      height: size,
+      decoration: BoxDecoration(color: color, shape: BoxShape.circle),
+    );
+  }
+}
+
+class _SummaryCard extends StatelessWidget {
+  const _SummaryCard({
+    required this.summary,
+    required this.monthLabel,
+    required this.isCurrentMonth,
+    required this.onPickMonth,
+    required this.onPrevMonth,
+    required this.onNextMonth,
+  });
+
+  final MonthSummary summary;
+  final String monthLabel;
+  final bool isCurrentMonth;
+  final VoidCallback onPickMonth;
+  final VoidCallback onPrevMonth;
+  final VoidCallback? onNextMonth;
+
+  @override
+  Widget build(BuildContext context) {
+    final c = context.colors;
+    return Container(
+      margin: const EdgeInsets.fromLTRB(16, 0, 16, 11),
+      padding: const EdgeInsets.fromLTRB(16, 7, 16, 12),
+      decoration: BoxDecoration(
+        borderRadius: BorderRadius.circular(20),
+        gradient: LinearGradient(
+          begin: Alignment.topLeft,
+          end: Alignment.bottomRight,
+          colors: [c.pTint, c.pTint2],
+        ),
+        border: Border.all(color: c.pLine),
+        boxShadow: [
+          BoxShadow(
+            color: c.primary.withValues(alpha: 0.15),
+            blurRadius: 18,
+            offset: const Offset(0, 8),
+          ),
+        ],
+      ),
+      clipBehavior: Clip.hardEdge,
+      child: Stack(
+        clipBehavior: Clip.hardEdge,
+        children: [
+          Positioned(
+            right: -34,
+            top: -44,
+            child: _DecoCircle(
+              size: 120,
+              color: c.surface.withValues(alpha: 0.42),
+            ),
+          ),
+          Positioned(
+            right: 38,
+            top: -30,
+            child: _DecoCircle(
+              size: 60,
+              color: c.surface.withValues(alpha: 0.30),
+            ),
+          ),
+          Column(
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              Row(
+                mainAxisSize: MainAxisSize.min,
+                children: [
+                  _MonthArrow(
+                    key: const ValueKey('home-prev-month'),
+                    icon: Icons.chevron_left_rounded,
+                    alignment: Alignment.centerLeft,
+                    onTap: onPrevMonth,
+                  ),
+                  // 箭头和月份胶囊看起来小，点击区域放大到 36dp 高。
+                  GestureDetector(
+                    key: const ValueKey('home-month-pill'),
+                    behavior: HitTestBehavior.opaque,
+                    onTap: onPickMonth,
+                    child: Container(
+                      height: 36,
+                      alignment: Alignment.center,
+                      child: Container(
+                        height: 26,
+                        padding: const EdgeInsets.symmetric(horizontal: 9),
+                        decoration: BoxDecoration(
+                          color: c.surface.withValues(alpha: 0.72),
+                          borderRadius: BorderRadius.circular(999),
+                          border: Border.all(color: c.pLine),
+                        ),
+                        child: Row(
+                          mainAxisSize: MainAxisSize.min,
+                          children: [
+                            Text(
+                              monthLabel,
+                              style: TextStyle(
+                                fontSize: 10.5,
+                                fontWeight: FontWeight.w800,
+                                color: c.text2,
+                              ),
+                            ),
+                            Icon(
+                              Icons.expand_more_rounded,
+                              size: 14,
+                              color: c.text2,
+                            ),
+                          ],
+                        ),
+                      ),
+                    ),
+                  ),
+                  _MonthArrow(
+                    key: const ValueKey('home-next-month'),
+                    icon: Icons.chevron_right_rounded,
+                    onTap: onNextMonth,
+                  ),
+                ],
+              ),
+              const SizedBox(height: 2),
+              Text(
+                '${isCurrentMonth ? '本月' : monthLabel}支出（已扣退款/报销）',
+                style: TextStyle(
+                  fontSize: 11,
+                  fontWeight: FontWeight.w700,
+                  color: c.text2,
+                  letterSpacing: 0.3,
+                ),
+              ),
+              Text(
+                _money(summary.expenseNetCents),
+                style: TextStyle(
+                  fontSize: 33,
+                  fontWeight: FontWeight.w800,
+                  height: 1.12,
+                  letterSpacing: -0.3,
+                  color: c.text,
+                ),
+              ),
+              const SizedBox(height: 7),
+              Padding(
+                padding: const EdgeInsets.only(right: 78),
+                child: Row(
+                  children: [
+                    Expanded(
+                      child: _SummaryStat(
+                        label: '收入',
+                        value: formatCents(
+                          summary.incomeCents,
+                          withSymbol: true,
+                        ),
+                      ),
+                    ),
+                    const SizedBox(width: 8),
+                    Expanded(
+                      child: _SummaryStat(
+                        label: '退款返还',
+                        value:
+                            '+${formatCents(summary.refundedCents, withSymbol: true)}',
+                      ),
+                    ),
+                    const SizedBox(width: 8),
+                    Expanded(
+                      child: _SummaryStat(
+                        label: '净结余',
+                        value: _money(summary.balanceCents),
+                      ),
+                    ),
+                  ],
+                ),
+              ),
+            ],
+          ),
+          Positioned(
+            right: 10,
+            top: 34,
+            child: IgnorePointer(child: JarIllustration(size: 86)),
+          ),
+        ],
+      ),
+    );
+  }
+}
+
+class _SummaryStat extends StatelessWidget {
+  const _SummaryStat({required this.label, required this.value});
+
+  final String label;
+  final String value;
+
+  @override
+  Widget build(BuildContext context) {
+    final c = context.colors;
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.start,
+      children: [
+        Text(
+          label,
+          maxLines: 1,
+          overflow: TextOverflow.ellipsis,
+          style: TextStyle(
+            fontSize: 9.5,
+            fontWeight: FontWeight.w700,
+            color: c.text2,
+          ),
+        ),
+        const SizedBox(height: 1),
+        FittedBox(
+          fit: BoxFit.scaleDown,
+          alignment: Alignment.centerLeft,
+          child: Text(
+            value,
+            maxLines: 1,
+            style: TextStyle(
+              fontSize: 12.5,
+              fontWeight: FontWeight.w800,
+              color: c.text,
+            ),
+          ),
+        ),
+      ],
+    );
+  }
+}
+
+class _EmptyState extends StatelessWidget {
+  const _EmptyState({required this.onAiAdd, required this.onManualAdd});
+
+  /// 当前账本不能记账时为 null。
+  final VoidCallback? onAiAdd;
+  final VoidCallback? onManualAdd;
+
+  @override
+  Widget build(BuildContext context) {
+    final c = context.colors;
+    return Center(
+      child: Padding(
+        padding: const EdgeInsets.symmetric(horizontal: 32, vertical: 24),
+        child: Column(
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            Container(
+              width: 84,
+              height: 84,
+              decoration: BoxDecoration(color: c.pTint, shape: BoxShape.circle),
+              child: Icon(Icons.savings_outlined, size: 40, color: c.primary),
+            ),
+            const SizedBox(height: 14),
+            Text(
+              '还没有账单',
+              style: TextStyle(
+                fontSize: 14,
+                fontWeight: FontWeight.w800,
+                color: c.text,
+              ),
+            ),
+            const SizedBox(height: 4),
+            Text(
+              '点下面的「图记」，选张付款截图就能记',
+              style: TextStyle(
+                fontSize: 11.5,
+                fontWeight: FontWeight.w600,
+                color: c.text2,
+              ),
+            ),
+            const SizedBox(height: 12),
+            CandyPillButton(
+              label: '选截图记账',
+              icon: Icons.photo_library_rounded,
+              height: 36,
+              padding: const EdgeInsets.symmetric(horizontal: 16),
+              onTap: onAiAdd,
+            ),
+            const SizedBox(height: 4),
+            GestureDetector(
+              behavior: HitTestBehavior.opaque,
+              onTap: onManualAdd,
+              child: Padding(
+                padding: const EdgeInsets.symmetric(
+                  horizontal: 10,
+                  vertical: 6,
+                ),
+                child: Text(
+                  '手动记一笔',
+                  style: TextStyle(
+                    fontSize: 11,
+                    fontWeight: FontWeight.w700,
+                    color: c.pInk,
+                  ),
+                ),
+              ),
+            ),
+          ],
+        ),
+      ),
+    );
+  }
+}
+
+class _HomeBottomBar extends StatelessWidget {
+  const _HomeBottomBar({
+    required this.onAdd,
+    required this.onStats,
+    required this.onAssistant,
+    required this.onMe,
+  });
+
+  final VoidCallback? onAdd;
+  final VoidCallback onStats;
+  final VoidCallback onAssistant;
+  final VoidCallback onMe;
+
+  @override
+  Widget build(BuildContext context) {
+    final c = context.colors;
+    return Container(
+      decoration: BoxDecoration(
+        color: c.glass,
+        border: Border(top: BorderSide(color: c.border)),
+        boxShadow: [
+          BoxShadow(
+            color: c.text.withValues(alpha: 0.06),
+            blurRadius: 18,
+            offset: const Offset(0, -6),
+          ),
+        ],
+      ),
+      child: SafeArea(
+        top: false,
+        // 导航栏高度固定：字号放大时标签最多放大到 1.15 倍，避免「统计」等字被裁掉。
+        child: MediaQuery.withClampedTextScaling(
+          maxScaleFactor: 1.15,
+          child: SizedBox(
+            height: 72,
+            child: Row(
+              mainAxisAlignment: MainAxisAlignment.spaceAround,
+              crossAxisAlignment: CrossAxisAlignment.end,
+              children: [
+                _NavItem(
+                  icon: Icons.home_rounded,
+                  label: '首页',
+                  active: true,
+                  onTap: () {},
+                ),
+                _NavItem(
+                  key: const ValueKey('nav-stats'),
+                  icon: Icons.pie_chart_outline_rounded,
+                  label: '统计',
+                  active: false,
+                  onTap: onStats,
+                ),
+                _NavFab(onTap: onAdd),
+                _NavItem(
+                  key: const ValueKey('nav-assistant'),
+                  icon: Icons.chat_bubble_outline_rounded,
+                  label: 'AI 助手',
+                  active: false,
+                  onTap: onAssistant,
+                ),
+                _NavItem(
+                  icon: Icons.person_outline_rounded,
+                  label: '我的',
+                  active: false,
+                  onTap: onMe,
+                ),
+              ],
+            ),
+          ),
+        ),
+      ),
+    );
+  }
+}
+
+class _NavItem extends StatelessWidget {
+  const _NavItem({
+    super.key,
+    required this.icon,
+    required this.label,
+    required this.active,
+    required this.onTap,
+  });
+
+  final IconData icon;
+  final String label;
+  final bool active;
+  final VoidCallback onTap;
+
+  @override
+  Widget build(BuildContext context) {
+    final c = context.colors;
+    final color = active ? c.pInk : c.text2;
+    return InkResponse(
+      onTap: onTap,
+      radius: 32,
+      child: SizedBox(
+        width: 60,
+        height: 56,
+        child: Column(
+          mainAxisAlignment: MainAxisAlignment.center,
+          children: [
+            Icon(icon, size: 22, color: color),
+            const SizedBox(height: 3),
+            Text(
+              label,
+              style: TextStyle(
+                fontSize: 10,
+                fontWeight: FontWeight.w800,
+                color: color,
+              ),
+            ),
+          ],
+        ),
+      ),
+    );
+  }
+}
+
+/// 底部正中的「图记」：选截图，AI 照着图记账。
+class _NavFab extends StatefulWidget {
+  const _NavFab({required this.onTap});
+
+  /// 当前账本不能记账时为 null。
+  final VoidCallback? onTap;
+
+  @override
+  State<_NavFab> createState() => _NavFabState();
+}
+
+class _NavFabState extends State<_NavFab> {
+  static const _size = 60.0;
+  bool _pressed = false;
+
+  void _press(bool value) => setState(() => _pressed = value);
+
+  @override
+  Widget build(BuildContext context) {
+    final c = context.colors;
+    final enabled = widget.onTap != null;
+    return Semantics(
+      button: true,
+      enabled: enabled,
+      label: '图记，选截图记账',
+      excludeSemantics: true,
+      child: GestureDetector(
+        key: const ValueKey('home-ai-button'),
+        behavior: HitTestBehavior.opaque,
+        onTap: widget.onTap,
+        onTapDown: enabled ? (_) => _press(true) : null,
+        onTapUp: (_) => _press(false),
+        onTapCancel: () => _press(false),
+        child: Opacity(
+          opacity: enabled ? 1 : 0.45,
+          child: SizedBox(
+            width: _size + 8,
+            height: 72,
+            child: Stack(
+              clipBehavior: Clip.none,
+              alignment: Alignment.topCenter,
+              children: [
+                // 图标比导航栏高出一截，更显眼。
+                Positioned(
+                  top: -22,
+                  child: AnimatedScale(
+                    scale: _pressed ? 0.9 : 1,
+                    duration: const Duration(milliseconds: 110),
+                    child: Container(
+                      width: _size + 6,
+                      height: _size + 6,
+                      padding: const EdgeInsets.all(3),
+                      decoration: BoxDecoration(
+                        color: c.surface,
+                        shape: BoxShape.circle,
+                        boxShadow: c.shadowPrimary,
+                      ),
+                      child: const TujiIcon(size: _size),
+                    ),
+                  ),
+                ),
+                Positioned(
+                  bottom: 6,
+                  child: Text(
+                    '图记',
+                    style: TextStyle(
+                      fontSize: 11,
+                      fontWeight: FontWeight.w800,
+                      color: c.pInk,
+                    ),
+                  ),
+                ),
+              ],
+            ),
+          ),
+        ),
+      ),
+    );
+  }
+}
+
+class _SyncDot extends ConsumerWidget {
+  const _SyncDot();
+
+  @override
+  Widget build(BuildContext context, WidgetRef ref) {
+    final c = context.colors;
+    if (ref.watch(p2pLedgerServiceProvider) != null) {
+      final backend = ref.watch(syncBackendProvider);
+      return ListenableBuilder(
+        listenable: backend,
+        builder: (context, _) {
+          final SyncStatus(:phase, :pendingCount) = backend.status;
+          return _dot(
+            context,
+            color: syncPhaseColor(c, phase),
+            label:
+                '设备直连：${syncPhaseLabel(phase)}'
+                '${pendingCount > 0 ? ' · 还有 $pendingCount 条没同步' : ''}',
+            route: AppRoutes.ledgerSyncMode,
+          );
+        },
+      );
+    }
+    final service = ref.watch(syncServiceProvider);
+    return ListenableBuilder(
+      listenable: service,
+      builder: (context, _) => _dot(
+        context,
+        color: switch (service.state) {
+          SyncState.idle => c.success,
+          SyncState.syncing => c.primary,
+          SyncState.offline => c.text2,
+          SyncState.error || SyncState.unauthorized => c.danger,
+          SyncState.notLoggedIn => c.text2.withValues(alpha: 0.35),
+        },
+        label:
+            '服务器同步：${service.stateLabel}'
+            '${service.pendingCount > 0 ? ' · 待推送 ${service.pendingCount} 条' : ''}',
+        route: AppRoutes.ledgerSyncMode,
+      ),
+    );
+  }
+
+  Widget _dot(
+    BuildContext context, {
+    required Color color,
+    required String label,
+    required String route,
+  }) => Tooltip(
+    message: label,
+    child: Semantics(
+      label: label,
+      button: true,
+      child: GestureDetector(
+        key: const ValueKey('home-sync-dot'),
+        behavior: HitTestBehavior.opaque,
+        onTap: () => context.push(route),
+        child: SizedBox(
+          width: 32,
+          height: 32,
+          child: Center(
+            child: Container(
+              width: 9,
+              height: 9,
+              decoration: BoxDecoration(
+                color: color,
+                shape: BoxShape.circle,
+                boxShadow: [
+                  BoxShadow(
+                    color: color.withValues(alpha: 0.35),
+                    blurRadius: 4,
+                    spreadRadius: 1,
+                  ),
+                ],
+              ),
+            ),
+          ),
+        ),
+      ),
+    ),
+  );
+}
+
+class _MonthArrow extends StatelessWidget {
+  const _MonthArrow({
+    super.key,
+    required this.icon,
+    required this.onTap,
+    this.alignment = Alignment.center,
+  });
+
+  final IconData icon;
+  final VoidCallback? onTap;
+  final Alignment alignment;
+
+  @override
+  Widget build(BuildContext context) {
+    final c = context.colors;
+    final enabled = onTap != null;
+    return Semantics(
+      button: true,
+      enabled: enabled,
+      label: icon == Icons.chevron_left_rounded ? '上个月' : '下个月',
+      child: GestureDetector(
+        onTap: onTap,
+        behavior: HitTestBehavior.opaque,
+        // 圆钮 26dp，点击区域 36dp。
+        child: Container(
+          width: 36,
+          height: 36,
+          alignment: alignment,
+          child: Container(
+            width: 26,
+            height: 26,
+            decoration: BoxDecoration(
+              color: c.surface.withValues(alpha: enabled ? 0.72 : 0.3),
+              shape: BoxShape.circle,
+              border: Border.all(color: c.pLine),
+            ),
+            child: Icon(
+              icon,
+              size: 17,
+              color: enabled ? c.text2 : c.text2.withValues(alpha: 0.35),
+            ),
+          ),
+        ),
+      ),
+    );
+  }
+}

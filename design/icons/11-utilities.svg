@@ -1,0 +1,9 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64" width="64" height="64" role="img" aria-label="水电">
+  <title>水电</title>
+  <circle cx="32" cy="32" r="30" fill="var(--candy-3, #9CCBFF)"/>
+  <g stroke="var(--stroke, #4A3F3A)" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round">
+    <path d="M32 11c7.5 9.5 12.5 15 12.5 22a12.5 12.5 0 0 1-25 0c0-7 5-12.5 12.5-22z" fill="#FFFDF8"/>
+    <g fill="#4A3F3A" stroke="none"><circle cx="26.5" cy="35" r="1.6"/><circle cx="37.5" cy="35" r="1.6"/></g>
+    <path d="M29.5 39q2.5 2.4 5 0" fill="none" stroke-width="2.2"/>
+  </g>
+</svg>

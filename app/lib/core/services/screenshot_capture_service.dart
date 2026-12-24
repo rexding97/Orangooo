@@ -1,0 +1,305 @@
+import 'dart:io';
+
+import 'package:flutter/services.dart';
+import 'package:flutter_riverpod/flutter_riverpod.dart';
+
+/// 截屏记账（Android 无障碍服务 + 悬浮截屏条）的 Flutter 侧通道。
+///
+/// 原生侧在用户点「确定」后把截图路径写进待处理文件并拉起 MainActivity，
+/// 这里负责读取待处理截图、查询/设置开关、跳转系统无障碍设置。
+class ScreenshotCaptureService {
+  ScreenshotCaptureService([this._channel = const MethodChannel(channelName)]);
+
+  static const String channelName = 'cn.rexding.chengtuan/screenshot_capture';
+
+  final MethodChannel _channel;
+
+  /// 截屏记账目前只有 Android 原生实现。
+  bool get isSupported => Platform.isAndroid;
+
+  Future<bool> isAccessibilityEnabled() async {
+    try {
+      final result = await _channel.invokeMethod<bool>(
+        'isAccessibilityEnabled',
+      );
+      return result ?? false;
+    } on MissingPluginException {
+      return false;
+    } on PlatformException {
+      return false;
+    }
+  }
+
+  Future<void> openAccessibilitySettings() async {
+    try {
+      await _channel.invokeMethod<void>('openAccessibilitySettings');
+    } on MissingPluginException {
+      // 非 Android 或测试环境：忽略。
+    } on PlatformException {
+      // 系统设置打不开时由页面提示用户手动前往。
+    }
+  }
+
+  /// 打开系统「应用信息」页：Android 13+ 侧载安装需要在这里允许「受限制的设置」。
+  Future<void> openAppDetailsSettings() async {
+    try {
+      await _channel.invokeMethod<void>('openAppDetailsSettings');
+    } on MissingPluginException {
+      // 非 Android 或测试环境：忽略。
+    } on PlatformException {
+      // 打不开时由页面提示用户手动前往。
+    }
+  }
+
+  Future<bool> isCaptureEnabled() async {
+    try {
+      final result = await _channel.invokeMethod<bool>('isCaptureEnabled');
+      return result ?? false;
+    } on MissingPluginException {
+      return false;
+    } on PlatformException {
+      return false;
+    }
+  }
+
+  Future<bool> setCaptureEnabled(bool enabled) async {
+    try {
+      final result = await _channel.invokeMethod<bool>(
+        'setCaptureEnabled',
+        enabled,
+      );
+      return result ?? enabled;
+    } on MissingPluginException {
+      return enabled;
+    } on PlatformException {
+      return !enabled;
+    }
+  }
+
+  /// 是否「仅用本地 OCR」识别页面：默认关，即文字优先、OCR 兜底；
+  /// 开启后不读取页面节点文字，只用本机 OCR。
+  Future<bool> isOcrOnly() async {
+    try {
+      final result = await _channel.invokeMethod<bool>('isOcrOnly');
+      return result ?? false;
+    } on MissingPluginException {
+      return false;
+    } on PlatformException {
+      return false;
+    }
+  }
+
+  Future<bool> setOcrOnly(bool enabled) async {
+    try {
+      final result = await _channel.invokeMethod<bool>('setOcrOnly', enabled);
+      return result ?? enabled;
+    } on MissingPluginException {
+      return enabled;
+    } on PlatformException {
+      return !enabled;
+    }
+  }
+
+  Future<bool> isScreenshotSupported() async {
+    try {
+      final result = await _channel.invokeMethod<bool>('isScreenshotSupported');
+      return result ?? true;
+    } on MissingPluginException {
+      return true;
+    } on PlatformException {
+      return false;
+    }
+  }
+
+  /// 是否在支持的应用里始终显示悬浮按钮（默认关，只在识别到账单页时出现）。
+  Future<bool> isAlwaysShow() async {
+    try {
+      final result = await _channel.invokeMethod<bool>('isAlwaysShow');
+      return result ?? false;
+    } on MissingPluginException {
+      return false;
+    } on PlatformException {
+      return false;
+    }
+  }
+
+  Future<bool> setAlwaysShow(bool alwaysShow) async {
+    try {
+      final result = await _channel.invokeMethod<bool>(
+        'setAlwaysShow',
+        alwaysShow,
+      );
+      return result ?? alwaysShow;
+    } on MissingPluginException {
+      return alwaysShow;
+    } on PlatformException {
+      return !alwaysShow;
+    }
+  }
+
+  /// 悬浮按钮出现后无操作自动隐藏的秒数（默认 15，0 = 不自动隐藏）。
+  Future<int> getAutoHideSeconds() async {
+    try {
+      final result = await _channel.invokeMethod<int>('getAutoHideSeconds');
+      return result ?? 15;
+    } on MissingPluginException {
+      return 15;
+    } on PlatformException {
+      return 15;
+    }
+  }
+
+  Future<int> setAutoHideSeconds(int seconds) async {
+    try {
+      final result = await _channel.invokeMethod<int>(
+        'setAutoHideSeconds',
+        seconds,
+      );
+      return result ?? seconds;
+    } on MissingPluginException {
+      return seconds;
+    } on PlatformException {
+      return -1;
+    }
+  }
+
+  /// 采样模式：是否记录最近打开的支持应用页面（只存本机，用于挑选触发页）。
+  Future<bool> isSamplingEnabled() async {
+    try {
+      final result = await _channel.invokeMethod<bool>('isSamplingEnabled');
+      return result ?? false;
+    } on MissingPluginException {
+      return false;
+    } on PlatformException {
+      return false;
+    }
+  }
+
+  Future<bool> setSamplingEnabled(bool enabled) async {
+    try {
+      final result = await _channel.invokeMethod<bool>(
+        'setSamplingEnabled',
+        enabled,
+      );
+      return result ?? enabled;
+    } on MissingPluginException {
+      return enabled;
+    } on PlatformException {
+      return !enabled;
+    }
+  }
+
+  List<Map<String, dynamic>> _mapList(Object? value) {
+    if (value is! List) return const <Map<String, dynamic>>[];
+    return value
+        .whereType<Map>()
+        .map((m) => m.map((k, v) => MapEntry(k.toString(), v)))
+        .toList();
+  }
+
+  /// 采样到的最近页面列表（本机，最多 30 条）。
+  Future<List<Map<String, dynamic>>> getPageSamples() async {
+    try {
+      final result = await _channel.invokeMethod<List<Object?>>('getPageSamples');
+      return _mapList(result);
+    } on MissingPluginException {
+      return const <Map<String, dynamic>>[];
+    } on PlatformException {
+      return const <Map<String, dynamic>>[];
+    }
+  }
+
+  Future<void> clearPageSamples() async {
+    try {
+      await _channel.invokeMethod<void>('clearPageSamples');
+    } on MissingPluginException {
+      // 非 Android 或测试环境：忽略。
+    } on PlatformException {
+      // 清空失败时由页面提示重试。
+    }
+  }
+
+  /// 用户选定的自定义触发页规则。
+  Future<List<Map<String, dynamic>>> getTriggerRules() async {
+    try {
+      final result = await _channel.invokeMethod<List<Object?>>('getTriggerRules');
+      return _mapList(result);
+    } on MissingPluginException {
+      return const <Map<String, dynamic>>[];
+    } on PlatformException {
+      return const <Map<String, dynamic>>[];
+    }
+  }
+
+  Future<List<Map<String, dynamic>>> addTriggerRuleFromSample(int sampleId) async {
+    try {
+      final result = await _channel.invokeMethod<List<Object?>>(
+        'addTriggerRuleFromSample',
+        sampleId,
+      );
+      return _mapList(result);
+    } on MissingPluginException {
+      return const <Map<String, dynamic>>[];
+    } on PlatformException {
+      return const <Map<String, dynamic>>[];
+    }
+  }
+
+  Future<List<Map<String, dynamic>>> removeTriggerRule(int ruleId) async {
+    try {
+      final result = await _channel.invokeMethod<List<Object?>>(
+        'removeTriggerRule',
+        ruleId,
+      );
+      return _mapList(result);
+    } on MissingPluginException {
+      return const <Map<String, dynamic>>[];
+    } on PlatformException {
+      return const <Map<String, dynamic>>[];
+    }
+  }
+
+  /// 最近一次事件/检测结果（只含包名、类型、文字长度、关键词等，不含屏幕文字）。
+  Future<Map<String, dynamic>> getCaptureDiagnostics() async {
+    try {
+      final result = await _channel
+          .invokeMethod<Map<Object?, Object?>>('getCaptureDiagnostics');
+      if (result == null) return const <String, dynamic>{};
+      return result.map((key, value) => MapEntry(key.toString(), value));
+    } on MissingPluginException {
+      return const <String, dynamic>{};
+    } on PlatformException {
+      return const <String, dynamic>{};
+    }
+  }
+
+  /// 读取并清空原生侧提交的截屏文件路径列表（没有则返回空列表）。
+  Future<List<String>> consumePendingCapture() async {
+    try {
+      final result = await _channel.invokeMethod<List<Object?>>(
+        'consumePendingCapture',
+      );
+      if (result == null) return const <String>[];
+      return result.whereType<String>().where((p) => p.isNotEmpty).toList();
+    } on MissingPluginException {
+      return const <String>[];
+    } on PlatformException {
+      return const <String>[];
+    }
+  }
+
+  /// 原生侧点「确定」拉起 App 时回调；[listener] 收到后应去读待处理截图。
+  void setCaptureListener(void Function()? listener) {
+    if (listener == null) {
+      _channel.setMethodCallHandler(null);
+      return;
+    }
+    _channel.setMethodCallHandler((call) async {
+      if (call.method == 'onCaptureReady') listener();
+    });
+  }
+}
+
+final screenshotCaptureServiceProvider = Provider<ScreenshotCaptureService>(
+  (ref) => ScreenshotCaptureService(),
+);

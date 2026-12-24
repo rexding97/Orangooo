@@ -1,0 +1,16 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- Android 12 及以上的系统备份和换机迁移，内容与 backup_rules.xml 一致。 -->
+<data-extraction-rules>
+    <cloud-backup>
+        <exclude domain="sharedpref" path="mikanoo_p2p.xml" />
+        <exclude domain="sharedpref" path="FlutterSecureKeyStorage:mikanoo_p2p.xml" />
+        <exclude domain="sharedpref" path="FlutterSecureStorageConfiguration:mikanoo_p2p.xml" />
+        <exclude domain="sharedpref" path="p2p_service.xml" />
+    </cloud-backup>
+    <device-transfer>
+        <exclude domain="sharedpref" path="mikanoo_p2p.xml" />
+        <exclude domain="sharedpref" path="FlutterSecureKeyStorage:mikanoo_p2p.xml" />
+        <exclude domain="sharedpref" path="FlutterSecureStorageConfiguration:mikanoo_p2p.xml" />
+        <exclude domain="sharedpref" path="p2p_service.xml" />
+    </device-transfer>
+</data-extraction-rules>

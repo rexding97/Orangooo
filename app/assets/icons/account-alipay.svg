@@ -1,0 +1,11 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64" width="64" height="64" role="img" aria-label="支付宝">
+  <title>支付宝</title>
+  <circle cx="32" cy="32" r="30" fill="var(--account-bg, #BEDDF8)"/>
+  <g stroke="var(--stroke, #4A3F3A)" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round">
+    <path d="M18 23l20-7.500c2.200-.8 4.500.8 4.500 3.100V23" fill="#8CC3F0"/>
+    <rect x="12" y="23" width="40" height="25" rx="6" fill="#FFFDF8"/>
+    <path d="M52 31h-8.500a4.500 4.500 0 0 0 0 9H52z" fill="#8CC3F0"/>
+    <circle cx="44.500" cy="35.500" r="1.200" fill="#4A3F3A" stroke="none"/>
+    <path d="M22 31l3 4l3 -4M25 35v5M22 37h6" fill="none" stroke-width="2.2"/>
+  </g>
+</svg>

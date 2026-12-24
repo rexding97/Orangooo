@@ -1,0 +1,14 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- 截屏记账：只在代码白名单 SUPPORTED_PACKAGES 里处理支持的应用事件。
+     默认文字优先、OCR 兜底（页面文字读不到时用无障碍截屏 + 本机 ML Kit OCR）；
+     不申请增强网页无障碍能力。用户可在设置里开启「仅用本地 OCR」不读取页面节点文字。 -->
+<accessibility-service xmlns:android="http://schemas.android.com/apk/res/android"
+    android:accessibilityEventTypes="typeWindowStateChanged|typeWindowContentChanged|typeWindowsChanged"
+    android:accessibilityFeedbackType="feedbackGeneric"
+    android:accessibilityFlags="flagDefault|flagIncludeNotImportantViews|flagRetrieveInteractiveWindows|flagReportViewIds"
+    android:canRetrieveWindowContent="true"
+    android:canTakeScreenshot="true"
+    android:isAccessibilityTool="true"
+    android:notificationTimeout="100"
+    android:summary="@string/accessibility_service_summary"
+    android:description="@string/accessibility_service_description" />

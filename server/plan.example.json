@@ -1,0 +1,11 @@
+{
+  "notice": "这个同步服务由某某自费维持，免费给大家用。",
+  "donate_url": "",
+  "default_tier": "normal",
+  "require_invite": false,
+  "tiers": {
+    "normal": { "name": "普通", "ai_tokens_per_day": 200000, "ai_shared": true, "storage_mb": 200 },
+    "supporter": { "name": "赞助", "ai_tokens_per_day": 200000, "ai_shared": false, "storage_mb": 2048 },
+    "admin": { "name": "管理员", "ai_tokens_per_day": 0, "storage_mb": 0 }
+  }
+}

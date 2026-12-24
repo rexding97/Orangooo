@@ -1,0 +1,1704 @@
+<!DOCTYPE html>
+<html lang="zh-CN" data-theme="cream-strawberry">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=2598">
+<title>橙团记账 · 界面设计稿 v2（6 屏 × 6 主题）</title>
+<link rel="stylesheet" href="themes.css">
+<style>
+.canvas,[data-theme]{
+  --p-ink:color-mix(in srgb,var(--primary) 40%,var(--text));
+  --p-tint:color-mix(in srgb,var(--primary) 12%,var(--surface));
+  --p-tint-2:color-mix(in srgb,var(--primary) 22%,var(--surface));
+  --p-line:color-mix(in srgb,var(--primary) 42%,var(--surface));
+  --c1-tint:color-mix(in srgb,var(--candy-1) 24%,var(--surface));
+  --c2-tint:color-mix(in srgb,var(--candy-2) 24%,var(--surface));
+  --c3-tint:color-mix(in srgb,var(--candy-3) 24%,var(--surface));
+  --c4-tint:color-mix(in srgb,var(--candy-4) 24%,var(--surface));
+  --c1-soft:color-mix(in srgb,var(--candy-1) 14%,var(--surface));
+  --c2-soft:color-mix(in srgb,var(--candy-2) 14%,var(--surface));
+  --c3-soft:color-mix(in srgb,var(--candy-3) 14%,var(--surface));
+  --c4-soft:color-mix(in srgb,var(--candy-4) 14%,var(--surface));
+  --success-ink:color-mix(in srgb,var(--success) 72%,var(--text));
+  --warning-ink:color-mix(in srgb,var(--warning) 72%,var(--text));
+  --danger-ink:color-mix(in srgb,var(--danger) 72%,var(--text));
+  --success-tint:color-mix(in srgb,var(--success) 14%,var(--surface));
+  --warning-tint:color-mix(in srgb,var(--warning) 14%,var(--surface));
+  --danger-tint:color-mix(in srgb,var(--danger) 14%,var(--surface));
+  --sh-1:0 6px 16px color-mix(in srgb,var(--text) 9%,transparent);
+  --sh-2:0 8px 18px color-mix(in srgb,var(--text) 12%,transparent);
+  --sh-3:0 30px 60px color-mix(in srgb,var(--text) 20%,transparent);
+  --sh-primary:0 6px 14px color-mix(in srgb,var(--primary) 34%,transparent);
+  --glass:color-mix(in srgb,var(--surface) 93%,transparent);
+  --glass-strong:color-mix(in srgb,var(--surface) 96%,transparent);
+  --sheet:color-mix(in srgb,var(--surface-2) 60%,var(--surface));
+  --line-soft:color-mix(in srgb,var(--border) 72%,var(--surface));
+}
+*{box-sizing:border-box;-webkit-font-smoothing:antialiased;}
+html,body{margin:0;padding:0;}
+body{
+  font-family:ui-rounded,"SF Pro Rounded","PingFang SC","Hiragino Sans GB","Microsoft YaHei",sans-serif;
+  color:var(--text);
+  background-color:color-mix(in srgb,var(--bg) 70%,var(--surface-2));
+  background-image:radial-gradient(color-mix(in srgb,var(--surface) 70%,transparent) 1.2px,transparent 1.4px),radial-gradient(color-mix(in srgb,var(--surface) 45%,transparent) 1px,transparent 1.2px);
+  background-size:28px 28px;
+  background-position:0 0,14px 14px;
+  -webkit-font-smoothing:antialiased;
+}
+/* ---------- outer presentation ---------- */
+.canvas{width:2598px;padding:44px 44px 48px;}
+.titlebar{display:flex;align-items:center;justify-content:space-between;gap:36px;margin-bottom:26px;}
+.brandline{display:flex;align-items:center;gap:14px;}
+.logo-hero{width:66px;height:66px;flex:none;filter:drop-shadow(0 8px 14px color-mix(in srgb,var(--primary) 30%,transparent));}
+.eyebrow{font-size:12px;font-weight:800;color:var(--text-2);letter-spacing:.11em;}
+h1{font-size:30px;line-height:1.15;margin:4px 0 0;font-weight:800;letter-spacing:.01em;color:var(--text);}
+.subtitle{font-size:12.5px;color:var(--text-2);margin-top:8px;font-weight:600;}
+.theme-switch{display:flex;align-items:center;gap:3px;padding:5px;border-radius:999px;background:var(--surface);border:1px solid var(--border);box-shadow:var(--sh-1);flex:none;}
+.ts-label{font-size:10.5px;font-weight:800;color:var(--text-2);padding:0 8px 0 10px;letter-spacing:.04em;white-space:nowrap;}
+.ts-btn{display:inline-flex;align-items:center;gap:6px;height:32px;padding:0 11px;border:0;border-radius:999px;background:transparent;color:var(--text-2);font:inherit;font-size:11.5px;font-weight:800;cursor:pointer;white-space:nowrap;}
+.ts-btn:hover{background:var(--surface-2);}
+.ts-btn.on{background:var(--primary);color:var(--on-primary);box-shadow:var(--sh-primary);}
+.dot{width:11px;height:11px;border-radius:50%;display:inline-block;overflow:hidden;border:1.5px solid color-mix(in srgb,var(--text) 14%,transparent);flex:none;}
+.dot i{display:block;width:100%;height:100%;background:var(--primary);}
+.row{display:flex;gap:34px;align-items:flex-start;}
+.device{width:390px;flex:none;}
+.device-head{display:flex;align-items:baseline;justify-content:space-between;margin:0 6px 11px;}
+.device-title{display:flex;align-items:baseline;gap:8px;}
+.device-num{font-size:11.5px;font-weight:800;color:var(--p-ink);letter-spacing:.06em;}
+.device-name{font-size:15px;font-weight:800;color:var(--text);}
+.device-desc{font-size:11px;color:var(--text-2);font-weight:600;white-space:nowrap;}
+.phone{width:390px;height:844px;background:var(--bg);border-radius:42px;position:relative;overflow:hidden;box-shadow:var(--sh-3),0 8px 18px color-mix(in srgb,var(--text) 9%,transparent),0 0 0 1px color-mix(in srgb,var(--text) 8%,transparent);}
+.phone::after{content:"";position:absolute;inset:0;border-radius:42px;box-shadow:inset 0 0 0 1px color-mix(in srgb,var(--surface) 60%,transparent);pointer-events:none;z-index:60;}
+.screen{position:absolute;inset:0;display:flex;flex-direction:column;overflow:hidden;background:var(--bg);color:var(--text);}
+.content{flex:1;min-height:0;overflow:hidden;padding:0 16px;}
+.statusbar{height:44px;padding:0 24px;display:flex;align-items:center;justify-content:space-between;flex:none;font-size:14px;font-weight:800;letter-spacing:.02em;color:var(--text);}
+.status-right{display:flex;align-items:center;gap:6px;}
+.home-indicator{position:absolute;bottom:8px;left:50%;transform:translateX(-50%);width:124px;height:4px;border-radius:999px;background:color-mix(in srgb,var(--text) 28%,transparent);z-index:55;}
+.icon{width:20px;height:20px;display:block;fill:none;stroke:currentColor;stroke-width:2;stroke-linecap:round;stroke-linejoin:round;flex:none;}
+.topbar{height:46px;padding:0 14px;display:flex;align-items:center;justify-content:space-between;flex:none;}
+.topbar-title{font-size:17px;font-weight:800;letter-spacing:.02em;color:var(--text);}
+.icon-btn{width:36px;height:36px;border-radius:50%;background:var(--surface);border:1px solid var(--border);display:flex;align-items:center;justify-content:center;color:var(--text);flex:none;box-shadow:0 2px 6px color-mix(in srgb,var(--text) 6%,transparent);}
+.icon-btn .icon{width:18px;height:18px;}
+.pill-btn{height:32px;padding:0 13px;border-radius:999px;background:var(--primary);color:var(--on-primary);font-size:12px;font-weight:800;display:inline-flex;align-items:center;gap:4px;box-shadow:var(--sh-primary);}
+.cat-ic{width:44px;height:44px;display:block;flex:none;}
+.tag{display:inline-flex;align-items:center;font-size:10px;font-weight:700;padding:2.5px 7px;border-radius:999px;background:var(--surface-2);color:var(--text);white-space:nowrap;line-height:1.2;}
+.tag.mint{background:var(--c2-tint);color:var(--text);}
+.tag.coral{background:var(--primary-soft);color:var(--text);}
+.tag.lav{background:var(--c4-tint);color:var(--text);}
+.mini-av{width:16px;height:16px;border-radius:50%;display:inline-flex;align-items:center;justify-content:center;font-size:8px;font-weight:800;flex:none;line-height:1;}
+.av-me{background:var(--primary);color:var(--on-primary);}
+.av-her{background:var(--candy-4);color:var(--stroke);}
+.artsvg{width:100%;height:100%;display:block;}
+/* ---------- screen 1 : home ---------- */
+.home-head{height:56px;padding:4px 16px 6px;display:flex;align-items:center;justify-content:space-between;flex:none;}
+.brand{display:flex;align-items:center;gap:9px;}
+.brand-logo{width:36px;height:36px;flex:none;}
+.brand-name{font-size:18px;font-weight:800;line-height:1.1;letter-spacing:.03em;color:var(--text);}
+.brand-sub{font-size:10px;color:var(--text-2);margin-top:3px;font-weight:600;}
+.ai-btn{display:inline-flex;align-items:center;gap:5px;height:32px;padding:0 11px;border-radius:999px;background:var(--surface);border:1.5px solid var(--p-line);color:var(--p-ink);font-size:11.5px;font-weight:800;box-shadow:var(--sh-1);}
+.ai-btn .icon{width:15px;height:15px;stroke-width:2.1;}
+.summary{position:relative;margin:0 16px 11px;border-radius:20px;padding:13px 16px 12px;background:linear-gradient(135deg,var(--p-tint) 0%,var(--p-tint-2) 100%);border:1px solid var(--p-line);box-shadow:0 8px 18px color-mix(in srgb,var(--primary) 15%,transparent);overflow:hidden;flex:none;}
+.summary::before{content:"";position:absolute;width:128px;height:128px;border-radius:50%;background:color-mix(in srgb,var(--surface) 44%,transparent);right:-34px;top:-52px;}
+.summary::after{content:"";position:absolute;width:64px;height:64px;border-radius:50%;background:color-mix(in srgb,var(--surface) 30%,transparent);right:44px;top:-40px;}
+.summary-top{display:flex;align-items:center;justify-content:space-between;position:relative;z-index:2;}
+.month-pill{display:inline-flex;align-items:center;gap:3px;height:24px;padding:0 9px;border-radius:999px;background:color-mix(in srgb,var(--surface) 74%,transparent);border:1px solid var(--p-line);font-size:10.5px;font-weight:800;color:var(--text-2);}
+.month-pill .icon{width:11px;height:11px;stroke-width:2.4;}
+.sum-label{font-size:11px;font-weight:700;color:var(--text-2);letter-spacing:.03em;margin-top:8px;}
+.sum-amount{font-size:33px;font-weight:800;line-height:1.12;letter-spacing:-.01em;position:relative;z-index:2;color:var(--text);}
+.sum-cols{display:flex;gap:18px;margin-top:7px;position:relative;z-index:2;}
+.sum-col .k{font-size:9.5px;color:var(--text-2);font-weight:700;}
+.sum-col .v{font-size:12.5px;font-weight:800;margin-top:1px;color:var(--text);}
+.sum-jar{position:absolute;right:10px;top:34px;width:86px;height:86px;z-index:1;color:var(--text);}
+.budget-line{display:flex;align-items:center;gap:8px;margin-top:9px;position:relative;z-index:2;}
+.budget-bar{flex:1;height:7px;border-radius:999px;background:color-mix(in srgb,var(--surface) 66%,transparent);overflow:hidden;}
+.budget-fill{width:60%;height:100%;border-radius:999px;background:var(--primary);}
+.budget-text{font-size:9.5px;font-weight:700;color:var(--text-2);white-space:nowrap;}
+.filters{display:flex;align-items:center;gap:6px;padding:0 16px;margin-bottom:8px;flex:none;}
+.filter{height:30px;padding:0 10px;border-radius:999px;background:var(--surface);border:1px solid var(--border);font-size:11px;font-weight:700;color:var(--text-2);display:inline-flex;align-items:center;gap:5px;box-shadow:0 2px 5px color-mix(in srgb,var(--text) 5%,transparent);}
+.filter .av{width:18px;height:18px;border-radius:50%;display:flex;align-items:center;justify-content:center;font-size:9px;font-weight:800;}
+.filter.active{background:var(--text);border-color:var(--text);color:var(--bg);}
+.filter-count{margin-left:auto;font-size:10px;color:var(--text-2);font-weight:700;}
+.day-head{height:22px;padding:0 18px;display:flex;align-items:center;justify-content:space-between;margin-bottom:6px;flex:none;}
+.day-title{font-size:12.5px;font-weight:800;color:var(--text);}
+.day-title small{font-size:10.5px;font-weight:600;color:var(--text-2);margin-left:4px;}
+.day-sum{font-size:10.5px;color:var(--text-2);font-weight:700;}
+.bill{position:relative;background:var(--surface);border-radius:16px;padding:11px 13px 9px;margin-bottom:10px;border:1px solid var(--border);box-shadow:var(--sh-1);}
+.bill-top{display:flex;gap:9px;align-items:flex-start;}
+.bill-top .cat-ic{width:40px;height:40px;}
+.bill-mid{flex:1;min-width:0;padding-top:1px;}
+.bill-title{font-size:14px;font-weight:800;letter-spacing:.01em;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;line-height:1.25;color:var(--text);}
+.bill-sub{display:flex;align-items:center;gap:4px;font-size:10px;color:var(--text-2);margin-top:3px;font-weight:600;white-space:nowrap;}
+.bill-right{text-align:right;flex:none;padding-top:1px;}
+.bill-amt{font-size:16px;font-weight:800;line-height:1.2;letter-spacing:-.01em;white-space:nowrap;color:var(--text);}
+.bill-orig{font-size:9px;color:var(--text-2);text-decoration:line-through;margin-top:1px;font-weight:600;}
+.bill-tags{display:flex;align-items:center;gap:5px;margin-top:7px;white-space:nowrap;overflow:hidden;}
+.thumb-strip{position:relative;display:flex;gap:8px;height:70px;margin-top:8px;overflow:hidden;border-radius:12px;}
+.thumb{width:92px;height:70px;border-radius:12px;overflow:hidden;flex:none;box-shadow:inset 0 0 0 1px color-mix(in srgb,var(--text) 8%,transparent);}
+.more-chip{position:absolute;right:2px;top:50%;transform:translateY(-50%);z-index:2;display:inline-flex;align-items:center;gap:2px;height:24px;padding:0 7px;border-radius:999px;background:var(--glass);border:1px solid var(--border);color:var(--text);font-size:10px;font-weight:800;box-shadow:0 3px 8px color-mix(in srgb,var(--text) 16%,transparent);}
+.strip-hint{display:flex;justify-content:space-between;align-items:center;font-size:9px;color:var(--text-2);font-weight:600;margin-top:5px;}
+.mini-bill{display:flex;align-items:center;gap:9px;background:var(--surface);border-radius:16px;padding:10px 13px;border:1px solid var(--border);box-shadow:var(--sh-1);}
+.mini-bill .cat-ic{width:34px;height:34px;}
+.mini-bill .mt{font-size:12.5px;font-weight:800;color:var(--text);}
+.mini-bill .ms{font-size:9.5px;color:var(--text-2);font-weight:600;margin-top:2px;}
+.mini-bill .ma{margin-left:auto;font-size:13px;font-weight:800;color:var(--text);}
+.bottom-nav{position:absolute;left:0;right:0;bottom:0;height:84px;z-index:30;display:flex;align-items:flex-start;justify-content:space-around;padding:8px 48px 0;background:var(--glass);border-top:1px solid var(--border);box-shadow:0 -6px 18px color-mix(in srgb,var(--text) 6%,transparent);}
+.nav-item{display:flex;flex-direction:column;align-items:center;gap:3px;width:60px;padding-top:7px;font-size:10px;font-weight:800;color:var(--text-2);}
+.nav-item .icon{width:22px;height:22px;}
+.nav-item.active{color:var(--p-ink);}
+.nav-center{display:flex;flex-direction:column;align-items:center;gap:2px;font-size:10px;font-weight:800;color:var(--text-2);width:64px;}
+.nav-fab{width:48px;height:48px;border-radius:50%;background:var(--primary);border:3px solid var(--surface);display:flex;align-items:center;justify-content:center;margin-top:-24px;margin-bottom:1px;box-shadow:var(--sh-primary),inset 0 -2px 0 color-mix(in srgb,var(--on-primary) 22%,transparent);}
+.nav-fab .icon{width:24px;height:24px;stroke-width:2.6;color:var(--on-primary);}
+/* ---------- screen 2 : add record ---------- */
+.seg{display:flex;width:186px;margin:0 auto;background:var(--surface-2);border-radius:999px;padding:3px;flex:none;}
+.seg span{flex:1;text-align:center;font-size:11.5px;font-weight:800;color:var(--text-2);padding:4px 0;border-radius:999px;line-height:1.3;}
+.seg .on{background:var(--surface);color:var(--text);box-shadow:0 2px 6px color-mix(in srgb,var(--text) 13%,transparent);}
+.amount-row{height:56px;display:flex;align-items:baseline;justify-content:center;gap:3px;margin-top:2px;flex:none;}
+.cur{font-size:20px;font-weight:800;color:var(--text-2);}
+.amount{font-size:40px;font-weight:800;letter-spacing:-.01em;line-height:1.3;color:var(--text);}
+.caret{width:2px;height:30px;border-radius:2px;background:var(--primary);align-self:center;margin-left:3px;}
+.sec-head{height:20px;padding:0 18px;display:flex;align-items:center;justify-content:space-between;margin-bottom:4px;flex:none;}
+.sec-head .t{font-size:12px;font-weight:800;color:var(--text);}
+.sec-head .link{font-size:10px;font-weight:700;color:var(--text-2);display:inline-flex;align-items:center;gap:2px;}
+.sec-head .link .icon{width:10px;height:10px;}
+.l1-row{display:flex;gap:6px;padding:0 16px;margin-bottom:9px;flex:none;}
+.l1{height:26px;padding:0 12px;border-radius:999px;background:var(--surface);border:1px solid var(--border);font-size:11px;font-weight:700;color:var(--text-2);display:inline-flex;align-items:center;gap:4px;white-space:nowrap;}
+.l1.on{background:var(--primary-soft);border-color:var(--primary);color:var(--text);font-weight:800;}
+.cat-grid{display:grid;grid-template-columns:repeat(4,1fr);row-gap:10px;padding:0 12px;flex:none;}
+.cat-item{display:flex;flex-direction:column;align-items:center;gap:2px;}
+.cat-item .ci{width:38px;height:38px;position:relative;}
+.cat-item .ci .cat-ic{width:38px;height:38px;}
+.cat-item .cl{font-size:10px;font-weight:700;color:var(--text-2);line-height:1.2;}
+.cat-item.on .cl{color:var(--p-ink);font-weight:800;}
+.cat-item.on .ci::after{content:"";position:absolute;inset:-3px;border:2px solid var(--primary);border-radius:50%;}
+.cat-item.on .ci .check{position:absolute;right:-4px;bottom:-2px;width:15px;height:15px;border-radius:50%;background:var(--primary);border:1.5px solid var(--surface);display:flex;align-items:center;justify-content:center;z-index:2;}
+.cat-item.on .ci .check .icon{width:9px;height:9px;stroke-width:3;color:var(--on-primary);}
+.cat-item.add .ci{border:1.5px dashed var(--border);border-radius:50%;display:flex;align-items:center;justify-content:center;background:var(--bg);color:var(--text-2);}
+.cat-item.add .ci .icon{width:16px;height:16px;}
+.cat-item.add .cl{color:var(--text-2);}
+.meta-wrap{padding:0 16px;margin-top:10px;flex:none;}
+.meta-row{display:flex;gap:6px;margin-bottom:6px;}
+.meta-chip{height:28px;padding:0 9px;border-radius:10px;background:var(--surface);border:1px solid var(--border);display:inline-flex;align-items:center;gap:5px;font-size:10.5px;font-weight:700;color:var(--text);white-space:nowrap;}
+.meta-chip .icon{width:13px;height:13px;color:var(--text-2);stroke-width:2.1;}
+.meta-chip.grow{flex:1;min-width:0;overflow:hidden;}
+.meta-chip.tag-add{border:1px dashed var(--border);background:transparent;color:var(--text-2);}
+.img-sec{padding:0 16px;margin-top:6px;flex:none;}
+.img-head{display:flex;align-items:center;justify-content:space-between;height:20px;margin-bottom:5px;}
+.img-title{font-size:12px;font-weight:800;display:flex;align-items:baseline;gap:5px;color:var(--text);}
+.img-title small{font-size:9.5px;font-weight:700;color:var(--text-2);}
+.img-add{font-size:10px;font-weight:800;color:var(--p-ink);}
+.photo-grid{display:grid;grid-template-columns:repeat(5,1fr);column-gap:8px;row-gap:7px;}
+.photo{position:relative;height:56px;}
+.photo .pclip{position:absolute;inset:0;border-radius:10px;overflow:hidden;box-shadow:inset 0 0 0 1px color-mix(in srgb,var(--text) 8%,transparent);}
+.photo .idx{position:absolute;left:3px;top:3px;width:14px;height:14px;border-radius:50%;background:var(--glass);color:var(--text);font-size:8px;font-weight:800;display:flex;align-items:center;justify-content:center;z-index:2;}
+.photo .grip{position:absolute;right:-2px;bottom:-2px;width:16px;height:16px;border-radius:50%;background:var(--surface);border:1px solid var(--border);box-shadow:0 2px 5px color-mix(in srgb,var(--text) 20%,transparent);display:flex;align-items:center;justify-content:center;color:var(--text-2);z-index:3;}
+.photo .grip .icon{width:10px;height:10px;stroke-width:2.4;}
+.photo.dragging{z-index:6;}
+.photo.dragging .pclip{transform:translate(-3px,-6px) rotate(-4deg) scale(1.06);box-shadow:0 12px 20px color-mix(in srgb,var(--text) 28%,transparent);outline:2px dashed var(--primary);outline-offset:2px;}
+.photo.dragging::before{content:"";position:absolute;left:-6px;top:2px;bottom:2px;width:3px;border-radius:999px;background:var(--primary);z-index:4;}
+.photo.dragging .idx{background:var(--primary);color:var(--on-primary);}
+.keypad{position:absolute;left:0;right:0;bottom:0;z-index:25;background:var(--surface-2);border-radius:26px 26px 0 0;border-top:1px solid var(--border);box-shadow:0 -8px 24px color-mix(in srgb,var(--text) 8%,transparent);padding:10px 10px 0;}
+.kp-grid{display:grid;grid-template-columns:repeat(3,1fr);gap:7px;}
+.key{height:47px;border-radius:13px;background:var(--surface);border:1px solid var(--border);box-shadow:0 2px 0 var(--border);display:flex;align-items:center;justify-content:center;font-size:22px;font-weight:800;color:var(--text);font-family:ui-rounded,"SF Pro Rounded",sans-serif;}
+.key.fn{background:var(--primary-soft);border-color:var(--p-line);box-shadow:0 2px 0 var(--p-line);color:var(--text);}
+.key.fn .icon{width:22px;height:22px;}
+/* ---------- screen 3 : detail ---------- */
+.carousel{display:flex;gap:10px;margin:2px 0 0 16px;height:158px;overflow:hidden;flex:none;}
+.slide{position:relative;flex:0 0 318px;height:158px;border-radius:20px;overflow:hidden;box-shadow:0 8px 18px color-mix(in srgb,var(--text) 11%,transparent);border:1px solid color-mix(in srgb,var(--surface) 60%,transparent);}
+.slide.s1{background:linear-gradient(135deg,var(--p-tint) 0%,var(--p-tint-2) 100%);}
+.slide.s2{background:linear-gradient(135deg,var(--c4-tint) 0%,color-mix(in srgb,var(--candy-4) 46%,var(--surface)) 100%);}
+.slide .slide-tag{position:absolute;left:10px;top:10px;display:inline-flex;align-items:center;gap:4px;height:22px;padding:0 8px;border-radius:999px;background:var(--glass);font-size:9.5px;font-weight:800;color:var(--text);z-index:2;}
+.slide .slide-num{position:absolute;right:10px;top:10px;height:22px;padding:0 8px;border-radius:999px;background:color-mix(in srgb,var(--text) 74%,transparent);color:var(--bg);font-size:9.5px;font-weight:800;display:inline-flex;align-items:center;z-index:2;}
+.slide .receipt{position:absolute;left:46px;top:16px;width:88px;height:122px;border-radius:8px;background:var(--surface);box-shadow:0 6px 14px color-mix(in srgb,var(--text) 16%,transparent);transform:rotate(-5deg);padding:10px 10px 8px;z-index:2;}
+.receipt .r-dot{width:13px;height:13px;border-radius:50%;background:var(--primary);margin-bottom:7px;}
+.receipt .r-line{height:4px;border-radius:9px;background:var(--border);margin-bottom:6px;}
+.receipt .r-line.w60{width:60%;}
+.receipt .r-line.w80{width:80%;}
+.receipt .r-total{display:flex;justify-content:space-between;align-items:center;margin-top:8px;border-top:1px dashed var(--border);padding-top:6px;font-size:10px;font-weight:800;color:var(--text);}
+.receipt .r-total b{color:var(--p-ink);font-size:12px;}
+.slide .big-cup{position:absolute;right:26px;bottom:4px;width:126px;height:126px;z-index:1;display:block;}
+.slide .spark{position:absolute;color:var(--surface);z-index:2;}
+.slide.s2 .big-box{position:absolute;right:34px;top:28px;width:94px;height:94px;display:block;}
+.slide.s2 .s2-lines{position:absolute;left:24px;top:42px;z-index:2;}
+.slide.s2 .s2-lines div{height:5px;border-radius:9px;background:color-mix(in srgb,var(--surface) 74%,transparent);margin-bottom:8px;}
+.slide.s2 .s2-lines div:nth-child(1){width:74px;background:color-mix(in srgb,var(--text) 38%,transparent);}
+.slide.s2 .s2-lines div:nth-child(2){width:52px;}
+.slide.s2 .s2-lines div:nth-child(3){width:62px;}
+.car-meta{display:flex;align-items:center;justify-content:space-between;height:24px;padding:0 18px;margin-top:1px;flex:none;}
+.dots{display:flex;align-items:center;gap:4px;}
+.dots i{width:5px;height:5px;border-radius:50%;background:var(--border);}
+.dots i.on{width:15px;border-radius:999px;background:var(--primary);}
+.car-hint{font-size:9px;color:var(--text-2);font-weight:600;display:inline-flex;align-items:center;gap:4px;}
+.card{background:var(--surface);border-radius:18px;border:1px solid var(--border);box-shadow:var(--sh-1);}
+.detail-card{margin:6px 16px 0;padding:12px 14px 10px;flex:none;}
+.dhead{display:flex;align-items:flex-start;gap:9px;}
+.dhead .cat-ic{width:40px;height:40px;}
+.dtitle{font-size:14.5px;font-weight:800;line-height:1.25;color:var(--text);}
+.dsub{font-size:10px;color:var(--text-2);font-weight:600;margin-top:2px;}
+.damt{margin-left:auto;text-align:right;}
+.damt .v{font-size:16.5px;font-weight:800;line-height:1.2;color:var(--text);}
+.damt .s{font-size:9px;font-weight:800;color:var(--p-ink);margin-top:2px;}
+.net-pill{margin-top:8px;display:flex;align-items:center;justify-content:space-between;background:var(--surface-2);border-radius:10px;padding:6px 10px;font-size:10px;color:var(--text-2);font-weight:700;}
+.net-pill b{color:var(--p-ink);font-size:11.5px;font-weight:800;}
+.kv{display:grid;grid-template-columns:34px 1fr;gap:5px 8px;margin-top:8px;font-size:10.5px;}
+.kv .k{color:var(--text-2);font-weight:700;line-height:18px;}
+.kv .v{color:var(--text);font-weight:700;display:flex;align-items:center;gap:5px;flex-wrap:wrap;line-height:18px;}
+.kv .v .mini-av{width:15px;height:15px;font-size:8px;}
+.refund-card{margin:9px 16px 0;padding:11px 14px 11px;flex:none;}
+.rh{display:flex;align-items:center;justify-content:space-between;margin-bottom:6px;}
+.rh-title{font-size:12.5px;font-weight:800;display:flex;align-items:center;gap:6px;color:var(--text);}
+.rh-title i{width:7px;height:7px;border-radius:50%;background:var(--primary);display:block;}
+.rh-sum{font-size:10px;color:var(--text-2);font-weight:700;}
+.rflow{display:flex;align-items:center;gap:4px;margin-bottom:4px;}
+.rstep{font-size:9px;font-weight:700;padding:2px 7px;border-radius:999px;background:var(--surface-2);color:var(--text-2);line-height:1.3;}
+.rstep.on{background:var(--primary-soft);color:var(--text);font-weight:800;}
+.rstep-arrow{font-size:9px;color:var(--text-2);}
+.ritem{display:flex;align-items:center;gap:8px;padding:7px 0;border-top:1px dashed var(--line-soft);}
+.ri-thumb{width:36px;height:36px;border-radius:10px;overflow:hidden;flex:none;box-shadow:inset 0 0 0 1px color-mix(in srgb,var(--text) 8%,transparent);}
+.ri-main{flex:1;min-width:0;}
+.ri-top{display:flex;align-items:baseline;gap:6px;}
+.ri-amt{font-size:12.5px;font-weight:800;color:var(--danger-ink);white-space:nowrap;}
+.ri-reason{font-size:10.5px;font-weight:700;flex:1;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;color:var(--text);}
+.ri-time{font-size:9px;color:var(--text-2);font-weight:600;white-space:nowrap;}
+.ri-note{font-size:9.5px;color:var(--text-2);margin-top:2px;font-weight:600;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;}
+.ri-edit{width:24px;height:24px;border-radius:50%;background:var(--surface-2);display:flex;align-items:center;justify-content:center;color:var(--text-2);flex:none;}
+.ri-edit .icon{width:12px;height:12px;}
+.add-refund{margin-top:7px;width:100%;height:38px;border-radius:12px;border:1.5px dashed var(--p-line);background:var(--p-tint);color:var(--p-ink);font-size:11.5px;font-weight:800;display:flex;align-items:center;justify-content:center;gap:6px;}
+.add-refund small{font-size:9px;font-weight:600;color:var(--text-2);}
+.action-bar{position:absolute;left:0;right:0;bottom:0;height:86px;z-index:30;display:flex;gap:10px;padding:8px 16px 0;background:var(--glass-strong);border-top:1px solid var(--border);}
+.btn{flex:1;height:46px;border-radius:14px;display:flex;align-items:center;justify-content:center;gap:6px;font-size:13px;font-weight:800;}
+.btn .icon{width:17px;height:17px;}
+.btn.ghost{background:var(--surface);border:1.5px solid var(--border);color:var(--text);}
+.btn.primary{background:var(--primary);color:var(--on-primary);box-shadow:var(--sh-primary);}
+/* ---------- screen 4 : batch import ---------- */
+.progress-card{position:relative;margin:2px 16px 9px;padding:12px 14px;border-radius:18px;background:linear-gradient(135deg,color-mix(in srgb,var(--candy-4) 26%,var(--surface)) 0%,color-mix(in srgb,var(--candy-2) 24%,var(--surface)) 100%);border:1px solid color-mix(in srgb,var(--candy-4) 38%,var(--surface));overflow:hidden;flex:none;}
+.progress-card::after{content:"";position:absolute;right:-22px;top:-30px;width:96px;height:96px;border-radius:50%;background:color-mix(in srgb,var(--surface) 42%,transparent);}
+.pc-head{display:flex;align-items:center;gap:8px;position:relative;z-index:2;}
+.pc-ic{width:34px;height:34px;border-radius:12px;background:var(--surface);display:flex;align-items:center;justify-content:center;color:var(--p-ink);box-shadow:0 3px 8px color-mix(in srgb,var(--text) 12%,transparent);}
+.pc-ic .icon{width:18px;height:18px;}
+.pc-t{flex:1;min-width:0;}
+.pc-title{font-size:12.5px;font-weight:800;color:var(--text);}
+.pc-sub{font-size:9.5px;color:var(--text-2);margin-top:2px;font-weight:600;}
+.pc-pct{font-size:15px;font-weight:800;color:var(--p-ink);}
+.pbar{height:8px;border-radius:999px;background:color-mix(in srgb,var(--surface) 80%,transparent);margin:8px 0 7px;overflow:hidden;position:relative;z-index:2;}
+.pfill{height:100%;width:36%;border-radius:999px;background:linear-gradient(90deg,var(--primary),var(--candy-2));}
+.steps{display:flex;align-items:center;gap:5px;position:relative;z-index:2;}
+.step{display:inline-flex;align-items:center;gap:3px;height:22px;padding:0 7px 0 4px;border-radius:999px;font-size:8.5px;font-weight:800;white-space:nowrap;background:color-mix(in srgb,var(--surface) 74%,transparent);color:var(--text-2);}
+.step i{font-style:normal;width:14px;height:14px;border-radius:50%;display:inline-flex;align-items:center;justify-content:center;font-size:8px;font-weight:800;background:var(--surface);color:var(--text-2);flex:none;}
+.step i .icon{width:9px;height:9px;stroke-width:3;}
+.step em{font-style:normal;font-weight:700;font-size:8px;}
+.step.done{color:var(--success-ink);background:var(--success-tint);}
+.step.done i{background:var(--success);color:var(--bg);}
+.step.now{color:var(--on-primary);background:var(--primary);}
+.step.now i{background:var(--surface);color:var(--text);}
+.step-arrow{font-size:10px;color:var(--text-2);font-weight:800;}
+.sec-line{height:22px;padding:0 18px;display:flex;align-items:center;justify-content:space-between;margin-bottom:8px;flex:none;}
+.sec-line .t{font-size:12.5px;font-weight:800;display:flex;align-items:baseline;gap:5px;color:var(--text);}
+.sec-line .t small{font-size:9.5px;color:var(--text-2);font-weight:700;}
+.sec-line .r{font-size:9.5px;color:var(--text-2);font-weight:700;}
+.draft{margin:0 16px 10px;padding:10px 12px 11px;border-radius:16px;background:var(--surface);border:1px solid var(--border);box-shadow:var(--sh-1);flex:none;}
+.dr-top{display:flex;align-items:center;gap:6px;margin-bottom:8px;}
+.conf{display:inline-flex;align-items:center;gap:4px;font-size:9px;font-weight:800;padding:2px 7px;border-radius:999px;line-height:1.3;white-space:nowrap;}
+.conf i{width:5px;height:5px;border-radius:50%;display:block;}
+.conf.high{background:var(--success-tint);color:var(--success-ink);}
+.conf.high i{background:var(--success);}
+.conf.mid{background:var(--warning-tint);color:var(--warning-ink);}
+.conf.mid i{background:var(--warning);}
+.conf.low{background:var(--danger-tint);color:var(--danger-ink);}
+.conf.low i{background:var(--danger);}
+.dr-src{font-size:9.5px;color:var(--text-2);font-weight:600;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;}
+.dr-thumbs{margin-left:auto;display:flex;flex:none;}
+.dr-thumbs .mt{width:26px;height:22px;border-radius:6px;overflow:hidden;border:1.5px solid var(--surface);margin-left:-6px;box-shadow:0 1px 4px color-mix(in srgb,var(--text) 15%,transparent);display:block;}
+.dr-main{display:flex;align-items:center;gap:8px;}
+.dr-amt{font-size:16.5px;font-weight:800;white-space:nowrap;letter-spacing:-.01em;color:var(--text);}
+.dr-meta{display:flex;align-items:center;gap:5px;min-width:0;flex:1;overflow:hidden;white-space:nowrap;font-size:10px;color:var(--text-2);font-weight:700;}
+.dr-meta b{color:var(--text);font-size:11.5px;font-weight:800;}
+.dr-meta i{width:2px;height:2px;border-radius:50%;background:var(--text-2);opacity:.55;display:block;flex:none;}
+.dr-acts{display:flex;gap:5px;flex:none;}
+.mini-btn{height:26px;padding:0 10px;border-radius:9px;display:inline-flex;align-items:center;justify-content:center;gap:3px;font-size:10px;font-weight:800;white-space:nowrap;}
+.mini-btn .icon{width:11px;height:11px;stroke-width:2.6;}
+.mini-btn.ghost{background:var(--surface-2);color:var(--text);border:1px solid var(--border);}
+.mini-btn.primary{background:var(--primary);color:var(--on-primary);box-shadow:var(--sh-primary);}
+.mini-btn.ghost-coral{background:var(--primary-soft);color:var(--text);border:1px solid var(--p-line);}
+.dr-cat{display:flex;align-items:center;gap:5px;margin-top:8px;}
+.cat-pill{display:inline-flex;align-items:center;gap:4px;height:24px;padding:0 8px 0 3px;border-radius:999px;background:var(--surface-2);font-size:9.5px;font-weight:800;color:var(--text);white-space:nowrap;}
+.cat-pill .cat-ic{width:18px;height:18px;}
+.cat-pill.suggest{background:var(--warning-tint);border:1px dashed color-mix(in srgb,var(--warning) 45%,var(--surface));color:var(--warning-ink);}
+.dr-hint{margin-left:auto;font-size:9px;color:var(--text-2);font-weight:600;white-space:nowrap;}
+.dr-hint.warn{color:var(--warning-ink);}
+.dr-hint.ok{color:var(--success-ink);}
+.low-line{display:flex;align-items:center;gap:6px;}
+.unk-amt{display:inline-flex;align-items:center;height:24px;padding:0 9px;border-radius:9px;border:1.5px dashed var(--p-line);background:var(--p-tint);color:var(--text-2);font-size:10px;font-weight:800;white-space:nowrap;}
+.low-meta{font-size:9.5px;color:var(--text-2);font-weight:600;flex:1;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;}
+.pending{margin:2px 16px 0;padding:12px 12px 12px;border-radius:16px;background:var(--surface);border:1.5px dashed var(--border);flex:none;}
+.pend-head{display:flex;align-items:center;justify-content:space-between;margin-bottom:7px;}
+.pend-title{font-size:11.5px;font-weight:800;color:var(--text);}
+.pend-title span{font-size:9.5px;color:var(--text-2);font-weight:700;margin-left:3px;}
+.pend-hint{font-size:9px;color:var(--text-2);font-weight:600;}
+.pend-row{display:flex;gap:7px;}
+.pend-tile{position:relative;flex:1;height:62px;border-radius:11px;overflow:hidden;box-shadow:inset 0 0 0 1px color-mix(in srgb,var(--text) 8%,transparent);}
+.pend-label{position:absolute;left:4px;bottom:4px;z-index:2;background:var(--glass);border-radius:999px;padding:1.5px 6px;font-size:8px;font-weight:800;color:var(--text);line-height:1.4;}
+.pend-chip{position:absolute;right:4px;top:4px;z-index:2;background:var(--glass);border-radius:999px;padding:1.5px 6px;font-size:8px;font-weight:800;color:var(--p-ink);line-height:1.4;}
+.cta-bar{position:absolute;left:0;right:0;bottom:0;height:86px;z-index:30;display:flex;gap:8px;padding:8px 16px 0;background:var(--glass-strong);border-top:1px solid var(--border);}
+.cta-bar .btn{height:46px;}
+.cta-bar .btn.ghost{flex:0 0 92px;}
+.btn .count-badge{display:inline-flex;align-items:center;justify-content:center;min-width:18px;height:18px;border-radius:999px;background:color-mix(in srgb,var(--on-primary) 16%,transparent);color:var(--on-primary);font-size:10px;font-weight:800;padding:0 4px;}
+/* ---------- screen 5 : category & icon manager ---------- */
+.manage-body{flex:1;min-height:0;display:flex;align-items:flex-start;gap:10px;padding:2px 12px 0;margin-bottom:10px;}
+.tree{width:126px;flex:none;background:var(--surface);border-radius:18px;border:1px solid var(--border);box-shadow:var(--sh-1);padding:10px 7px 9px;display:flex;flex-direction:column;}
+.tree-head{display:flex;align-items:center;justify-content:space-between;padding:0 4px 6px;}
+.tree-head b{font-size:12px;font-weight:800;color:var(--text);}
+.tree-add{width:20px;height:20px;border-radius:50%;background:var(--primary-soft);color:var(--text);display:flex;align-items:center;justify-content:center;flex:none;}
+.tree-add .icon{width:11px;height:11px;stroke-width:2.6;}
+.tgroup{display:flex;align-items:center;gap:5px;height:26px;padding:0 4px;font-size:11.5px;font-weight:800;color:var(--text);white-space:nowrap;}
+.tgroup .cat-ic{width:20px;height:20px;}
+.tgroup .chev{margin-left:auto;width:11px;height:11px;color:var(--text-2);flex:none;}
+.tsubs{margin-left:12px;border-left:1.5px solid var(--border);padding-left:5px;margin-bottom:2px;}
+.tsub{display:flex;align-items:center;gap:4px;height:27px;padding:0 5px;border-radius:9px;font-size:10.5px;font-weight:700;color:var(--text-2);white-space:nowrap;}
+.tsub .cat-ic{width:18px;height:18px;}
+.tsub.on{background:var(--primary-soft);color:var(--text);font-weight:800;}
+.tsub .grip{margin-left:auto;width:10px;height:10px;color:var(--text-2);opacity:.55;flex:none;}
+.tree-tip{margin-top:auto;padding:8px 4px 2px;font-size:8.5px;color:var(--text-2);font-weight:600;line-height:1.5;}
+.picker{flex:1;min-width:0;background:var(--surface);border-radius:18px;border:1px solid var(--border);box-shadow:var(--sh-1);padding:11px 10px 10px;display:flex;flex-direction:column;}
+.pk-label{font-size:9px;color:var(--text-2);font-weight:700;letter-spacing:.05em;}
+.pk-head{display:flex;align-items:center;gap:8px;margin-top:4px;margin-bottom:8px;}
+.pk-head .cat-ic{width:40px;height:40px;}
+.pk-name{font-size:14px;font-weight:800;line-height:1.2;color:var(--text);}
+.pk-path{font-size:9px;color:var(--text-2);font-weight:600;margin-top:2px;}
+.pk-edit{margin-left:auto;width:25px;height:25px;border-radius:50%;background:var(--surface-2);display:flex;align-items:center;justify-content:center;color:var(--text-2);flex:none;}
+.pk-edit .icon{width:12px;height:12px;}
+.tabs{display:flex;background:var(--surface-2);border-radius:10px;padding:2px;margin-bottom:8px;flex:none;}
+.tab{flex:1;height:28px;border-radius:8px;display:flex;align-items:center;justify-content:center;gap:4px;font-size:9.5px;font-weight:800;color:var(--text-2);white-space:nowrap;}
+.tab.on{background:var(--surface);color:var(--text);box-shadow:0 2px 6px color-mix(in srgb,var(--text) 13%,transparent);}
+.tab .badge{font-size:8px;background:var(--primary-soft);color:var(--text);border-radius:999px;padding:0 4px;line-height:1.45;font-weight:800;}
+.pk-grid{display:grid;grid-template-columns:repeat(4,1fr);row-gap:9px;column-gap:2px;justify-items:center;}
+.pk-item{position:relative;display:flex;flex-direction:column;align-items:center;gap:2px;}
+.pk-item .cat-ic{width:37px;height:37px;}
+.pk-item span{font-size:8px;font-weight:700;color:var(--text-2);line-height:1.2;white-space:nowrap;}
+.pk-item.on span{color:var(--p-ink);font-weight:800;}
+.pk-item.on::before{content:"";position:absolute;top:-3px;left:50%;transform:translateX(-50%);width:43px;height:43px;border-radius:50%;border:2px solid var(--primary);}
+.pk-item.on .pk-check{position:absolute;top:-4px;right:calc(50% - 26px);width:14px;height:14px;border-radius:50%;background:var(--primary);border:1.5px solid var(--surface);display:flex;align-items:center;justify-content:center;z-index:2;}
+.pk-item.on .pk-check .icon{width:8px;height:8px;stroke-width:3.2;color:var(--on-primary);}
+.crop-card{margin-top:9px;background:var(--p-tint);border:1.5px dashed var(--p-line);border-radius:14px;padding:9px 8px 8px;flex:none;}
+.cc-head{display:flex;align-items:center;justify-content:space-between;margin-bottom:5px;}
+.cc-title{font-size:9px;font-weight:800;color:var(--text);letter-spacing:.02em;}
+.cc-new{font-size:8px;font-weight:700;color:var(--text-2);}
+.cc-body{display:flex;align-items:center;gap:8px;}
+.crop-wrap{position:relative;width:74px;height:74px;flex:none;margin:4px;}
+.crop-circle{width:74px;height:74px;border-radius:50%;overflow:hidden;box-shadow:0 3px 8px color-mix(in srgb,var(--text) 14%,transparent);}
+.crop-circle svg{width:100%;height:100%;display:block;}
+.crop-ring{position:absolute;inset:-4px;border:1.5px dashed var(--p-line);border-radius:50%;}
+.crop-handle{position:absolute;width:8px;height:8px;border-radius:50%;background:var(--surface);border:1.5px solid var(--primary);z-index:2;}
+.crop-handle.tl{left:-4px;top:-4px;}
+.crop-handle.tr{right:-4px;top:-4px;}
+.crop-handle.bl{left:-4px;bottom:-4px;}
+.crop-handle.br{right:-4px;bottom:-4px;}
+.cc-right{flex:1;min-width:0;}
+.cc-step{font-size:9.5px;font-weight:800;color:var(--text);}
+.cc-sub{font-size:8px;color:var(--text-2);font-weight:600;margin-top:1px;}
+.cc-colors{display:flex;align-items:center;gap:4px;margin-top:5px;}
+.cc-colors em{font-style:normal;font-size:8px;color:var(--text-2);font-weight:700;margin-right:1px;}
+.sw{width:14px;height:14px;border-radius:50%;border:1.5px solid var(--surface);box-shadow:0 0 0 1px var(--border);display:block;}
+.sw.on{box-shadow:0 0 0 1.5px var(--primary);}
+.cc-btns{display:flex;gap:4px;margin-top:6px;}
+.cc-btn{height:26px;border-radius:8px;font-size:8.5px;font-weight:800;padding:0 8px;display:inline-flex;align-items:center;justify-content:center;white-space:nowrap;}
+.cc-btn.ghost{background:var(--surface);border:1px solid var(--border);color:var(--text-2);}
+.cc-btn.primary{background:var(--primary);color:var(--on-primary);}
+.my-uploads{margin-top:10px;flex:none;}
+.mu-head{display:flex;align-items:center;justify-content:space-between;margin-bottom:5px;}
+.mu-title{font-size:9px;font-weight:800;color:var(--text);}
+.mu-more{font-size:8px;color:var(--text-2);font-weight:700;}
+.mu-row{display:flex;align-items:center;gap:6px;}
+.mu-item{width:28px;height:28px;border-radius:50%;overflow:hidden;box-shadow:0 0 0 2px var(--surface),0 2px 5px color-mix(in srgb,var(--text) 18%,transparent);flex:none;}
+.mu-item img,.mu-item svg{width:100%;height:100%;display:block;}
+/* ---------- screen 6 : themes & appearance ---------- */
+.theme-head{padding:2px 18px 8px;flex:none;}
+.theme-title{font-size:13.5px;font-weight:800;color:var(--text);}
+.theme-sub{font-size:10px;color:var(--text-2);font-weight:600;margin-top:2px;}
+.theme-grid{display:grid;grid-template-columns:repeat(2,1fr);gap:10px;padding:0 16px;flex:none;}
+.theme-card{position:relative;background:var(--surface);border:1px solid var(--border);border-radius:16px;padding:7px 7px 8px;box-shadow:var(--sh-1);}
+.theme-card.selected{border-color:var(--primary);box-shadow:0 0 0 2px var(--primary),var(--sh-1);}
+.mini{height:112px;border-radius:11px;background:var(--bg);border:1px solid var(--border);padding:6px 7px;overflow:hidden;position:relative;}
+.mini-top{display:flex;align-items:center;justify-content:space-between;height:13px;}
+.mini-brand{display:flex;align-items:center;gap:3px;font-size:7.5px;font-weight:800;color:var(--text);line-height:1;}
+.mini-logo{width:12px;height:12px;flex:none;display:block;}
+.mini-ai{font-size:6px;font-weight:800;color:var(--p-ink);background:var(--surface);border:1px solid var(--p-line);border-radius:99px;padding:1px 4px;line-height:1.2;}
+.mini-sum{margin-top:4px;border-radius:7px;padding:4px 6px;background:linear-gradient(135deg,var(--p-tint),var(--p-tint-2));border:1px solid var(--p-line);}
+.mini-k{font-size:5.5px;font-weight:700;color:var(--text-2);line-height:1;}
+.mini-v{font-size:11.5px;font-weight:800;color:var(--text);margin-top:0;line-height:1.2;letter-spacing:-.01em;}
+.mini-bar{height:3px;border-radius:9px;background:color-mix(in srgb,var(--surface) 78%,transparent);margin-top:3px;overflow:hidden;}
+.mini-bar i{display:block;width:60%;height:100%;border-radius:9px;background:var(--primary);}
+.mini-card{margin-top:4px;display:flex;align-items:center;gap:3px;background:var(--surface);border:1px solid var(--border);border-radius:7px;padding:3px 4px;}
+.mini-ic{width:14px;height:14px;flex:none;display:block;}
+.mini-lines{flex:1;min-width:0;}
+.mini-lines b{display:block;height:3px;width:58%;border-radius:9px;background:var(--text);opacity:.75;}
+.mini-lines i{display:block;height:2.5px;width:38%;border-radius:9px;background:var(--text-2);opacity:.55;margin-top:2px;}
+.mini-amt{font-size:7px;font-weight:800;color:var(--text);white-space:nowrap;}
+.mini-thumbs{display:flex;gap:3px;margin-top:4px;}
+.mini-thumbs span{flex:1;height:12px;border-radius:4px;display:block;}
+.mini-thumbs .m1{background:var(--candy-1);}
+.mini-thumbs .m2{background:var(--candy-2);}
+.mini-thumbs .m3{background:var(--candy-3);}
+.mini-nav{margin-top:4px;height:8px;border-radius:99px;background:var(--surface);border:1px solid var(--border);display:flex;align-items:center;justify-content:space-around;padding:0 8px;}
+.mini-nav span{width:3.5px;height:3.5px;border-radius:50%;background:var(--text-2);opacity:.5;display:block;}
+.mini-nav .fab{width:7px;height:7px;background:var(--primary);opacity:1;}
+.theme-card-foot{display:flex;align-items:center;justify-content:space-between;padding:6px 3px 0;}
+.tc-name{font-size:11px;font-weight:800;color:var(--text);line-height:1.2;}
+.tc-sub{font-size:8px;font-weight:600;color:var(--text-2);margin-top:1px;}
+.tc-side{display:flex;align-items:center;gap:4px;}
+.tc-using{font-size:7.5px;font-weight:800;color:var(--on-primary);background:var(--primary);border-radius:999px;padding:2px 6px;line-height:1.2;}
+.tc-check{width:18px;height:18px;border-radius:50%;background:var(--primary);color:var(--on-primary);display:flex;align-items:center;justify-content:center;flex:none;}
+.tc-check .icon{width:10px;height:10px;stroke-width:3;}
+.follow-card{display:flex;align-items:center;gap:9px;margin:11px 16px 0;padding:10px 12px;border-radius:16px;background:var(--surface);border:1px solid var(--border);box-shadow:var(--sh-1);flex:none;}
+.fc-icon{width:34px;height:34px;border-radius:12px;background:var(--surface-2);display:flex;align-items:center;justify-content:center;color:var(--text);flex:none;}
+.fc-icon .icon{width:18px;height:18px;}
+.fc-text{flex:1;min-width:0;}
+.fc-title{font-size:11.5px;font-weight:800;color:var(--text);}
+.fc-sub{font-size:8.5px;color:var(--text-2);font-weight:600;margin-top:2px;}
+.switch{width:40px;height:24px;border-radius:999px;background:var(--surface-2);border:1px solid var(--border);position:relative;flex:none;display:block;}
+.switch .knob{position:absolute;top:2px;left:2px;width:18px;height:18px;border-radius:50%;background:var(--surface);box-shadow:0 1px 3px color-mix(in srgb,var(--text) 25%,transparent);transition:left .15s ease;display:block;}
+.switch.on{background:var(--primary);border-color:var(--primary);}
+.switch.on .knob{left:18px;}
+.theme-foot{display:flex;align-items:center;gap:9px;margin:10px 16px 0;padding:8px 12px;border-radius:16px;background:var(--surface);border:1px solid var(--border);box-shadow:var(--sh-1);flex:none;}
+.tf-icons{display:flex;flex:none;align-items:center;}
+.tf-icons .cat-ic{width:24px;height:24px;}
+.tf-icons .cat-ic + .cat-ic{margin-left:-4px;}
+.tf-text{display:flex;flex-direction:column;gap:1px;min-width:0;}
+.tf-text b{font-size:10px;font-weight:800;color:var(--text);}
+.tf-text span{font-size:8.5px;color:var(--text-2);font-weight:600;}
+</style>
+</head>
+<body>
+<svg xmlns="http://www.w3.org/2000/svg" style="position:absolute;width:0;height:0;overflow:hidden" aria-hidden="true">
+<defs>
+  <linearGradient id="g-peach" x1="0" y1="0" x2="1" y2="1"><stop offset="0" stop-color="var(--candy-1)"/><stop offset="1" stop-color="var(--primary)"/></linearGradient>
+  <linearGradient id="g-yellow" x1="0" y1="0" x2="1" y2="1"><stop offset="0" stop-color="var(--candy-1)"/><stop offset="1" stop-color="var(--candy-2)"/></linearGradient>
+  <linearGradient id="g-mint" x1="0" y1="0" x2="1" y2="1"><stop offset="0" stop-color="var(--candy-2)"/><stop offset="1" stop-color="var(--candy-3)"/></linearGradient>
+  <linearGradient id="g-blue" x1="0" y1="0" x2="1" y2="1"><stop offset="0" stop-color="var(--candy-3)"/><stop offset="1" stop-color="var(--candy-4)"/></linearGradient>
+  <linearGradient id="g-lav" x1="0" y1="0" x2="1" y2="1"><stop offset="0" stop-color="var(--candy-4)"/><stop offset="1" stop-color="var(--primary)"/></linearGradient>
+  <linearGradient id="g-pink" x1="0" y1="0" x2="1" y2="1"><stop offset="0" stop-color="var(--primary)"/><stop offset="1" stop-color="var(--candy-1)"/></linearGradient>
+
+  <symbol id="logo-chengtuan" viewBox="0 0 64 64">
+    <circle cx="32" cy="32" r="30" fill="var(--primary)"/>
+    <path d="M31 9c1-4.5 4.6-6.6 8-5.6-.6 3.4-3.2 5.8-6.6 6.3" fill="var(--candy-2)" stroke="var(--text)" stroke-width="2.4" stroke-linejoin="round"/>
+    <circle cx="32" cy="35" r="19.5" fill="var(--surface)" stroke="var(--text)" stroke-width="2.6"/>
+    <circle cx="25" cy="34" r="1.8" fill="var(--text)"/><circle cx="39" cy="34" r="1.8" fill="var(--text)"/>
+    <path d="M28.4 39c2.1 2 5.1 2 7.2 0" stroke="var(--text)" stroke-width="2.4" fill="none" stroke-linecap="round"/>
+    <circle cx="20.3" cy="39" r="2.7" fill="var(--primary)" opacity=".55"/><circle cx="43.7" cy="39" r="2.7" fill="var(--primary)" opacity=".55"/>
+    <path d="M13.5 36.5c-2.8.8-4.8 2.6-5.3 5.2M50.5 36.5c2.8.8 4.8 2.6 5.3 5.2" stroke="var(--text)" stroke-width="2.5" fill="none" stroke-linecap="round"/>
+    <circle cx="49" cy="48" r="8.5" fill="var(--candy-1)" stroke="var(--text)" stroke-width="2.4"/>
+    <path d="M45.5 44.5l3.5 4.5 3.5-4.5M49 49v5M46 50.5h6M46 53h6" stroke="var(--text)" stroke-width="1.8" fill="none" stroke-linecap="round" stroke-linejoin="round"/>
+  </symbol>
+
+  <symbol id="i-sparkle" viewBox="0 0 24 24"><path d="M11 3l1.9 5.1L18 10l-5.1 1.9L11 17l-1.9-5.1L4 10l5.1-1.9L11 3Z"/><path d="M18.5 15l.8 2.2 2.2.8-2.2.8-.8 2.2-.8-2.2-2.2-.8 2.2-.8.8-2.2Z"/></symbol>
+  <symbol id="i-chev-down" viewBox="0 0 24 24"><path d="M6 9l6 6 6-6"/></symbol>
+  <symbol id="i-chev-left" viewBox="0 0 24 24"><path d="M15 5l-7 7 7 7"/></symbol>
+  <symbol id="i-chev-right" viewBox="0 0 24 24"><path d="M9 5l7 7-7 7"/></symbol>
+  <symbol id="i-plus" viewBox="0 0 24 24"><path d="M12 5v14M5 12h14"/></symbol>
+  <symbol id="i-check" viewBox="0 0 24 24"><path d="M5 12.5l4.5 4.5L19 7"/></symbol>
+  <symbol id="i-close" viewBox="0 0 24 24"><path d="M6 6l12 12M18 6L6 18"/></symbol>
+  <symbol id="i-more" viewBox="0 0 24 24"><circle cx="5" cy="12" r="1.5" fill="currentColor" stroke="none"/><circle cx="12" cy="12" r="1.5" fill="currentColor" stroke="none"/><circle cx="19" cy="12" r="1.5" fill="currentColor" stroke="none"/></symbol>
+  <symbol id="i-edit" viewBox="0 0 24 24"><path d="M4 20l4.3-1 10.2-10.2-3.3-3.3L5 15.7 4 20Z"/><path d="M13.6 7.2l3.2 3.2"/></symbol>
+  <symbol id="i-grip" viewBox="0 0 24 24"><g fill="currentColor" stroke="none"><circle cx="9" cy="6" r="1.7"/><circle cx="15" cy="6" r="1.7"/><circle cx="9" cy="12" r="1.7"/><circle cx="15" cy="12" r="1.7"/><circle cx="9" cy="18" r="1.7"/><circle cx="15" cy="18" r="1.7"/></g></symbol>
+  <symbol id="i-home" viewBox="0 0 24 24"><path d="M4 11l8-7 8 7v8a1 1 0 0 1-1 1h-4.5v-5.5h-5V20H5a1 1 0 0 1-1-1v-8Z"/></symbol>
+  <symbol id="i-user" viewBox="0 0 24 24"><circle cx="12" cy="8" r="3.5"/><path d="M5 20c.8-4 3.5-6 7-6s6.2 2 7 6"/></symbol>
+  <symbol id="i-heart" viewBox="0 0 24 24"><path d="M12 20s-7-4.3-7-9.5A4 4 0 0 1 12 7.8 4 4 0 0 1 19 10.5C19 15.7 12 20 12 20Z"/></symbol>
+  <symbol id="i-wallet" viewBox="0 0 24 24"><path d="M4 7.5A2.5 2.5 0 0 1 6.5 5H18v3"/><rect x="4" y="8" width="16" height="11" rx="3"/><circle cx="16.3" cy="13.5" r="1.2" fill="currentColor" stroke="none"/></symbol>
+  <symbol id="i-calendar" viewBox="0 0 24 24"><rect x="4" y="5.5" width="16" height="14" rx="3"/><path d="M4 10.5h16M8 3.5v4M16 3.5v4"/></symbol>
+  <symbol id="i-tag" viewBox="0 0 24 24"><path d="M4 11.5V5a1 1 0 0 1 1-1h6.5L20 12.5 12.5 20 4 11.5Z"/><circle cx="8.5" cy="8.5" r="1.2" fill="currentColor" stroke="none"/></symbol>
+  <symbol id="i-image" viewBox="0 0 24 24"><rect x="3.5" y="5" width="17" height="14" rx="3"/><circle cx="8.5" cy="9.5" r="1.4" fill="currentColor" stroke="none"/><path d="M4.5 17l4.5-4 3.5 3 2.5-2 4.5 4"/></symbol>
+  <symbol id="i-backspace" viewBox="0 0 24 24"><path d="M9 6h10a2 2 0 0 1 2 2v8a2 2 0 0 1-2 2H9l-5-6 5-6Z"/><path d="M11 10l4 4M15 10l-4 4"/></symbol>
+  <symbol id="i-arrow-right" viewBox="0 0 24 24"><path d="M5 12h14M13 6l6 6-6 6"/></symbol>
+  <symbol id="i-image-group" viewBox="0 0 24 24"><rect x="4" y="4" width="7" height="7" rx="2"/><rect x="13" y="4" width="7" height="7" rx="2"/><rect x="4" y="13" width="7" height="7" rx="2"/><rect x="13" y="13" width="7" height="7" rx="2"/></symbol>
+  <symbol id="i-pencil" viewBox="0 0 24 24"><path d="M4 20l4.3-1 10.2-10.2-3.3-3.3L5 15.7 4 20Z"/><path d="M13.6 7.2l3.2 3.2"/></symbol>
+  <symbol id="i-moon" viewBox="0 0 24 24"><path d="M20 14.5A8.5 8.5 0 1 1 9.5 4a7 7 0 0 0 10.5 10.5Z"/></symbol>
+
+  <symbol id="art-receipt" viewBox="0 0 92 72">
+    <rect width="92" height="72" fill="url(#g-yellow)"/>
+    <circle cx="12" cy="60" r="14" fill="var(--surface)" opacity=".22"/>
+    <g transform="rotate(-5 46 36)">
+      <rect x="27" y="7" width="40" height="58" rx="6" fill="var(--surface)" stroke="var(--text)" stroke-width="2"/>
+      <circle cx="47" cy="15" r="4.3" fill="var(--primary)"/>
+      <path d="M34 25h26M34 32h20M34 39h24" stroke="var(--border)" stroke-width="2.6" stroke-linecap="round"/>
+      <path d="M34 49h12M55 49h5" stroke="var(--text)" stroke-width="2.6" stroke-linecap="round"/>
+    </g>
+    <path d="M14 17l1.2 3 3 1.2-3 1.2-1.2 3-1.2-3-3-1.2 3-1.2 1.2-3Z" fill="var(--surface)"/>
+    <circle cx="79" cy="55" r="3.4" fill="var(--surface)" opacity=".6"/>
+  </symbol>
+  <symbol id="art-tea" viewBox="0 0 92 72">
+    <rect width="92" height="72" fill="url(#g-peach)"/>
+    <circle cx="22" cy="18" r="12" fill="var(--surface)" opacity=".28"/>
+    <g fill="none" stroke="var(--text)" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round">
+      <path d="M30 22h32l-4 32c-.5 4-3.5 6-7.5 6h-8.5c-4 0-7-2-7.5-6L30 22Z" fill="var(--surface)"/>
+      <path d="M27 22h38"/>
+      <path d="M53 22c1.5-7 5-11 10-13" stroke="var(--primary)"/>
+      <circle cx="37" cy="55" r="2" fill="var(--text)" stroke="none"/>
+      <circle cx="43" cy="57" r="2" fill="var(--text)" stroke="none"/>
+      <circle cx="49" cy="55" r="2" fill="var(--text)" stroke="none"/>
+      <path d="M39 37h.01M49 37h.01" stroke-width="3.4"/>
+      <path d="M41.5 41.5c1.8 1.8 4.8 1.8 6.6 0"/>
+    </g>
+    <circle cx="34.5" cy="41" r="2.6" fill="var(--primary)" opacity=".55"/><circle cx="53" cy="41" r="2.6" fill="var(--primary)" opacity=".55"/>
+  </symbol>
+  <symbol id="art-phone" viewBox="0 0 92 72">
+    <rect width="92" height="72" fill="url(#g-lav)"/>
+    <rect x="29" y="6" width="34" height="60" rx="8" fill="var(--surface)" stroke="var(--text)" stroke-width="2"/>
+    <rect x="37" y="13" width="18" height="3.5" rx="1.75" fill="var(--text)"/>
+    <rect x="34" y="22" width="24" height="9" rx="3" fill="var(--primary-soft)"/>
+    <rect x="34" y="35" width="24" height="9" rx="3" fill="var(--c2-tint)"/>
+    <rect x="34" y="48" width="16" height="9" rx="3" fill="var(--c1-tint)"/>
+    <circle cx="69" cy="15" r="4" fill="var(--candy-1)"/>
+    <path d="M15 52l1 2.6 2.6 1-2.6 1-1 2.6-1-2.6-2.6-1 2.6-1 1-2.6Z" fill="var(--surface)"/>
+  </symbol>
+  <symbol id="art-chat" viewBox="0 0 92 72">
+    <rect width="92" height="72" fill="url(#g-mint)"/>
+    <path d="M11 15h43a7 7 0 0 1 7 7v8a7 7 0 0 1-7 7H34l-9 8 2-8H11a5 5 0 0 1-5-5v-10a7 7 0 0 1 5-7Z" fill="var(--surface)" stroke="var(--text)" stroke-width="2" stroke-linejoin="round"/>
+    <circle cx="22" cy="27" r="2" fill="var(--text)"/><circle cx="30" cy="27" r="2" fill="var(--text)"/><circle cx="38" cy="27" r="2" fill="var(--text)"/>
+    <path d="M42 41h36a6 6 0 0 1 6 6v8a6 6 0 0 1-6 6H56l2 7-9-7H42a6 6 0 0 1-6-6v-8a6 6 0 0 1 6-6Z" fill="var(--primary)" stroke="var(--text)" stroke-width="2" stroke-linejoin="round"/>
+    <path d="M47 54h5M56 54h5M65 54h5" stroke="var(--on-primary)" stroke-width="2.4" stroke-linecap="round"/>
+  </symbol>
+  <symbol id="art-box" viewBox="0 0 92 72">
+    <rect width="92" height="72" fill="url(#g-blue)"/>
+    <rect x="23" y="27" width="46" height="34" rx="5" fill="var(--surface)" stroke="var(--text)" stroke-width="2"/>
+    <rect x="43" y="27" width="7" height="34" fill="var(--primary)"/>
+    <path d="M23 37h46" stroke="var(--text)" stroke-width="2"/>
+    <path d="M46 22c-4-7-13-6-12 0 1 3 7 4 12 4 5 0 11-1 12-4 1-6-8-7-12 0Z" fill="var(--primary)" stroke="var(--text)" stroke-width="2" stroke-linejoin="round"/>
+    <path d="M32 46h.01M38 46h.01" stroke="var(--text)" stroke-width="3.2" stroke-linecap="round"/>
+    <path d="M32.5 50.5c1.5 1.5 3.5 1.5 5 0" stroke="var(--text)" stroke-width="2.2" fill="none" stroke-linecap="round"/>
+  </symbol>
+  <symbol id="art-food" viewBox="0 0 92 72">
+    <rect width="92" height="72" fill="url(#g-yellow)"/>
+    <g fill="none" stroke="var(--text)" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round">
+      <path d="M20 34h52c0 15-11 24-26 24S20 49 20 34Z" fill="var(--surface)"/>
+      <path d="M34 24c-2 2.5 1.5 4 0 6.5M46 22c-2 2.5 1.5 4 0 6.5M58 24c-2 2.5 1.5 4 0 6.5"/>
+      <path d="M39 43h.01M53 43h.01" stroke-width="3.4"/>
+      <path d="M41 48c2.4 2.2 6.6 2.2 9 0"/>
+    </g>
+    <path d="M62 14l14 22M58 18l14 22" stroke="var(--text)" stroke-width="2.6" stroke-linecap="round"/>
+    <circle cx="31" cy="47" r="2.6" fill="var(--primary)" opacity=".55"/><circle cx="60" cy="47" r="2.6" fill="var(--primary)" opacity=".55"/>
+  </symbol>
+  <symbol id="art-photo" viewBox="0 0 92 72">
+    <rect width="92" height="72" fill="url(#g-blue)"/>
+    <circle cx="68" cy="20" r="9" fill="var(--candy-1)"/>
+    <path d="M0 62l24-22 16 14 15-12 37 28v2H0Z" fill="var(--candy-2)"/>
+    <path d="M0 66l30-16 24 14 20-9 18 10v7H0Z" fill="var(--surface)" opacity=".45"/>
+    <path d="M20 22c0-3 4-4 5.5-1.5C27 18 31 19 31 22c0 4-5.5 7-5.5 7S20 26 20 22Z" fill="var(--primary)"/>
+  </symbol>
+  <symbol id="art-ticket" viewBox="0 0 92 72">
+    <rect width="92" height="72" fill="url(#g-pink)"/>
+    <g transform="rotate(-7 46 36)">
+      <path d="M18 22h56v10a5 5 0 0 0 0 10v10H18V42a5 5 0 0 0 0-10V22Z" fill="var(--surface)" stroke="var(--text)" stroke-width="2"/>
+      <path d="M58 24v26" stroke="var(--border)" stroke-width="2" stroke-dasharray="3 4"/>
+      <path d="M25 31h22M25 38h16M25 45h19" stroke="var(--border)" stroke-width="2.6" stroke-linecap="round"/>
+      <circle cx="66" cy="36" r="5" fill="var(--candy-1)"/>
+    </g>
+    <path d="M12 54l1 2.4 2.4 1-2.4 1-1 2.4-1-2.4-2.4-1 2.4-1 1-2.4Z" fill="var(--surface)"/>
+  </symbol>
+  <symbol id="art-crop" viewBox="0 0 64 64">
+    <rect width="64" height="64" fill="var(--surface-2)"/>
+    <path d="M32 16c12 0 19 10 17 22-2 11-10 17-17 17s-15-6-17-17c-2-12 5-22 17-22Z" fill="var(--primary)" stroke="var(--text)" stroke-width="2.2" stroke-linejoin="round"/>
+    <path d="M22 18c3-5 7-7 10-4 3-3 7-1 10 4-3 2-7 2-10 1-3 1-7 1-10-1Z" fill="var(--candy-2)" stroke="var(--text)" stroke-width="2.2" stroke-linejoin="round"/>
+    <path d="M27 37h.01M37 37h.01" stroke="var(--on-primary)" stroke-width="3" stroke-linecap="round"/>
+    <path d="M28.5 42c1.8 1.8 5.2 1.8 7 0" stroke="var(--on-primary)" stroke-width="2.2" fill="none" stroke-linecap="round"/>
+    <circle cx="23.5" cy="41.5" r="2" fill="var(--surface)" opacity=".45"/><circle cx="40.5" cy="41.5" r="2" fill="var(--surface)" opacity=".45"/>
+    <circle cx="25" cy="30" r="1.2" fill="var(--candy-1)"/><circle cx="40" cy="28" r="1.2" fill="var(--candy-1)"/><circle cx="44" cy="38" r="1.2" fill="var(--candy-1)"/>
+  </symbol>
+
+  <symbol id="cat-meal" viewBox="0 0 64 64"><circle cx="32" cy="32" r="30" fill="var(--candy-1, #FFD98E)"/>
+  <g stroke="var(--stroke, #4A3F3A)" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round">
+    <path d="M19 31c0-6.5 5.5-11 13-11s13 4.5 13 11z" fill="#FFFDF8"/>
+    <path d="M13 31h38c0 10.5-8 17-19 17s-19-6.5-19-17z" fill="#FFFDF8"/>
+    <g fill="#4A3F3A" stroke="none"><circle cx="26.5" cy="39" r="1.6"/><circle cx="37.5" cy="39" r="1.6"/></g>
+    <path d="M29.7 42q2.3 2.4 4.6 0" fill="none" stroke-width="2.2"/>
+  </g></symbol>
+  <symbol id="cat-tea" viewBox="0 0 64 64"><circle cx="32" cy="32" r="30" fill="var(--candy-2, #9EE6CF)"/>
+  <g stroke="var(--stroke, #4A3F3A)" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round">
+    <path d="M36 20l5-9" stroke="var(--primary, #FF8A80)" stroke-width="3"/>
+    <rect x="20" y="16" width="24" height="5" rx="2.5" fill="#FFFDF8"/>
+    <path d="M22 21h20l-2.6 25.5a4 4 0 0 1-4 3.5h-6.8a4 4 0 0 1-4-3.5z" fill="#FFFDF8"/>
+    <g fill="#4A3F3A" stroke="none"><circle cx="27.5" cy="34" r="1.6"/><circle cx="36.5" cy="34" r="1.6"/><circle cx="32" cy="41.5" r="1.8"/><circle cx="28.5" cy="44" r="2"/><circle cx="35" cy="45.5" r="1.8"/></g>
+    <path d="M30 37.2q2 2 4 0" fill="none" stroke-width="2.2"/>
+  </g></symbol>
+  <symbol id="cat-coffee" viewBox="0 0 64 64"><circle cx="32" cy="32" r="30" fill="var(--candy-3, #9CCBFF)"/>
+  <g stroke="var(--stroke, #4A3F3A)" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round">
+    <path d="M25 21c1.5-2-1.5-3.5 0-6M33.5 21c1.5-2-1.5-3.5 0-6" fill="none"/>
+    <path d="M17 27h26v11a10 10 0 0 1-10 10h-6a10 10 0 0 1-10-10z" fill="#FFFDF8"/>
+    <path d="M43 30h2.5a5.5 5.5 0 0 1 0 11H42" fill="none"/>
+    <path d="M13 51h32" fill="none"/>
+    <g fill="#4A3F3A" stroke="none"><circle cx="25.5" cy="35" r="1.6"/><circle cx="34.5" cy="35" r="1.6"/></g>
+    <path d="M28 38.3q2.5 2.3 5 0" fill="none" stroke-width="2.2"/>
+  </g></symbol>
+  <symbol id="cat-snack" viewBox="0 0 64 64"><circle cx="32" cy="32" r="30" fill="var(--candy-4, #C9B6FF)"/>
+  <g stroke="var(--stroke, #4A3F3A)" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round">
+    <circle cx="32" cy="33" r="16" fill="#FFFDF8"/>
+    <g fill="#4A3F3A" stroke="none"><circle cx="22.5" cy="25" r="1.7"/><circle cx="33" cy="21.5" r="1.7"/><circle cx="21.5" cy="35" r="1.7"/><circle cx="42.5" cy="34" r="1.7"/><circle cx="27" cy="43" r="1.7"/><circle cx="41" cy="41.5" r="1.7"/></g>
+    <g fill="#4A3F3A" stroke="none"><circle cx="26.5" cy="33" r="1.6"/><circle cx="37.5" cy="33" r="1.6"/></g>
+    <path d="M29.5 36.5q2.5 2.2 5 0" fill="none" stroke-width="2.2"/>
+  </g></symbol>
+  <symbol id="cat-fruit" viewBox="0 0 64 64"><circle cx="32" cy="32" r="30" fill="var(--candy-1, #FFD98E)"/>
+  <g stroke="var(--stroke, #4A3F3A)" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round">
+    <path d="M32 21c-2.5-2.5-6.5-4.4-10.5-3.6-5 1-8 6-7 11.6 1 7 5.8 14.5 10.8 15.6 2 .4 3.2-.8 4.5-.8 1.3 0 2.5 1.2 4.5.8 5-1.1 9.8-8.6 10.8-15.6 1-5.6-2-10.6-7-11.6-4-.8-8 1.1-10.6 3.6z" fill="#FFFDF8"/>
+    <path d="M32 21c0-4 1-7 3-9" fill="none"/>
+    <path d="M35 14c2.5-3 6.5-3.5 8.5-2.5-.5 3-3.5 5.5-8.5 5z" fill="var(--candy-2, #9EE6CF)"/>
+    <g fill="#4A3F3A" stroke="none"><circle cx="26.5" cy="32.5" r="1.6"/><circle cx="37.5" cy="32.5" r="1.6"/></g>
+    <path d="M29.5 36.5q2.5 2.4 5 0" fill="none" stroke-width="2.2"/>
+  </g></symbol>
+  <symbol id="cat-clothes" viewBox="0 0 64 64"><circle cx="32" cy="32" r="30" fill="var(--candy-2, #9EE6CF)"/>
+  <g stroke="var(--stroke, #4A3F3A)" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round">
+    <path d="M23 14 14 19l4 8 4-2v21a2 2 0 0 0 2 2h16a2 2 0 0 0 2-2V25l4 2 4-8-9-5c-1.5 3-4.5 5-9 5s-7.5-2-9-5z" fill="#FFFDF8"/>
+    <g fill="#4A3F3A" stroke="none"><circle cx="28" cy="33" r="1.6"/><circle cx="36" cy="33" r="1.6"/></g>
+    <path d="M30 36.5q2 2 4 0" fill="none" stroke-width="2.2"/>
+  </g></symbol>
+  <symbol id="cat-daily" viewBox="0 0 64 64"><circle cx="32" cy="32" r="30" fill="var(--candy-3, #9CCBFF)"/>
+  <g stroke="var(--stroke, #4A3F3A)" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round">
+    <rect x="25" y="12" width="14" height="5" rx="2.5" fill="#FFFDF8"/>
+    <path d="M25 14.5h-5" fill="none"/>
+    <rect x="29" y="17" width="6" height="4" fill="#FFFDF8"/>
+    <rect x="21" y="21" width="22" height="28" rx="6" fill="#FFFDF8"/>
+    <rect x="25" y="30" width="14" height="11" rx="3" fill="var(--candy-1, #FFD98E)" stroke-width="2.2"/>
+    <g fill="#4A3F3A" stroke="none"><circle cx="29.5" cy="34.5" r="1.3"/><circle cx="34.5" cy="34.5" r="1.3"/></g>
+    <path d="M30.7 37q1.3 1.4 2.6 0" fill="none" stroke-width="1.9"/>
+    <circle cx="45" cy="14" r="3" fill="#FFFDF8" stroke-width="2.2"/>
+    <circle cx="48.5" cy="21.5" r="2" fill="#FFFDF8" stroke-width="2.2"/>
+    <circle cx="15" cy="20" r="2" fill="#FFFDF8" stroke-width="2.2"/>
+  </g></symbol>
+  <symbol id="cat-beauty" viewBox="0 0 64 64"><circle cx="32" cy="32" r="30" fill="var(--candy-4, #C9B6FF)"/>
+  <g stroke="var(--stroke, #4A3F3A)" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round">
+    <path d="M26 31V20c0-2.5 2-5 6-7.5 4 2.5 6 5 6 7.5v11z" fill="#FF8A80"/>
+    <rect x="23" y="31" width="18" height="19" rx="4.5" fill="#FFFDF8"/>
+    <path d="M23 35.5h18" fill="none"/>
+    <g fill="#4A3F3A" stroke="none"><circle cx="28" cy="41.5" r="1.5"/><circle cx="36" cy="41.5" r="1.5"/></g>
+    <path d="M29.8 44.2q2.2 2 4.4 0" fill="none" stroke-width="2.1"/>
+  </g></symbol>
+  <symbol id="cat-transport" viewBox="0 0 64 64"><circle cx="32" cy="32" r="30" fill="var(--candy-1, #FFD98E)"/>
+  <g stroke="var(--stroke, #4A3F3A)" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round">
+    <rect x="13" y="18" width="38" height="28" rx="8" fill="#FFFDF8"/>
+    <rect x="18" y="23" width="12" height="9" rx="3" fill="var(--candy-3, #9CCBFF)" stroke-width="2.2"/>
+    <rect x="34" y="23" width="12" height="9" rx="3" fill="var(--candy-3, #9CCBFF)" stroke-width="2.2"/>
+    <g fill="#4A3F3A" stroke="none"><circle cx="22" cy="47" r="4"/><circle cx="42" cy="47" r="4"/><circle cx="22" cy="47" r="1.5" fill="#FFFDF8"/><circle cx="42" cy="47" r="1.5" fill="#FFFDF8"/><circle cx="27" cy="37" r="1.5"/><circle cx="37" cy="37" r="1.5"/></g>
+    <path d="M29.5 40q2.5 2 5 0" fill="none" stroke-width="2.2"/>
+  </g></symbol>
+  <symbol id="cat-rent" viewBox="0 0 64 64"><circle cx="32" cy="32" r="30" fill="var(--candy-2, #9EE6CF)"/>
+  <g stroke="var(--stroke, #4A3F3A)" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round">
+    <path d="M11 31L32 14l21 17" fill="none"/>
+    <path d="M17 29v18a2 2 0 0 0 2 2h26a2 2 0 0 0 2-2V29" fill="#FFFDF8"/>
+    <circle cx="22" cy="36" r="2.8" fill="var(--candy-3, #9CCBFF)" stroke-width="2"/>
+    <circle cx="42" cy="36" r="2.8" fill="var(--candy-3, #9CCBFF)" stroke-width="2"/>
+    <rect x="27" y="34" width="10" height="15" rx="4" fill="var(--candy-1, #FFD98E)"/>
+    <g fill="#4A3F3A" stroke="none"><circle cx="30.2" cy="40.5" r="1.15"/><circle cx="33.8" cy="40.5" r="1.15"/></g>
+    <path d="M30.9 42.6q1.1 1.2 2.2 0" fill="none" stroke-width="1.8"/>
+  </g></symbol>
+  <symbol id="cat-utilities" viewBox="0 0 64 64"><circle cx="32" cy="32" r="30" fill="var(--candy-3, #9CCBFF)"/>
+  <g stroke="var(--stroke, #4A3F3A)" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round">
+    <path d="M32 11c7.5 9.5 12.5 15 12.5 22a12.5 12.5 0 0 1-25 0c0-7 5-12.5 12.5-22z" fill="#FFFDF8"/>
+    <g fill="#4A3F3A" stroke="none"><circle cx="26.5" cy="35" r="1.6"/><circle cx="37.5" cy="35" r="1.6"/></g>
+    <path d="M29.5 39q2.5 2.4 5 0" fill="none" stroke-width="2.2"/>
+  </g></symbol>
+  <symbol id="cat-medical" viewBox="0 0 64 64"><circle cx="32" cy="32" r="30" fill="var(--candy-4, #C9B6FF)"/>
+  <g stroke="var(--stroke, #4A3F3A)" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round">
+    <rect x="12" y="23" width="40" height="18" rx="9" fill="#FFFDF8"/>
+    <path d="M32 23h11a9 9 0 0 1 0 18H32z" fill="var(--primary, #FF8A80)"/>
+    <path d="M32 23v18" fill="none"/>
+    <g fill="#4A3F3A" stroke="none"><circle cx="19.5" cy="32" r="1.5"/><circle cx="25.5" cy="32" r="1.5"/></g>
+    <path d="M21 35.2q1.5 1.5 3 0" fill="none" stroke-width="2"/>
+  </g></symbol>
+  <symbol id="cat-entertainment" viewBox="0 0 64 64"><circle cx="32" cy="32" r="30" fill="var(--candy-1, #FFD98E)"/>
+  <g stroke="var(--stroke, #4A3F3A)" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round">
+    <rect x="9" y="25" width="46" height="17" rx="8.5" fill="#FFFDF8"/>
+    <path d="M17 33.5h7M20.5 30v7" fill="none"/>
+    <circle cx="44" cy="31" r="2.1" fill="var(--primary, #FF8A80)" stroke-width="2"/>
+    <circle cx="48.5" cy="35" r="2.1" fill="var(--candy-1, #FFD98E)" stroke-width="2"/>
+    <g fill="#4A3F3A" stroke="none"><circle cx="28" cy="31.5" r="1.5"/><circle cx="34" cy="31.5" r="1.5"/></g>
+    <path d="M29 34.8q2 2 4 0" fill="none" stroke-width="2.1"/>
+  </g></symbol>
+  <symbol id="cat-baby" viewBox="0 0 64 64"><circle cx="32" cy="32" r="30" fill="var(--candy-2, #9EE6CF)"/>
+  <g stroke="var(--stroke, #4A3F3A)" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round">
+    <path d="M28 19c0-3 1.5-5.5 4-7.5 2.5 2 4 4.5 4 7.5z" fill="#FFFDF8"/>
+    <rect x="25" y="18" width="14" height="4" rx="2" fill="var(--candy-1, #FFD98E)"/>
+    <rect x="23" y="22" width="18" height="28" rx="6" fill="#FFFDF8"/>
+    <g fill="#4A3F3A" stroke="none"><circle cx="28.5" cy="30" r="1.5"/><circle cx="35.5" cy="30" r="1.5"/></g>
+    <path d="M30 33q2 2 4 0" fill="none" stroke-width="2.1"/>
+    <path d="M30 40h6M30 44h6" fill="none" stroke-width="2"/>
+  </g></symbol>
+  <symbol id="cat-pet" viewBox="0 0 64 64"><circle cx="32" cy="32" r="30" fill="var(--candy-3, #9CCBFF)"/>
+  <g stroke="var(--stroke, #4A3F3A)" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round">
+    <path d="M16 25l-3-13 13 6.5z" fill="#FFFDF8"/>
+    <path d="M48 25l3-13-13 6.5z" fill="#FFFDF8"/>
+    <circle cx="32" cy="35" r="18" fill="#FFFDF8"/>
+    <g fill="#4A3F3A" stroke="none"><circle cx="25.5" cy="34" r="1.7"/><circle cx="38.5" cy="34" r="1.7"/><path d="M30.2 37.6h3.6l-1.8 1.9z"/></g>
+    <path d="M29 40.5q1.5 2 3 0q1.5 2 3 0" fill="none" stroke-width="2.1"/>
+    <path d="M15 35.5l5 1M15 41.5l5-1M49 35.5l-5 1M49 41.5l-5-1" fill="none" stroke-width="2"/>
+  </g></symbol>
+  <symbol id="cat-redpacket" viewBox="0 0 64 64"><circle cx="32" cy="32" r="30" fill="var(--candy-4, #C9B6FF)"/>
+  <g stroke="var(--stroke, #4A3F3A)" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round">
+    <rect x="17" y="13" width="30" height="37" rx="5" fill="#FF8A80"/>
+    <path d="M18 19l14 12 14-12" fill="none"/>
+    <path d="M32 25.5c-1.5-1.8-4.5-3-4.5-.4 0 2 2.5 3.8 4.5 5.2 2-1.4 4.5-3.2 4.5-5.2 0-2.6-3-1.4-4.5.4z" fill="#FFFDF8" stroke-width="2"/>
+    <g fill="#4A3F3A" stroke="none"><circle cx="28" cy="41" r="1.5"/><circle cx="36" cy="41" r="1.5"/></g>
+    <path d="M30 44q2 2 4 0" fill="none" stroke-width="2.1"/>
+  </g></symbol>
+  <symbol id="cat-travel" viewBox="0 0 64 64"><circle cx="32" cy="32" r="30" fill="var(--candy-1, #FFD98E)"/>
+  <g stroke="var(--stroke, #4A3F3A)" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round">
+    <path d="M26 20v-4a3 3 0 0 1 3-3h6a3 3 0 0 1 3 3v4" fill="none"/>
+    <rect x="15" y="20" width="34" height="28" rx="6" fill="#FFFDF8"/>
+    <path d="M23 20v28M41 20v28" fill="none" stroke-width="2.2"/>
+    <g fill="#4A3F3A" stroke="none"><circle cx="27.5" cy="33" r="1.5"/><circle cx="36.5" cy="33" r="1.5"/></g>
+    <path d="M30 36q2 2 4 0" fill="none" stroke-width="2.1"/>
+    <circle cx="21" cy="49" r="3" fill="#4A3F3A" stroke="none"/>
+    <circle cx="43" cy="49" r="3" fill="#4A3F3A" stroke="none"/>
+  </g></symbol>
+  <symbol id="cat-digital" viewBox="0 0 64 64"><circle cx="32" cy="32" r="30" fill="var(--candy-2, #9EE6CF)"/>
+  <g stroke="var(--stroke, #4A3F3A)" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round">
+    <rect x="19" y="10" width="26" height="44" rx="7" fill="#FFFDF8"/>
+    <rect x="23" y="15" width="18" height="30" rx="3.5" fill="var(--candy-4, #C9B6FF)" stroke-width="2.2"/>
+    <path d="M29 48.5h6" fill="none" stroke-width="2.2"/>
+    <g fill="#4A3F3A" stroke="none"><circle cx="28" cy="28" r="1.5"/><circle cx="36" cy="28" r="1.5"/></g>
+    <path d="M30 31.5q2 2 4 0" fill="none" stroke-width="2.1"/>
+  </g></symbol>
+  <symbol id="cat-study" viewBox="0 0 64 64"><circle cx="32" cy="32" r="30" fill="var(--candy-3, #9CCBFF)"/>
+  <g stroke="var(--stroke, #4A3F3A)" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round">
+    <rect x="16" y="15" width="32" height="36" rx="5" fill="#FFFDF8"/>
+    <path d="M21.5 15v36" fill="none" stroke-width="2.2"/>
+    <path d="M37 15v11l3.5-3 3.5 3V15" fill="var(--primary, #FF8A80)"/>
+    <g fill="#4A3F3A" stroke="none"><circle cx="27.5" cy="31" r="1.6"/><circle cx="36" cy="31" r="1.6"/></g>
+    <path d="M30 35q2.5 2.3 5 0" fill="none" stroke-width="2.2"/>
+    <path d="M26 41.5h9M26 45h6" fill="none" stroke-width="2"/>
+  </g></symbol>
+  <symbol id="cat-sports" viewBox="0 0 64 64"><circle cx="32" cy="32" r="30" fill="var(--candy-4, #C9B6FF)"/>
+  <g stroke="var(--stroke, #4A3F3A)" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round">
+    <rect x="8" y="27" width="7" height="14" rx="2.5" fill="var(--candy-1, #FFD98E)"/>
+    <rect x="15" y="22" width="9" height="24" rx="3.5" fill="#FFFDF8"/>
+    <path d="M24 34h16" fill="none" stroke-width="3.6"/>
+    <rect x="40" y="22" width="9" height="24" rx="3.5" fill="#FFFDF8"/>
+    <rect x="49" y="27" width="7" height="14" rx="2.5" fill="var(--candy-1, #FFD98E)"/>
+  </g></symbol>
+  <symbol id="cat-salary" viewBox="0 0 64 64"><circle cx="32" cy="32" r="30" fill="var(--candy-1, #FFD98E)"/>
+  <g stroke="var(--stroke, #4A3F3A)" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round">
+    <path d="M24 21l-4-8c4-2 8-3 12-3s8 1 12 3l-4 8z" fill="var(--primary, #FF8A80)"/>
+    <path d="M22 21c-5 4-9 9-9 15 0 8 8 13 19 13s19-5 19-13c0-6-4-11-9-15z" fill="#FFFDF8"/>
+    <rect x="21" y="18.5" width="22" height="4.5" rx="2.2" fill="#FFFDF8"/>
+    <g fill="#4A3F3A" stroke="none"><circle cx="26.5" cy="35" r="1.6"/><circle cx="37.5" cy="35" r="1.6"/></g>
+    <path d="M29.5 39q2.5 2.4 5 0" fill="none" stroke-width="2.2"/>
+  </g></symbol>
+  <symbol id="cat-finance" viewBox="0 0 64 64"><circle cx="32" cy="32" r="30" fill="var(--candy-2, #9EE6CF)"/>
+  <g stroke="var(--stroke, #4A3F3A)" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round">
+    <rect x="20" y="45" width="6" height="7" rx="2" fill="#FFFDF8"/>
+    <rect x="36" y="45" width="6" height="7" rx="2" fill="#FFFDF8"/>
+    <ellipse cx="31" cy="36" rx="18" ry="13" fill="#FFFDF8"/>
+    <path d="M21 26l1-8 8 4.5z" fill="#FFFDF8"/>
+    <ellipse cx="48.5" cy="37" rx="4" ry="4.5" fill="var(--primary, #FFB5AE)"/>
+    <g fill="#4A3F3A" stroke="none"><circle cx="46.6" cy="36.5" r=".9"/><circle cx="50.4" cy="36.5" r=".9"/></g>
+    <path d="M12 33c-3 0-4 3-1 4.5" fill="none"/>
+    <path d="M26 25h8" fill="none"/>
+    <circle cx="34" cy="13" r="5.5" fill="var(--candy-1, #FFD98E)"/>
+    <circle cx="38" cy="32" r="1.6" fill="#4A3F3A" stroke="none"/>
+    <path d="M39.5 36.2q2 2 4 .5" fill="none" stroke-width="2.1"/>
+  </g></symbol>
+  <symbol id="cat-refund" viewBox="0 0 64 64"><circle cx="32" cy="32" r="30" fill="var(--candy-3, #9CCBFF)"/>
+  <g stroke="var(--stroke, #4A3F3A)" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round">
+    <path d="M44 20A17 17 0 1 1 27.6 15.6" fill="none"/>
+    <path d="M22.8 21.3L28 15.6L20.6 13.2" fill="none"/>
+    <circle cx="32" cy="32" r="10.5" fill="var(--candy-1, #FFD98E)"/>
+    <path d="M28.5 27l3.5 4.5L35.5 27M32 31.5v6M28.8 33h6.4M28.8 35.5h6.4" fill="none" stroke-width="2.2"/>
+  </g></symbol>
+  <symbol id="cat-other" viewBox="0 0 64 64"><circle cx="32" cy="32" r="30" fill="var(--candy-4, #C9B6FF)"/>
+  <g stroke="var(--stroke, #4A3F3A)" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round">
+    <path d="M32 13c-11 0-20 7-20 16.5 0 5.5 3 10.5 8.5 13.5L17 53l10.5-6c1.5.3 3 .5 4.5.5 11 0 20-7.5 20-17S43 13 32 13z" fill="#FFFDF8"/>
+    <g fill="#4A3F3A" stroke="none"><circle cx="23.5" cy="30" r="2.6"/><circle cx="32" cy="30" r="2.6"/><circle cx="40.5" cy="30" r="2.6"/></g>
+  </g></symbol>
+</defs>
+</svg>
+<div class="canvas">
+  <header class="titlebar">
+    <div class="brandline">
+      <svg class="logo-hero" viewBox="0 0 64 64" aria-hidden="true"><use href="#logo-chengtuan"/></svg>
+      <div>
+        <span class="eyebrow">橙团记账 · UI DESIGN CONCEPT v2 · 6 SCREENS × 6 THEMES</span>
+        <h1>把每一笔小日子，都收进圆滚滚的罐子里</h1>
+        <div class="subtitle">安卓 / iOS 双端 · 6 屏静态稿（390 × 844）· 全部颜色引用 themes.css 变量 · 图标内联随主题变色 · 点右侧可切换整套主题</div>
+      </div>
+    </div>
+    <div class="theme-switch" role="group" aria-label="切换主题">
+      <span class="ts-label">主题切换</span>
+      <button type="button" class="ts-btn on" data-theme-switch="cream-strawberry" aria-pressed="true"><span class="dot" data-theme="cream-strawberry"><i></i></span>奶油草莓</button>
+      <button type="button" class="ts-btn" data-theme-switch="matcha-milk" aria-pressed="false"><span class="dot" data-theme="matcha-milk"><i></i></span>抹茶牛奶</button>
+      <button type="button" class="ts-btn" data-theme-switch="blueberry-soda" aria-pressed="false"><span class="dot" data-theme="blueberry-soda"><i></i></span>蓝莓苏打</button>
+      <button type="button" class="ts-btn" data-theme-switch="taro-milk-tea" aria-pressed="false"><span class="dot" data-theme="taro-milk-tea"><i></i></span>香芋奶茶</button>
+      <button type="button" class="ts-btn" data-theme-switch="peach-oolong" aria-pressed="false"><span class="dot" data-theme="peach-oolong"><i></i></span>蜜桃乌龙</button>
+      <button type="button" class="ts-btn" data-theme-switch="starlight-cocoa" aria-pressed="false"><span class="dot" data-theme="starlight-cocoa"><i></i></span>星夜可可</button>
+    </div>
+  </header>
+  <div class="row">
+
+<!-- ============ 01 主页 ============ -->
+    <section class="device">
+      <div class="device-head">
+        <div class="device-title"><span class="device-num">01</span><span class="device-name">主页</span></div>
+        <span class="device-desc">3 图横滑 · 第 4 张露边 · “+N”</span>
+      </div>
+      <div class="phone">
+        <div class="screen">
+          <div class="statusbar">
+            <span>9:41</span>
+            <div class="status-right">
+              <svg width="17" height="12" viewBox="0 0 17 12"><rect x="0" y="7" width="3" height="5" rx="1" fill="currentColor"/><rect x="4.6" y="5" width="3" height="7" rx="1" fill="currentColor"/><rect x="9.2" y="2.5" width="3" height="9.5" rx="1" fill="currentColor"/><rect x="13.8" y="0" width="3" height="12" rx="1" fill="currentColor"/></svg>
+              <svg width="16" height="12" viewBox="0 0 16 12" fill="none" stroke="currentColor" stroke-linecap="round"><path d="M1.4 4.2C5.1.8 10.9.8 14.6 4.2" stroke-width="1.8"/><path d="M4 6.8c2.3-2.1 5.7-2.1 8 0" stroke-width="1.8"/><circle cx="8" cy="9.7" r="1.25" fill="currentColor" stroke="none"/></svg>
+              <svg width="25" height="12" viewBox="0 0 25 12"><rect x=".7" y=".7" width="20.6" height="10.6" rx="3" fill="none" stroke="currentColor" stroke-width="1.2" opacity=".45"/><rect x="2.4" y="2.4" width="15" height="7.2" rx="1.8" fill="currentColor"/><path d="M23 4.2v3.6c1-.4 1.5-1 1.5-1.8S24 4.6 23 4.2Z" fill="currentColor" opacity=".5"/></svg>
+            </div>
+          </div>
+
+          <div class="home-head">
+            <div class="brand">
+              <svg class="brand-logo" viewBox="0 0 64 64" aria-hidden="true"><use href="#logo-chengtuan"/></svg>
+              <div>
+                <div class="brand-name">橙团记账</div>
+                <div class="brand-sub">12月18日 · 周五 · 一起记下小日子</div>
+              </div>
+            </div>
+            <div class="ai-btn"><svg class="icon"><use href="#i-sparkle"/></svg>AI 导入</div>
+          </div>
+
+          <div class="summary">
+            <div class="summary-top">
+              <span class="month-pill">12月 <svg class="icon"><use href="#i-chev-down"/></svg></span>
+            </div>
+            <div class="sum-label">本月支出（已扣退款）</div>
+            <div class="sum-amount">¥2,380.50</div>
+            <div class="sum-cols">
+              <div class="sum-col"><div class="k">收入</div><div class="v">¥8,000.00</div></div>
+              <div class="sum-col"><div class="k">退款返还</div><div class="v">+¥36.00</div></div>
+              <div class="sum-col"><div class="k">净结余</div><div class="v">¥5,655.50</div></div>
+            </div>
+            <svg class="sum-jar" viewBox="0 0 86 86" fill="none">
+              <ellipse cx="43" cy="77" rx="26" ry="5" fill="var(--p-line)" opacity=".35"/>
+              <rect x="28" y="20" width="36" height="50" rx="13" fill="var(--surface)" stroke="currentColor" stroke-width="2.5"/>
+              <rect x="24" y="14" width="44" height="10" rx="5" fill="var(--candy-1)" stroke="currentColor" stroke-width="2.5"/>
+              <circle cx="38" cy="44" r="1.8" fill="currentColor"/><circle cx="54" cy="44" r="1.8" fill="currentColor"/>
+              <path d="M41.5 50c2.2 2.2 5.8 2.2 8 0" stroke="currentColor" stroke-width="2.5" stroke-linecap="round"/>
+              <circle cx="33" cy="49" r="3" fill="var(--primary)" opacity=".45"/><circle cx="59" cy="49" r="3" fill="var(--primary)" opacity=".45"/>
+              <circle cx="43" cy="62" r="4.5" fill="var(--candy-1)" stroke="currentColor" stroke-width="2"/>
+              <path d="M43 59.8v4.4M41.3 61.2h3.4M41.3 63h3.4" stroke="currentColor" stroke-width="1.3" stroke-linecap="round"/>
+              <path d="M66 28l1.4 3.4 3.4 1.4-3.4 1.4L66 37.6l-1.4-3.4-3.4-1.4 3.4-1.4L66 28Z" fill="var(--surface)"/>
+              <path d="M17 40l1 2.4 2.4 1-2.4 1-1 2.4-1-2.4-2.4-1 2.4-1 1-2.4Z" fill="var(--surface)" opacity=".8"/>
+            </svg>
+            <div class="budget-line">
+              <div class="budget-bar"><div class="budget-fill"></div></div>
+              <span class="budget-text">预算 ¥4,000 · 已用 60%</span>
+            </div>
+          </div>
+
+          <div class="filters">
+            <span class="filter active">全部成员</span>
+            <span class="filter"><span class="av av-me">我</span>我</span>
+            <span class="filter"><span class="av av-her">她</span>她</span>
+            <span class="filter-count">共 36 笔 · 本月</span>
+          </div>
+
+          <div class="content">
+            <div class="day-head">
+              <div class="day-title">12月18日<small>周五</small></div>
+              <div class="day-sum">当日支出 ¥40.00</div>
+            </div>
+
+            <article class="bill">
+              <div class="bill-top">
+                <svg class="cat-ic" viewBox="0 0 64 64" aria-hidden="true"><use href="#cat-tea"/></svg>
+                <div class="bill-mid">
+                  <div class="bill-title">喜茶 · 多肉葡萄</div>
+                  <div class="bill-sub"><span>餐饮 / 奶茶</span><span>·</span><span class="mini-av av-her">她</span><span>她记</span></div>
+                </div>
+                <div class="bill-right">
+                  <div class="bill-amt">-¥13.00</div>
+                  <div class="bill-orig">原价 ¥18.00</div>
+                </div>
+              </div>
+              <div class="bill-tags">
+                <span class="tag">#下午茶</span>
+                <span class="tag lav">#嘴馋</span>
+                <span class="tag coral">已退 ¥5.00</span>
+                <span class="tag mint">部分退款</span>
+              </div>
+              <div class="thumb-strip">
+                <div class="thumb"><svg class="artsvg" viewBox="0 0 92 72"><use href="#art-receipt"/></svg></div>
+                <div class="thumb"><svg class="artsvg" viewBox="0 0 92 72"><use href="#art-tea"/></svg></div>
+                <div class="thumb"><svg class="artsvg" viewBox="0 0 92 72"><use href="#art-phone"/></svg></div>
+                <div class="thumb"><svg class="artsvg" viewBox="0 0 92 72"><use href="#art-chat"/></svg></div>
+                <div class="thumb"><svg class="artsvg" viewBox="0 0 92 72"><use href="#art-box"/></svg></div>
+                <span class="more-chip">+2 ›</span>
+              </div>
+              <div class="strip-hint"><span>← 左右滑动看更多（共 5 张）</span><span>点图放大 · 点卡片进详情</span></div>
+            </article>
+
+            <article class="bill">
+              <div class="bill-top">
+                <svg class="cat-ic" viewBox="0 0 64 64" aria-hidden="true"><use href="#cat-meal"/></svg>
+                <div class="bill-mid">
+                  <div class="bill-title">食堂 · 番茄牛腩饭</div>
+                  <div class="bill-sub"><span>餐饮 / 正餐</span><span>·</span><span class="mini-av av-me">我</span><span>我记</span></div>
+                </div>
+                <div class="bill-right">
+                  <div class="bill-amt">-¥22.00</div>
+                </div>
+              </div>
+              <div class="bill-tags">
+                <span class="tag">#工作日</span>
+                <span class="tag mint">#午餐</span>
+              </div>
+              <div class="thumb-strip">
+                <div class="thumb"><svg class="artsvg" viewBox="0 0 92 72"><use href="#art-food"/></svg></div>
+                <div class="thumb"><svg class="artsvg" viewBox="0 0 92 72"><use href="#art-receipt"/></svg></div>
+                <div class="thumb"><svg class="artsvg" viewBox="0 0 92 72"><use href="#art-photo"/></svg></div>
+                <div class="thumb"><svg class="artsvg" viewBox="0 0 92 72"><use href="#art-chat"/></svg></div>
+                <span class="more-chip">+1 ›</span>
+              </div>
+              <div class="strip-hint"><span>← 左右滑动看更多（共 4 张）</span><span>1/4</span></div>
+            </article>
+
+            <article class="mini-bill">
+              <svg class="cat-ic" viewBox="0 0 64 64" aria-hidden="true"><use href="#cat-transport"/></svg>
+              <div>
+                <div class="mt">公交 · 通勤</div>
+                <div class="ms">交通 · 我记 · 08:10</div>
+              </div>
+              <div class="ma">-¥2.00</div>
+            </article>
+          </div>
+        </div>
+
+        <div class="bottom-nav">
+          <div class="nav-item active"><svg class="icon"><use href="#i-home"/></svg>首页</div>
+          <div class="nav-center">
+            <div class="nav-fab"><svg class="icon"><use href="#i-plus"/></svg></div>
+            记一笔
+          </div>
+          <div class="nav-item"><svg class="icon"><use href="#i-user"/></svg>我的</div>
+        </div>
+        <div class="home-indicator"></div>
+      </div>
+    </section>
+
+<!-- ============ 02 记一笔 ============ -->
+    <section class="device">
+      <div class="device-head">
+        <div class="device-title"><span class="device-num">02</span><span class="device-name">记一笔</span></div>
+        <span class="device-desc">金额键盘 · 二级分类 · 10 图拖拽排序</span>
+      </div>
+      <div class="phone">
+        <div class="screen">
+          <div class="statusbar">
+            <span>9:41</span>
+            <div class="status-right">
+              <svg width="17" height="12" viewBox="0 0 17 12"><rect x="0" y="7" width="3" height="5" rx="1" fill="currentColor"/><rect x="4.6" y="5" width="3" height="7" rx="1" fill="currentColor"/><rect x="9.2" y="2.5" width="3" height="9.5" rx="1" fill="currentColor"/><rect x="13.8" y="0" width="3" height="12" rx="1" fill="currentColor"/></svg>
+              <svg width="16" height="12" viewBox="0 0 16 12" fill="none" stroke="currentColor" stroke-linecap="round"><path d="M1.4 4.2C5.1.8 10.9.8 14.6 4.2" stroke-width="1.8"/><path d="M4 6.8c2.3-2.1 5.7-2.1 8 0" stroke-width="1.8"/><circle cx="8" cy="9.7" r="1.25" fill="currentColor" stroke="none"/></svg>
+              <svg width="25" height="12" viewBox="0 0 25 12"><rect x=".7" y=".7" width="20.6" height="10.6" rx="3" fill="none" stroke="currentColor" stroke-width="1.2" opacity=".45"/><rect x="2.4" y="2.4" width="15" height="7.2" rx="1.8" fill="currentColor"/><path d="M23 4.2v3.6c1-.4 1.5-1 1.5-1.8S24 4.6 23 4.2Z" fill="currentColor" opacity=".5"/></svg>
+            </div>
+          </div>
+
+          <div class="topbar">
+            <div class="icon-btn"><svg class="icon"><use href="#i-close"/></svg></div>
+            <div class="topbar-title">记一笔</div>
+            <span class="pill-btn">保存</span>
+          </div>
+
+          <div class="seg"><span class="on">支出</span><span>收入</span><span>退款</span></div>
+          <div class="amount-row">
+            <span class="cur">¥</span><span class="amount">18.00</span><span class="caret"></span>
+          </div>
+
+          <div class="sec-head">
+            <span class="t">分类 · 餐饮</span>
+            <span class="link">管理图标 <svg class="icon"><use href="#i-chev-right"/></svg></span>
+          </div>
+          <div class="l1-row">
+            <span class="l1 on">餐饮</span><span class="l1">购物</span><span class="l1">交通</span><span class="l1">居家</span><span class="l1">娱乐</span><span class="l1">更多</span>
+          </div>
+          <div class="cat-grid">
+            <div class="cat-item"><div class="ci"><svg class="cat-ic" viewBox="0 0 64 64" aria-hidden="true"><use href="#cat-meal"/></svg></div><span class="cl">正餐</span></div>
+            <div class="cat-item on"><div class="ci"><svg class="cat-ic" viewBox="0 0 64 64" aria-hidden="true"><use href="#cat-tea"/></svg><span class="check"><svg class="icon"><use href="#i-check"/></svg></span></div><span class="cl">奶茶</span></div>
+            <div class="cat-item"><div class="ci"><svg class="cat-ic" viewBox="0 0 64 64" aria-hidden="true"><use href="#cat-coffee"/></svg></div><span class="cl">咖啡</span></div>
+            <div class="cat-item"><div class="ci"><svg class="cat-ic" viewBox="0 0 64 64" aria-hidden="true"><use href="#cat-snack"/></svg></div><span class="cl">零食</span></div>
+            <div class="cat-item"><div class="ci"><svg class="cat-ic" viewBox="0 0 64 64" aria-hidden="true"><use href="#cat-fruit"/></svg></div><span class="cl">水果</span></div>
+            <div class="cat-item"><div class="ci"><svg class="cat-ic" viewBox="0 0 64 64" aria-hidden="true"><use href="#cat-snack"/></svg></div><span class="cl">甜品</span></div>
+            <div class="cat-item add"><div class="ci"><svg class="icon"><use href="#i-plus"/></svg></div><span class="cl">自定义</span></div>
+            <div class="cat-item add"><div class="ci"><svg class="icon"><use href="#i-image-group"/></svg></div><span class="cl">管理</span></div>
+          </div>
+
+          <div class="meta-wrap">
+            <div class="meta-row">
+              <span class="meta-chip"><svg class="icon"><use href="#i-wallet"/></svg>微信支付<svg class="icon" style="width:11px;height:11px"><use href="#i-chev-down"/></svg></span>
+              <span class="meta-chip"><svg class="icon"><use href="#i-calendar"/></svg>12-18 周五 14:20</span>
+              <span class="meta-chip"><span class="mini-av av-her">她</span>她记</span>
+            </div>
+            <div class="meta-row">
+              <span class="meta-chip grow"><svg class="icon"><use href="#i-pencil"/></svg>下午茶，和老公一起</span>
+              <span class="tag coral">#下午茶</span>
+              <span class="tag mint">#奶茶</span>
+              <span class="tag tag-add" style="border-style:dashed">＋ 标签</span>
+            </div>
+          </div>
+
+          <div class="img-sec">
+            <div class="img-head">
+              <div class="img-title">图片 10 张 <small>长按拖动排序 · 第 1 张为封面</small></div>
+              <span class="img-add">＋ 添加</span>
+            </div>
+            <div class="photo-grid">
+              <div class="photo"><div class="pclip"><svg class="artsvg" viewBox="0 0 92 72"><use href="#art-receipt"/></svg></div><span class="idx">1</span><span class="grip"><svg class="icon"><use href="#i-grip"/></svg></span></div>
+              <div class="photo"><div class="pclip"><svg class="artsvg" viewBox="0 0 92 72"><use href="#art-tea"/></svg></div><span class="idx">2</span><span class="grip"><svg class="icon"><use href="#i-grip"/></svg></span></div>
+              <div class="photo"><div class="pclip"><svg class="artsvg" viewBox="0 0 92 72"><use href="#art-phone"/></svg></div><span class="idx">3</span><span class="grip"><svg class="icon"><use href="#i-grip"/></svg></span></div>
+              <div class="photo dragging"><div class="pclip"><svg class="artsvg" viewBox="0 0 92 72"><use href="#art-chat"/></svg></div><span class="idx">4</span><span class="grip"><svg class="icon"><use href="#i-grip"/></svg></span></div>
+              <div class="photo"><div class="pclip"><svg class="artsvg" viewBox="0 0 92 72"><use href="#art-food"/></svg></div><span class="idx">5</span><span class="grip"><svg class="icon"><use href="#i-grip"/></svg></span></div>
+              <div class="photo"><div class="pclip"><svg class="artsvg" viewBox="0 0 92 72"><use href="#art-box"/></svg></div><span class="idx">6</span><span class="grip"><svg class="icon"><use href="#i-grip"/></svg></span></div>
+              <div class="photo"><div class="pclip"><svg class="artsvg" viewBox="0 0 92 72"><use href="#art-photo"/></svg></div><span class="idx">7</span><span class="grip"><svg class="icon"><use href="#i-grip"/></svg></span></div>
+              <div class="photo"><div class="pclip"><svg class="artsvg" viewBox="0 0 92 72"><use href="#art-ticket"/></svg></div><span class="idx">8</span><span class="grip"><svg class="icon"><use href="#i-grip"/></svg></span></div>
+              <div class="photo"><div class="pclip"><svg class="artsvg" viewBox="0 0 92 72"><use href="#art-receipt"/></svg></div><span class="idx">9</span><span class="grip"><svg class="icon"><use href="#i-grip"/></svg></span></div>
+              <div class="photo"><div class="pclip"><svg class="artsvg" viewBox="0 0 92 72"><use href="#art-tea"/></svg></div><span class="idx">10</span><span class="grip"><svg class="icon"><use href="#i-grip"/></svg></span></div>
+            </div>
+          </div>
+        </div>
+
+        <div class="keypad">
+          <div class="kp-grid">
+            <div class="key">1</div><div class="key">2</div><div class="key">3</div>
+            <div class="key">4</div><div class="key">5</div><div class="key">6</div>
+            <div class="key">7</div><div class="key">8</div><div class="key">9</div>
+            <div class="key">.</div><div class="key">0</div><div class="key fn"><svg class="icon"><use href="#i-backspace"/></svg></div>
+          </div>
+        </div>
+        <div class="home-indicator"></div>
+      </div>
+    </section>
+
+<!-- ============ 03 账单详情 ============ -->
+    <section class="device">
+      <div class="device-head">
+        <div class="device-title"><span class="device-num">03</span><span class="device-name">账单详情</span></div>
+        <span class="device-desc">图片轮播 · 部分退款 · 净额</span>
+      </div>
+      <div class="phone">
+        <div class="screen">
+          <div class="statusbar">
+            <span>9:41</span>
+            <div class="status-right">
+              <svg width="17" height="12" viewBox="0 0 17 12"><rect x="0" y="7" width="3" height="5" rx="1" fill="currentColor"/><rect x="4.6" y="5" width="3" height="7" rx="1" fill="currentColor"/><rect x="9.2" y="2.5" width="3" height="9.5" rx="1" fill="currentColor"/><rect x="13.8" y="0" width="3" height="12" rx="1" fill="currentColor"/></svg>
+              <svg width="16" height="12" viewBox="0 0 16 12" fill="none" stroke="currentColor" stroke-linecap="round"><path d="M1.4 4.2C5.1.8 10.9.8 14.6 4.2" stroke-width="1.8"/><path d="M4 6.8c2.3-2.1 5.7-2.1 8 0" stroke-width="1.8"/><circle cx="8" cy="9.7" r="1.25" fill="currentColor" stroke="none"/></svg>
+              <svg width="25" height="12" viewBox="0 0 25 12"><rect x=".7" y=".7" width="20.6" height="10.6" rx="3" fill="none" stroke="currentColor" stroke-width="1.2" opacity=".45"/><rect x="2.4" y="2.4" width="15" height="7.2" rx="1.8" fill="currentColor"/><path d="M23 4.2v3.6c1-.4 1.5-1 1.5-1.8S24 4.6 23 4.2Z" fill="currentColor" opacity=".5"/></svg>
+            </div>
+          </div>
+
+          <div class="topbar">
+            <div class="icon-btn"><svg class="icon"><use href="#i-chev-left"/></svg></div>
+            <div class="topbar-title">账单详情</div>
+            <div class="icon-btn"><svg class="icon"><use href="#i-more"/></svg></div>
+          </div>
+
+          <div class="carousel">
+            <div class="slide s1">
+              <span class="slide-tag">图 1 · 账单截图</span>
+              <span class="slide-num">1 / 5</span>
+              <div class="receipt">
+                <div class="r-dot"></div>
+                <div class="r-line w80"></div>
+                <div class="r-line"></div>
+                <div class="r-line w60"></div>
+                <div class="r-line w80"></div>
+                <div class="r-total"><span>合计</span><b>¥18.00</b></div>
+              </div>
+              <svg class="spark" style="left:152px;top:22px;width:20px;height:20px" viewBox="0 0 24 24" fill="none"><path d="M12 2l1.7 4.8L18.5 8.5l-4.8 1.7L12 15l-1.7-4.8L5.5 8.5l4.8-1.7L12 2Z" fill="var(--surface)" opacity=".9"/></svg>
+              <svg class="spark" style="left:294px;top:16px;width:12px;height:12px" viewBox="0 0 24 24" fill="none"><path d="M12 2l1.7 4.8L18.5 8.5l-4.8 1.7L12 15l-1.7-4.8L5.5 8.5l4.8-1.7L12 2Z" fill="var(--candy-1)"/></svg>
+              <svg class="big-cup" viewBox="0 0 64 64" aria-hidden="true"><use href="#cat-tea"/></svg>
+            </div>
+            <div class="slide s2">
+              <div class="s2-lines"><div></div><div></div><div></div></div>
+              <svg class="big-box" viewBox="0 0 64 64" aria-hidden="true"><use href="#cat-other"/></svg>
+            </div>
+          </div>
+          <div class="car-meta">
+            <div class="dots"><i class="on"></i><i></i><i></i><i></i><i></i></div>
+            <span class="car-hint">左右滑切图 · 长按拖动排序</span>
+          </div>
+
+          <div class="detail-card card">
+            <div class="dhead">
+              <svg class="cat-ic" viewBox="0 0 64 64" aria-hidden="true"><use href="#cat-tea"/></svg>
+              <div>
+                <div class="dtitle">喜茶 · 多肉葡萄</div>
+                <div class="dsub">餐饮 / 奶茶 · 12月18日 周五 14:20</div>
+              </div>
+              <div class="damt">
+                <div class="v">-¥18.00</div>
+                <div class="s">净额 -¥13.00</div>
+              </div>
+            </div>
+            <div class="net-pill"><span>原价 ¥18.00 − 累计退款 ¥5.00</span><b>净额 ¥13.00</b></div>
+            <div class="kv">
+              <span class="k">账户</span><span class="v">微信支付</span>
+              <span class="k">记账人</span><span class="v"><span class="mini-av av-her">她</span>她记的 · 12-18 14:20</span>
+              <span class="k">备注</span><span class="v">下午茶，和老公一起</span>
+              <span class="k">标签</span><span class="v"><span class="tag">#下午茶</span><span class="tag lav">#嘴馋</span><span class="tag mint">#奶茶</span></span>
+            </div>
+          </div>
+
+          <div class="refund-card card">
+            <div class="rh">
+              <span class="rh-title"><i></i>退款记录</span>
+              <span class="rh-sum">已退 ¥5.00 · 共 2 笔</span>
+            </div>
+            <div class="rflow">
+              <span class="rstep">无退款</span><span class="rstep-arrow">›</span>
+              <span class="rstep on">部分退款</span><span class="rstep-arrow">›</span>
+              <span class="rstep">全额退款</span>
+            </div>
+            <div class="ritem">
+              <div class="ri-thumb"><svg class="artsvg" viewBox="0 0 92 72"><use href="#art-receipt"/></svg></div>
+              <div class="ri-main">
+                <div class="ri-top"><span class="ri-amt">-¥2.00</span><span class="ri-reason">少料 · 去冰没去</span><span class="ri-time">12-18 15:02</span></div>
+                <div class="ri-note">备注：漏了椰果，已退差价</div>
+              </div>
+              <div class="ri-edit"><svg class="icon"><use href="#i-edit"/></svg></div>
+            </div>
+            <div class="ritem">
+              <div class="ri-thumb"><svg class="artsvg" viewBox="0 0 92 72"><use href="#art-chat"/></svg></div>
+              <div class="ri-main">
+                <div class="ri-top"><span class="ri-amt">-¥3.00</span><span class="ri-reason">第二杯半价差价</span><span class="ri-time">12-18 16:30</span></div>
+                <div class="ri-note">备注：用了优惠券重新算</div>
+              </div>
+              <div class="ri-edit"><svg class="icon"><use href="#i-edit"/></svg></div>
+            </div>
+            <div class="add-refund">
+              <svg class="icon" style="width:13px;height:13px"><use href="#i-plus"/></svg>添加退款
+              <small>可多次部分退款，每次都写详情、加图片</small>
+            </div>
+          </div>
+        </div>
+
+        <div class="action-bar">
+          <div class="btn ghost"><svg class="icon"><use href="#i-edit"/></svg>编辑账单</div>
+          <div class="btn primary"><svg class="icon"><use href="#i-plus"/></svg>再记一笔</div>
+        </div>
+        <div class="home-indicator"></div>
+      </div>
+    </section>
+
+<!-- ============ 04 AI 批量导入 ============ -->
+    <section class="device">
+      <div class="device-head">
+        <div class="device-title"><span class="device-num">04</span><span class="device-name">AI 批量导入</span></div>
+        <span class="device-desc">异步进度 · 高/中/低草稿 · 待定区</span>
+      </div>
+      <div class="phone">
+        <div class="screen">
+          <div class="statusbar">
+            <span>9:41</span>
+            <div class="status-right">
+              <svg width="17" height="12" viewBox="0 0 17 12"><rect x="0" y="7" width="3" height="5" rx="1" fill="currentColor"/><rect x="4.6" y="5" width="3" height="7" rx="1" fill="currentColor"/><rect x="9.2" y="2.5" width="3" height="9.5" rx="1" fill="currentColor"/><rect x="13.8" y="0" width="3" height="12" rx="1" fill="currentColor"/></svg>
+              <svg width="16" height="12" viewBox="0 0 16 12" fill="none" stroke="currentColor" stroke-linecap="round"><path d="M1.4 4.2C5.1.8 10.9.8 14.6 4.2" stroke-width="1.8"/><path d="M4 6.8c2.3-2.1 5.7-2.1 8 0" stroke-width="1.8"/><circle cx="8" cy="9.7" r="1.25" fill="currentColor" stroke="none"/></svg>
+              <svg width="25" height="12" viewBox="0 0 25 12"><rect x=".7" y=".7" width="20.6" height="10.6" rx="3" fill="none" stroke="currentColor" stroke-width="1.2" opacity=".45"/><rect x="2.4" y="2.4" width="15" height="7.2" rx="1.8" fill="currentColor"/><path d="M23 4.2v3.6c1-.4 1.5-1 1.5-1.8S24 4.6 23 4.2Z" fill="currentColor" opacity=".5"/></svg>
+            </div>
+          </div>
+
+          <div class="topbar">
+            <div class="icon-btn"><svg class="icon"><use href="#i-close"/></svg></div>
+            <div class="topbar-title">AI 批量导入</div>
+            <div class="icon-btn"><svg class="icon"><use href="#i-image"/></svg></div>
+          </div>
+
+          <div class="progress-card">
+            <div class="pc-head">
+              <div class="pc-ic"><svg class="icon"><use href="#i-sparkle"/></svg></div>
+              <div class="pc-t">
+                <div class="pc-title">正在处理 4 / 12 张</div>
+                <div class="pc-sub">本机 OCR 提取 → AI 整理中 · 可离开，后台继续</div>
+              </div>
+              <div class="pc-pct">36%</div>
+            </div>
+            <div class="pbar"><div class="pfill"></div></div>
+            <div class="steps">
+              <span class="step done"><i><svg class="icon"><use href="#i-check"/></svg></i>上传<em>12/12</em></span>
+              <span class="step-arrow">›</span>
+              <span class="step now"><i>2</i>OCR<em>4/12</em></span>
+              <span class="step-arrow">›</span>
+              <span class="step"><i>3</i>AI 整理</span>
+            </div>
+          </div>
+
+          <div class="sec-line">
+            <div class="t">草稿 <small>3 笔 · 按笔分组</small></div>
+            <span class="r">识别完成后自动刷新</span>
+          </div>
+
+          <div class="draft">
+            <div class="dr-top">
+              <span class="conf high"><i></i>高可信</span>
+              <span class="dr-src">第 1 笔 · 来自图 1、图 3</span>
+              <div class="dr-thumbs">
+                <span class="mt"><svg class="artsvg" viewBox="0 0 92 72"><use href="#art-receipt"/></svg></span>
+                <span class="mt"><svg class="artsvg" viewBox="0 0 92 72"><use href="#art-tea"/></svg></span>
+              </div>
+            </div>
+            <div class="dr-main">
+              <div class="dr-amt">¥18.00</div>
+              <div class="dr-meta"><b>喜茶</b><i></i><span>12-18 14:20</span></div>
+              <div class="dr-acts">
+                <span class="mini-btn ghost">改</span>
+                <span class="mini-btn primary"><svg class="icon"><use href="#i-check"/></svg>确认</span>
+              </div>
+            </div>
+            <div class="dr-cat">
+              <span class="cat-pill"><svg class="cat-ic" viewBox="0 0 64 64" aria-hidden="true"><use href="#cat-tea"/></svg>餐饮 / 奶茶</span>
+              <span class="tag">#下午茶</span>
+              <span class="dr-hint ok">已按你的习惯：喜茶 → 奶茶</span>
+            </div>
+          </div>
+
+          <div class="draft">
+            <div class="dr-top">
+              <span class="conf mid"><i></i>中可信</span>
+              <span class="dr-src">第 2 笔 · 来自图 2、图 5、图 6</span>
+              <div class="dr-thumbs">
+                <span class="mt"><svg class="artsvg" viewBox="0 0 92 72"><use href="#art-box"/></svg></span>
+                <span class="mt"><svg class="artsvg" viewBox="0 0 92 72"><use href="#art-photo"/></svg></span>
+                <span class="mt"><svg class="artsvg" viewBox="0 0 92 72"><use href="#art-ticket"/></svg></span>
+              </div>
+            </div>
+            <div class="dr-main">
+              <div class="dr-amt">¥129.00</div>
+              <div class="dr-meta"><b>毛绒外套 · 淘宝</b><i></i><span>12-17 20:11</span></div>
+              <div class="dr-acts">
+                <span class="mini-btn ghost">改</span>
+                <span class="mini-btn primary"><svg class="icon"><use href="#i-check"/></svg>确认</span>
+              </div>
+            </div>
+            <div class="dr-cat">
+              <span class="cat-pill suggest"><svg class="cat-ic" viewBox="0 0 64 64" aria-hidden="true"><use href="#cat-clothes"/></svg>购物 / 衣服</span>
+              <span class="tag lav">#冬装</span>
+              <span class="dr-hint warn">新商户，点一下确认分类</span>
+            </div>
+          </div>
+
+          <div class="draft" style="padding-bottom:9px">
+            <div class="dr-top">
+              <span class="conf low"><i></i>低可信</span>
+              <span class="dr-src">第 3 笔 · 来自图 7</span>
+              <div class="dr-thumbs">
+                <span class="mt"><svg class="artsvg" viewBox="0 0 92 72"><use href="#art-chat"/></svg></span>
+              </div>
+            </div>
+            <div class="dr-main">
+              <span class="unk-amt">金额待确认</span>
+              <span class="low-meta">可能是转账 / AA 收款，先核对一下</span>
+              <div class="dr-acts">
+                <span class="mini-btn ghost">改</span>
+                <span class="mini-btn ghost-coral">跳过</span>
+              </div>
+            </div>
+          </div>
+
+          <div class="pending">
+            <div class="pend-head">
+              <span class="pend-title">待定<span>· 3 张</span></span>
+              <span class="pend-hint">长按拖到某笔，或标为无关</span>
+            </div>
+            <div class="pend-row">
+              <div class="pend-tile">
+                <svg class="artsvg" viewBox="0 0 92 72"><use href="#art-box"/></svg>
+                <span class="pend-label">商品图</span>
+                <span class="pend-chip">→ 第 1 笔</span>
+              </div>
+              <div class="pend-tile">
+                <svg class="artsvg" viewBox="0 0 92 72"><use href="#art-photo"/></svg>
+                <span class="pend-label">分享图</span>
+              </div>
+              <div class="pend-tile">
+                <svg class="artsvg" viewBox="0 0 92 72"><use href="#art-ticket"/></svg>
+                <span class="pend-label">无关图</span>
+              </div>
+            </div>
+          </div>
+        </div>
+
+        <div class="cta-bar">
+          <div class="btn ghost">跳过全部</div>
+          <div class="btn primary"><svg class="icon"><use href="#i-check"/></svg>确认 2 笔草稿 <span class="count-badge">2</span></div>
+        </div>
+        <div class="home-indicator"></div>
+      </div>
+    </section>
+
+<!-- ============ 05 分类与图标管理 ============ -->
+    <section class="device">
+      <div class="device-head">
+        <div class="device-title"><span class="device-num">05</span><span class="device-name">分类与图标管理</span></div>
+        <span class="device-desc">二级分类树 · 双页签图标选择 · 圆形裁剪</span>
+      </div>
+      <div class="phone">
+        <div class="screen">
+          <div class="statusbar">
+            <span>9:41</span>
+            <div class="status-right">
+              <svg width="17" height="12" viewBox="0 0 17 12"><rect x="0" y="7" width="3" height="5" rx="1" fill="currentColor"/><rect x="4.6" y="5" width="3" height="7" rx="1" fill="currentColor"/><rect x="9.2" y="2.5" width="3" height="9.5" rx="1" fill="currentColor"/><rect x="13.8" y="0" width="3" height="12" rx="1" fill="currentColor"/></svg>
+              <svg width="16" height="12" viewBox="0 0 16 12" fill="none" stroke="currentColor" stroke-linecap="round"><path d="M1.4 4.2C5.1.8 10.9.8 14.6 4.2" stroke-width="1.8"/><path d="M4 6.8c2.3-2.1 5.7-2.1 8 0" stroke-width="1.8"/><circle cx="8" cy="9.7" r="1.25" fill="currentColor" stroke="none"/></svg>
+              <svg width="25" height="12" viewBox="0 0 25 12"><rect x=".7" y=".7" width="20.6" height="10.6" rx="3" fill="none" stroke="currentColor" stroke-width="1.2" opacity=".45"/><rect x="2.4" y="2.4" width="15" height="7.2" rx="1.8" fill="currentColor"/><path d="M23 4.2v3.6c1-.4 1.5-1 1.5-1.8S24 4.6 23 4.2Z" fill="currentColor" opacity=".5"/></svg>
+            </div>
+          </div>
+
+          <div class="topbar">
+            <div class="icon-btn"><svg class="icon"><use href="#i-chev-left"/></svg></div>
+            <div class="topbar-title">分类与图标</div>
+            <span class="pill-btn" style="height:30px">完成</span>
+          </div>
+
+          <div class="manage-body">
+            <div class="tree">
+              <div class="tree-head">
+                <b>分类</b>
+                <span class="tree-add"><svg class="icon"><use href="#i-plus"/></svg></span>
+              </div>
+              <div class="tgroup"><svg class="cat-ic" viewBox="0 0 64 64" aria-hidden="true"><use href="#cat-meal"/></svg>餐饮<svg class="icon chev"><use href="#i-chev-down"/></svg></div>
+              <div class="tsubs">
+                <div class="tsub"><svg class="cat-ic" viewBox="0 0 64 64" aria-hidden="true"><use href="#cat-meal"/></svg>正餐</div>
+                <div class="tsub on"><svg class="cat-ic" viewBox="0 0 64 64" aria-hidden="true"><use href="#cat-tea"/></svg>奶茶<svg class="icon grip"><use href="#i-grip"/></svg></div>
+                <div class="tsub"><svg class="cat-ic" viewBox="0 0 64 64" aria-hidden="true"><use href="#cat-coffee"/></svg>咖啡</div>
+                <div class="tsub"><svg class="cat-ic" viewBox="0 0 64 64" aria-hidden="true"><use href="#cat-snack"/></svg>零食</div>
+              </div>
+              <div class="tgroup"><svg class="cat-ic" viewBox="0 0 64 64" aria-hidden="true"><use href="#cat-clothes"/></svg>购物<svg class="icon chev"><use href="#i-chev-down"/></svg></div>
+              <div class="tsubs">
+                <div class="tsub"><svg class="cat-ic" viewBox="0 0 64 64" aria-hidden="true"><use href="#cat-clothes"/></svg>衣服</div>
+                <div class="tsub"><svg class="cat-ic" viewBox="0 0 64 64" aria-hidden="true"><use href="#cat-daily"/></svg>日用</div>
+                <div class="tsub"><svg class="cat-ic" viewBox="0 0 64 64" aria-hidden="true"><use href="#cat-beauty"/></svg>美妆</div>
+              </div>
+              <div class="tgroup"><svg class="cat-ic" viewBox="0 0 64 64" aria-hidden="true"><use href="#cat-transport"/></svg>交通<svg class="icon chev"><use href="#i-chev-right"/></svg></div>
+              <div class="tgroup"><svg class="cat-ic" viewBox="0 0 64 64" aria-hidden="true"><use href="#cat-rent"/></svg>居家<svg class="icon chev"><use href="#i-chev-right"/></svg></div>
+              <div class="tgroup"><svg class="cat-ic" viewBox="0 0 64 64" aria-hidden="true"><use href="#cat-medical"/></svg>医疗<svg class="icon chev"><use href="#i-chev-right"/></svg></div>
+              <div class="tgroup"><svg class="cat-ic" viewBox="0 0 64 64" aria-hidden="true"><use href="#cat-entertainment"/></svg>娱乐<svg class="icon chev"><use href="#i-chev-right"/></svg></div>
+              <div class="tgroup"><svg class="cat-ic" viewBox="0 0 64 64" aria-hidden="true"><use href="#cat-baby"/></svg>育儿<svg class="icon chev"><use href="#i-chev-right"/></svg></div>
+              <div class="tgroup"><svg class="cat-ic" viewBox="0 0 64 64" aria-hidden="true"><use href="#cat-pet"/></svg>宠物<svg class="icon chev"><use href="#i-chev-right"/></svg></div>
+              <div class="tgroup"><svg class="cat-ic" viewBox="0 0 64 64" aria-hidden="true"><use href="#cat-redpacket"/></svg>人情<svg class="icon chev"><use href="#i-chev-right"/></svg></div>
+              <div class="tgroup"><svg class="cat-ic" viewBox="0 0 64 64" aria-hidden="true"><use href="#cat-travel"/></svg>旅行<svg class="icon chev"><use href="#i-chev-right"/></svg></div>
+              <div class="tgroup"><svg class="cat-ic" viewBox="0 0 64 64" aria-hidden="true"><use href="#cat-digital"/></svg>数码<svg class="icon chev"><use href="#i-chev-right"/></svg></div>
+              <div class="tgroup"><svg class="cat-ic" viewBox="0 0 64 64" aria-hidden="true"><use href="#cat-study"/></svg>学习<svg class="icon chev"><use href="#i-chev-right"/></svg></div>
+              <div class="tgroup"><svg class="cat-ic" viewBox="0 0 64 64" aria-hidden="true"><use href="#cat-sports"/></svg>运动<svg class="icon chev"><use href="#i-chev-right"/></svg></div>
+              <div class="tgroup"><svg class="cat-ic" viewBox="0 0 64 64" aria-hidden="true"><use href="#cat-salary"/></svg>工资<svg class="icon chev"><use href="#i-chev-right"/></svg></div>
+              <div class="tgroup"><svg class="cat-ic" viewBox="0 0 64 64" aria-hidden="true"><use href="#cat-finance"/></svg>理财<svg class="icon chev"><use href="#i-chev-right"/></svg></div>
+              <div class="tgroup"><svg class="cat-ic" viewBox="0 0 64 64" aria-hidden="true"><use href="#cat-refund"/></svg>退款<svg class="icon chev"><use href="#i-chev-right"/></svg></div>
+              <div class="tgroup"><svg class="cat-ic" viewBox="0 0 64 64" aria-hidden="true"><use href="#cat-other"/></svg>其他<svg class="icon chev"><use href="#i-chev-right"/></svg></div>
+              <div class="tree-tip">长按二级分类可拖动排序<br>点右上角 ＋ 新建一级分类</div>
+            </div>
+
+            <div class="picker">
+              <div class="pk-label">正在编辑 · 二级分类</div>
+              <div class="pk-head">
+                <svg class="cat-ic" viewBox="0 0 64 64" aria-hidden="true"><use href="#cat-tea"/></svg>
+                <div>
+                  <div class="pk-name">奶茶</div>
+                  <div class="pk-path">餐饮 / 奶茶 · 本月 26 笔</div>
+                </div>
+                <span class="pk-edit"><svg class="icon"><use href="#i-edit"/></svg></span>
+              </div>
+
+              <div class="tabs">
+                <span class="tab on">内置图标</span>
+                <span class="tab">我的上传 <i class="badge">3</i></span>
+              </div>
+
+              <div class="pk-grid">
+                <div class="pk-item"><svg class="cat-ic" viewBox="0 0 64 64" aria-hidden="true"><use href="#cat-meal"/></svg><span>正餐</span></div>
+                <div class="pk-item on"><svg class="cat-ic" viewBox="0 0 64 64" aria-hidden="true"><use href="#cat-tea"/></svg><span>奶茶</span><span class="pk-check"><svg class="icon"><use href="#i-check"/></svg></span></div>
+                <div class="pk-item"><svg class="cat-ic" viewBox="0 0 64 64" aria-hidden="true"><use href="#cat-coffee"/></svg><span>咖啡</span></div>
+                <div class="pk-item"><svg class="cat-ic" viewBox="0 0 64 64" aria-hidden="true"><use href="#cat-snack"/></svg><span>零食</span></div>
+                <div class="pk-item"><svg class="cat-ic" viewBox="0 0 64 64" aria-hidden="true"><use href="#cat-fruit"/></svg><span>水果</span></div>
+                <div class="pk-item"><svg class="cat-ic" viewBox="0 0 64 64" aria-hidden="true"><use href="#cat-clothes"/></svg><span>衣服</span></div>
+                <div class="pk-item"><svg class="cat-ic" viewBox="0 0 64 64" aria-hidden="true"><use href="#cat-daily"/></svg><span>日用</span></div>
+                <div class="pk-item"><svg class="cat-ic" viewBox="0 0 64 64" aria-hidden="true"><use href="#cat-beauty"/></svg><span>美妆</span></div>
+                <div class="pk-item"><svg class="cat-ic" viewBox="0 0 64 64" aria-hidden="true"><use href="#cat-transport"/></svg><span>交通</span></div>
+                <div class="pk-item"><svg class="cat-ic" viewBox="0 0 64 64" aria-hidden="true"><use href="#cat-rent"/></svg><span>房租</span></div>
+                <div class="pk-item"><svg class="cat-ic" viewBox="0 0 64 64" aria-hidden="true"><use href="#cat-utilities"/></svg><span>水电</span></div>
+                <div class="pk-item"><svg class="cat-ic" viewBox="0 0 64 64" aria-hidden="true"><use href="#cat-medical"/></svg><span>医疗</span></div>
+                <div class="pk-item"><svg class="cat-ic" viewBox="0 0 64 64" aria-hidden="true"><use href="#cat-entertainment"/></svg><span>娱乐</span></div>
+                <div class="pk-item"><svg class="cat-ic" viewBox="0 0 64 64" aria-hidden="true"><use href="#cat-baby"/></svg><span>育儿</span></div>
+                <div class="pk-item"><svg class="cat-ic" viewBox="0 0 64 64" aria-hidden="true"><use href="#cat-pet"/></svg><span>宠物</span></div>
+                <div class="pk-item"><svg class="cat-ic" viewBox="0 0 64 64" aria-hidden="true"><use href="#cat-redpacket"/></svg><span>红包</span></div>
+                <div class="pk-item"><svg class="cat-ic" viewBox="0 0 64 64" aria-hidden="true"><use href="#cat-travel"/></svg><span>旅行</span></div>
+                <div class="pk-item"><svg class="cat-ic" viewBox="0 0 64 64" aria-hidden="true"><use href="#cat-digital"/></svg><span>数码</span></div>
+                <div class="pk-item"><svg class="cat-ic" viewBox="0 0 64 64" aria-hidden="true"><use href="#cat-study"/></svg><span>学习</span></div>
+                <div class="pk-item"><svg class="cat-ic" viewBox="0 0 64 64" aria-hidden="true"><use href="#cat-sports"/></svg><span>运动</span></div>
+                <div class="pk-item"><svg class="cat-ic" viewBox="0 0 64 64" aria-hidden="true"><use href="#cat-salary"/></svg><span>工资</span></div>
+                <div class="pk-item"><svg class="cat-ic" viewBox="0 0 64 64" aria-hidden="true"><use href="#cat-finance"/></svg><span>理财</span></div>
+                <div class="pk-item"><svg class="cat-ic" viewBox="0 0 64 64" aria-hidden="true"><use href="#cat-refund"/></svg><span>退款</span></div>
+                <div class="pk-item"><svg class="cat-ic" viewBox="0 0 64 64" aria-hidden="true"><use href="#cat-other"/></svg><span>其他</span></div>
+              </div>
+
+              <div class="crop-card">
+                <div class="cc-head">
+                  <span class="cc-title">上传图片当图标 · 圆形裁剪预览</span>
+                  <span class="cc-new">我的上传</span>
+                </div>
+                <div class="cc-body">
+                  <div class="crop-wrap">
+                    <div class="crop-circle"><svg viewBox="0 0 64 64"><use href="#art-crop"/></svg></div>
+                    <div class="crop-ring"></div>
+                    <span class="crop-handle tl"></span><span class="crop-handle tr"></span>
+                    <span class="crop-handle bl"></span><span class="crop-handle br"></span>
+                  </div>
+                  <div class="cc-right">
+                    <div class="cc-step">拖动调整位置 · 双指缩放</div>
+                    <div class="cc-sub">自动裁成 1:1，保存 256 × 256 图标</div>
+                    <div class="cc-colors">
+                      <em>底色</em>
+                      <span class="sw" style="background:var(--candy-1)"></span>
+                      <span class="sw on" style="background:var(--candy-2)"></span>
+                      <span class="sw" style="background:var(--candy-3)"></span>
+                      <span class="sw" style="background:var(--candy-4)"></span>
+                      <span class="sw" style="background:var(--primary)"></span>
+                    </div>
+                    <div class="cc-btns">
+                      <span class="cc-btn ghost">换一张</span>
+                      <span class="cc-btn primary">保存图标</span>
+                    </div>
+                  </div>
+                </div>
+              </div>
+
+              <div class="my-uploads">
+                <div class="mu-head">
+                  <span class="mu-title">我的上传 · 最近 3 个</span>
+                  <span class="mu-more">管理 ›</span>
+                </div>
+                <div class="mu-row">
+                  <span class="mu-item"><svg viewBox="0 0 64 64"><use href="#art-crop"/></svg></span>
+                  <span class="mu-item"><svg class="cat-ic" viewBox="0 0 64 64" aria-hidden="true"><use href="#cat-baby"/></svg></span>
+                  <span class="mu-item"><svg class="cat-ic" viewBox="0 0 64 64" aria-hidden="true"><use href="#cat-pet"/></svg></span>
+                  <span class="mu-more">点“我的上传”页签可选用</span>
+                </div>
+              </div>
+            </div>
+          </div>
+        </div>
+        <div class="home-indicator"></div>
+      </div>
+    </section>
+
+    <!-- ============ 06 主题与外观 ============ -->
+    <section class="device">
+      <div class="device-head">
+        <div class="device-title"><span class="device-num">06</span><span class="device-name">主题与外观</span></div>
+        <span class="device-desc">6 套主题 · 迷你主页预览 · 跟随系统</span>
+      </div>
+      <div class="phone">
+        <div class="screen">
+          <div class="statusbar">
+            <span>9:41</span>
+            <div class="status-right">
+              <svg width="17" height="12" viewBox="0 0 17 12"><rect x="0" y="7" width="3" height="5" rx="1" fill="currentColor"/><rect x="4.6" y="5" width="3" height="7" rx="1" fill="currentColor"/><rect x="9.2" y="2.5" width="3" height="9.5" rx="1" fill="currentColor"/><rect x="13.8" y="0" width="3" height="12" rx="1" fill="currentColor"/></svg>
+              <svg width="16" height="12" viewBox="0 0 16 12" fill="none" stroke="currentColor" stroke-linecap="round"><path d="M1.4 4.2C5.1.8 10.9.8 14.6 4.2" stroke-width="1.8"/><path d="M4 6.8c2.3-2.1 5.7-2.1 8 0" stroke-width="1.8"/><circle cx="8" cy="9.7" r="1.25" fill="currentColor" stroke="none"/></svg>
+              <svg width="25" height="12" viewBox="0 0 25 12"><rect x=".7" y=".7" width="20.6" height="10.6" rx="3" fill="none" stroke="currentColor" stroke-width="1.2" opacity=".45"/><rect x="2.4" y="2.4" width="15" height="7.2" rx="1.8" fill="currentColor"/><path d="M23 4.2v3.6c1-.4 1.5-1 1.5-1.8S24 4.6 23 4.2Z" fill="currentColor" opacity=".5"/></svg>
+            </div>
+          </div>
+
+          <div class="topbar">
+            <div class="icon-btn"><svg class="icon"><use href="#i-chev-left"/></svg></div>
+            <div class="topbar-title">主题与外观</div>
+            <span class="pill-btn" style="height:30px">完成</span>
+          </div>
+
+          <div class="theme-head">
+            <div class="theme-title">选一套喜欢的颜色</div>
+            <div class="theme-sub">图标、卡片和按钮都会一起换装，点击即可预览</div>
+          </div>
+
+          <div class="theme-grid">
+          <div class="theme-card selected">
+            <div class="mini" data-theme="cream-strawberry" aria-hidden="true">
+              <div class="mini-top">
+                <span class="mini-brand"><svg class="mini-logo" viewBox="0 0 64 64"><use href="#logo-chengtuan"/></svg>橙团记账</span>
+                <span class="mini-ai">AI 导入</span>
+              </div>
+              <div class="mini-sum">
+                <div class="mini-k">12月支出</div>
+                <div class="mini-v">¥2,380.50</div>
+                <div class="mini-bar"><i></i></div>
+              </div>
+              <div class="mini-card">
+                <svg class="mini-ic" viewBox="0 0 64 64"><use href="#cat-tea"/></svg>
+                <div class="mini-lines"><b></b><i></i></div>
+                <span class="mini-amt">-¥13</span>
+              </div>
+              <div class="mini-thumbs"><span class="m1"></span><span class="m2"></span><span class="m3"></span></div>
+              <div class="mini-nav"><span></span><span class="fab"></span><span></span></div>
+            </div>
+            <div class="theme-card-foot">
+              <div><div class="tc-name">奶油草莓</div><div class="tc-sub">浅色 · 默认</div></div>
+              <div class="tc-side"><span class="tc-using">使用中</span><span class="tc-check"><svg class="icon"><use href="#i-check"/></svg></span></div>
+            </div>
+          </div>
+          <div class="theme-card">
+            <div class="mini" data-theme="matcha-milk" aria-hidden="true">
+              <div class="mini-top">
+                <span class="mini-brand"><svg class="mini-logo" viewBox="0 0 64 64"><use href="#logo-chengtuan"/></svg>橙团记账</span>
+                <span class="mini-ai">AI 导入</span>
+              </div>
+              <div class="mini-sum">
+                <div class="mini-k">12月支出</div>
+                <div class="mini-v">¥2,380.50</div>
+                <div class="mini-bar"><i></i></div>
+              </div>
+              <div class="mini-card">
+                <svg class="mini-ic" viewBox="0 0 64 64"><use href="#cat-tea"/></svg>
+                <div class="mini-lines"><b></b><i></i></div>
+                <span class="mini-amt">-¥13</span>
+              </div>
+              <div class="mini-thumbs"><span class="m1"></span><span class="m2"></span><span class="m3"></span></div>
+              <div class="mini-nav"><span></span><span class="fab"></span><span></span></div>
+            </div>
+            <div class="theme-card-foot">
+              <div><div class="tc-name">抹茶牛奶</div><div class="tc-sub">浅色</div></div>
+              <div class="tc-side"></div>
+            </div>
+          </div>
+          <div class="theme-card">
+            <div class="mini" data-theme="blueberry-soda" aria-hidden="true">
+              <div class="mini-top">
+                <span class="mini-brand"><svg class="mini-logo" viewBox="0 0 64 64"><use href="#logo-chengtuan"/></svg>橙团记账</span>
+                <span class="mini-ai">AI 导入</span>
+              </div>
+              <div class="mini-sum">
+                <div class="mini-k">12月支出</div>
+                <div class="mini-v">¥2,380.50</div>
+                <div class="mini-bar"><i></i></div>
+              </div>
+              <div class="mini-card">
+                <svg class="mini-ic" viewBox="0 0 64 64"><use href="#cat-tea"/></svg>
+                <div class="mini-lines"><b></b><i></i></div>
+                <span class="mini-amt">-¥13</span>
+              </div>
+              <div class="mini-thumbs"><span class="m1"></span><span class="m2"></span><span class="m3"></span></div>
+              <div class="mini-nav"><span></span><span class="fab"></span><span></span></div>
+            </div>
+            <div class="theme-card-foot">
+              <div><div class="tc-name">蓝莓苏打</div><div class="tc-sub">浅色</div></div>
+              <div class="tc-side"></div>
+            </div>
+          </div>
+          <div class="theme-card">
+            <div class="mini" data-theme="taro-milk-tea" aria-hidden="true">
+              <div class="mini-top">
+                <span class="mini-brand"><svg class="mini-logo" viewBox="0 0 64 64"><use href="#logo-chengtuan"/></svg>橙团记账</span>
+                <span class="mini-ai">AI 导入</span>
+              </div>
+              <div class="mini-sum">
+                <div class="mini-k">12月支出</div>
+                <div class="mini-v">¥2,380.50</div>
+                <div class="mini-bar"><i></i></div>
+              </div>
+              <div class="mini-card">
+                <svg class="mini-ic" viewBox="0 0 64 64"><use href="#cat-tea"/></svg>
+                <div class="mini-lines"><b></b><i></i></div>
+                <span class="mini-amt">-¥13</span>
+              </div>
+              <div class="mini-thumbs"><span class="m1"></span><span class="m2"></span><span class="m3"></span></div>
+              <div class="mini-nav"><span></span><span class="fab"></span><span></span></div>
+            </div>
+            <div class="theme-card-foot">
+              <div><div class="tc-name">香芋奶茶</div><div class="tc-sub">浅色</div></div>
+              <div class="tc-side"></div>
+            </div>
+          </div>
+          <div class="theme-card">
+            <div class="mini" data-theme="peach-oolong" aria-hidden="true">
+              <div class="mini-top">
+                <span class="mini-brand"><svg class="mini-logo" viewBox="0 0 64 64"><use href="#logo-chengtuan"/></svg>橙团记账</span>
+                <span class="mini-ai">AI 导入</span>
+              </div>
+              <div class="mini-sum">
+                <div class="mini-k">12月支出</div>
+                <div class="mini-v">¥2,380.50</div>
+                <div class="mini-bar"><i></i></div>
+              </div>
+              <div class="mini-card">
+                <svg class="mini-ic" viewBox="0 0 64 64"><use href="#cat-tea"/></svg>
+                <div class="mini-lines"><b></b><i></i></div>
+                <span class="mini-amt">-¥13</span>
+              </div>
+              <div class="mini-thumbs"><span class="m1"></span><span class="m2"></span><span class="m3"></span></div>
+              <div class="mini-nav"><span></span><span class="fab"></span><span></span></div>
+            </div>
+            <div class="theme-card-foot">
+              <div><div class="tc-name">蜜桃乌龙</div><div class="tc-sub">浅色</div></div>
+              <div class="tc-side"></div>
+            </div>
+          </div>
+          <div class="theme-card">
+            <div class="mini" data-theme="starlight-cocoa" aria-hidden="true">
+              <div class="mini-top">
+                <span class="mini-brand"><svg class="mini-logo" viewBox="0 0 64 64"><use href="#logo-chengtuan"/></svg>橙团记账</span>
+                <span class="mini-ai">AI 导入</span>
+              </div>
+              <div class="mini-sum">
+                <div class="mini-k">12月支出</div>
+                <div class="mini-v">¥2,380.50</div>
+                <div class="mini-bar"><i></i></div>
+              </div>
+              <div class="mini-card">
+                <svg class="mini-ic" viewBox="0 0 64 64"><use href="#cat-tea"/></svg>
+                <div class="mini-lines"><b></b><i></i></div>
+                <span class="mini-amt">-¥13</span>
+              </div>
+              <div class="mini-thumbs"><span class="m1"></span><span class="m2"></span><span class="m3"></span></div>
+              <div class="mini-nav"><span></span><span class="fab"></span><span></span></div>
+            </div>
+            <div class="theme-card-foot">
+              <div><div class="tc-name">星夜可可</div><div class="tc-sub">深色 · 夜间</div></div>
+              <div class="tc-side"></div>
+            </div>
+          </div>
+          </div>
+
+          <div class="follow-card">
+            <span class="fc-icon"><svg class="icon"><use href="#i-moon"/></svg></span>
+            <div class="fc-text">
+              <div class="fc-title">跟随系统深色模式</div>
+              <div class="fc-sub">开启后，系统切到深色时自动使用「星夜可可」</div>
+            </div>
+            <span class="switch" role="switch" aria-checked="false" aria-label="跟随系统深色模式" data-theme-toggle><span class="knob"></span></span>
+          </div>
+
+          <div class="theme-foot">
+            <div class="tf-icons">
+              <svg class="cat-ic" viewBox="0 0 64 64" aria-hidden="true"><use href="#cat-meal"/></svg>
+              <svg class="cat-ic" viewBox="0 0 64 64" aria-hidden="true"><use href="#cat-tea"/></svg>
+              <svg class="cat-ic" viewBox="0 0 64 64" aria-hidden="true"><use href="#cat-coffee"/></svg>
+              <svg class="cat-ic" viewBox="0 0 64 64" aria-hidden="true"><use href="#cat-snack"/></svg>
+              <svg class="cat-ic" viewBox="0 0 64 64" aria-hidden="true"><use href="#cat-refund"/></svg>
+            </div>
+            <div class="tf-text"><b>图标也会跟着换装</b><span>圆底用糖果色，描边用主题描边色</span></div>
+          </div>
+        </div>
+        <div class="home-indicator"></div>
+      </div>
+    </section>
+
+  </div>
+</div>
+<script>
+(function () {
+  var btns = Array.prototype.slice.call(document.querySelectorAll('[data-theme-switch]'));
+  function apply(id) {
+    document.documentElement.setAttribute('data-theme', id);
+    btns.forEach(function (b) {
+      var on = b.getAttribute('data-theme-switch') === id;
+      b.classList.toggle('on', on);
+      b.setAttribute('aria-pressed', on ? 'true' : 'false');
+    });
+  }
+  btns.forEach(function (b) {
+    b.addEventListener('click', function () { apply(b.getAttribute('data-theme-switch')); });
+  });
+  document.querySelectorAll('[data-theme-toggle]').forEach(function (el) {
+    el.addEventListener('click', function () {
+      el.classList.toggle('on');
+      el.setAttribute('aria-checked', el.classList.contains('on') ? 'true' : 'false');
+    });
+  });
+})();
+</script>
+</body>
+</html>

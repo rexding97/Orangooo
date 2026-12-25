@@ -4,6 +4,8 @@ import 'package:material_ui/material_ui.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
 import 'app.dart';
+import 'core/services/app_info_service.dart';
+import 'core/services/app_news.dart';
 import 'core/widgets/svg_asset_cache.dart';
 import 'data/ledgers/ledger_manager.dart';
 import 'ledger_scope.dart';
@@ -38,6 +40,7 @@ Future<void> main() async {
       node: node,
       overrides: [
         serverAccountProvider.overrideWithValue(account),
+        appNewsProvider.overrideWithValue(AppNews(prefs: prefs, info: const AppInfoService())),
         ...createConvertOverrides(manager, node),
       ],
       child: const ChengtuanApp(),

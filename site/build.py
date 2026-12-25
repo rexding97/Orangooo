@@ -14,6 +14,7 @@
 import argparse
 import hashlib
 import html
+import json
 import re
 import shutil
 from pathlib import Path
@@ -28,6 +29,7 @@ OUT = ROOT / 'dist/site'
 REPO = 'https://github.com/rexding97/orangooo/blob/main/'
 SHOTS = ['review', 'devices', 'assistant']
 FIRST_LISTED = (0, 4, 0)  # 更早的版本不在现在的仓库里
+APP_CHANGELOG = 12  # App 里最多列这么多个版本
 
 
 def convert_shots():
@@ -60,6 +62,22 @@ def releases():
     text = (ROOT / 'CHANGELOG.md').read_text()
     found = re.findall(r'^## v(\d+)\.(\d+)\.(\d+) \((\d{4}-\d\d-\d\d)\)\n(.*?)(?=^## |\Z)', text, re.S | re.M)
     return [('.'.join(v), date, body.strip()) for *v, date, body in found if tuple(map(int, v)) >= FIRST_LISTED]
+
+
+def notices():
+    """App 里的公告，新的写在最前面。id 发出去以后不要改：App 靠它记住看过没有。"""
+    items = json.loads((SITE / 'notices.json').read_text())
+    seen = set()
+    for n in items:
+        if not all(isinstance(n.get(k), str) and n[k].strip() for k in ('id', 'date', 'title', 'body')):
+            raise SystemExit(f'公告缺内容：{n}')
+        if n['id'] in seen or not re.fullmatch(r'\d{4}-\d\d-\d\d', n['date']):
+            raise SystemExit(f'公告编号重复或日期不对：{n["id"]}')
+        for k in ('min_version', 'max_version'):
+            if k in n and not re.fullmatch(r'\d+\.\d+\.\d+', n[k]):
+                raise SystemExit(f'公告 {n["id"]} 的 {k} 不是版本号')
+        seen.add(n['id'])
+    return items
 
 
 def main():
@@ -112,6 +130,12 @@ def main():
     log = '# 更新记录\n\n' + '\n\n'.join(f'## v{v}（{d}）\n\n{body}' for v, d, body in listed)
     log += f'\n\n更早的版本见 [GitHub 上的更新记录]({REPO}CHANGELOG.md)。'
     (OUT / 'changelog.html').write_text(render('doc.html', title='更新记录', page='changelog.html', body=to_html(log)))
+    # App 每天来取一次：最新版本、更新内容和公告。
+    (OUT / 'app.json').write_text(json.dumps({
+        'latest': {'version': version, 'date': listed[0][1], 'url': values['apk'], 'size': len(data), 'sha256': values['sha256']},
+        'changelog': [{'version': v, 'date': d, 'body': body} for v, d, body in listed[:APP_CHANGELOG]],
+        'notices': notices(),
+    }, ensure_ascii=False, indent=1))
     print(f'v{version} → {OUT}')
 
 

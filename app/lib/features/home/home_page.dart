@@ -37,6 +37,7 @@ import '../../ai/ai_channel.dart';
 import '../../ai/ai_import_job.dart';
 import '../../ai/ai_server.dart';
 import '../../ai/ai_trial.dart';
+import '../about/news_strip.dart';
 import '../ai_import/ai_import_page.dart';
 import '../categories/category_grid_picker.dart';
 import '../ai_import/ai_jobs_strip.dart';
@@ -292,9 +293,12 @@ class _HomePageState extends ConsumerState<HomePage>
 
   /// 检查悬浮截屏和从其他应用分享进来的图片；AI 可用时自动开始识别。
   Future<void> _checkPendingScreenshotCapture() async {
-    if (_checkingCapture) return;
+    // 引擎可能是在后台拉起来的，首页建好了却没人在看：等真的显示出来再处理。
+    if (_checkingCapture || WidgetsBinding.instance.lifecycleState != AppLifecycleState.resumed) return;
     final service = ref.read(screenshotCaptureServiceProvider);
     final ticket = await service.takeOpenCapture();
+    // 点过对勾的由 BackgroundCapture 在后台识别；它处理不了时会放手，再从这里接着。
+    if (ticket == null && await service.isCaptureSubmitted()) return;
     if (!mounted) return;
     if (parseCaptureTicket(ticket ?? '') case final open?) return _openCapture(open.ledgerId, open.jobId);
     if (_checkingCapture) return;
@@ -467,6 +471,7 @@ class _HomePageState extends ConsumerState<HomePage>
                           ),
                         ),
                       ),
+                    const SliverToBoxAdapter(child: NewsStrip()),
                     SliverToBoxAdapter(child: AiJobsStrip(onOpen: _openAiJob)),
                     // 多选时概览和筛选照常显示（「已选 N 笔」条放到底部操作栏上），
                     // 避免列表上方内容高度突变、刚长按的那张卡片被顶出屏幕。

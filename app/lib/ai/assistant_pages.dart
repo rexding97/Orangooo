@@ -36,4 +36,6 @@ const Map<String, String> assistantPages = {
   '设备直连设置': AppRoutes.p2pSettings,
   '连接诊断': AppRoutes.p2pDiagnostics,
   '关于': AppRoutes.settingsAbout,
+  '版本更新': AppRoutes.settingsUpdate,
+  '公告': AppRoutes.settingsNotices,
 };

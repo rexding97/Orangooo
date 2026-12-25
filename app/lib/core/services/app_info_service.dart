@@ -15,6 +15,9 @@ abstract final class ProjectLinks {
   static const privacy = '$repo/blob/main/docs/privacy.md';
   static const license = '$repo/blob/main/LICENSE';
   static const latestRelease = '$releases/latest';
+
+  /// 官网上给 App 看的文件：最新版本、更新内容和公告，由 site/build.py 生成。
+  static const appFeed = String.fromEnvironment('APP_FEED_URL', defaultValue: 'https://orangooo.rexding.cn/app.json');
 }
 
 class AppInfo {
@@ -28,10 +31,20 @@ class AppInfo {
 }
 
 class AppRelease {
-  const AppRelease({required this.version, required this.url});
+  const AppRelease({required this.version, required this.url, this.date = '', this.size = 0, this.sha256 = ''});
 
   final String version;
+
+  /// 有 [sha256] 时是安装包，没有时是下载页面。
   final String url;
+  final String date;
+  final int size;
+  final String sha256;
+
+  /// 能在 App 里下载；GitHub 上查到的只有版本号，要用浏览器打开。
+  bool get hasPackage => size > 0 && sha256.length == 64;
+
+  String get sizeLabel => '${(size / 1e6).round()} MB';
 
   /// 从「最新版本」网页的跳转地址里读版本号；还没有发布过时，它跳到发布列表，返回 null。
   static AppRelease? fromRedirect(String location) {
@@ -42,19 +55,30 @@ class AppRelease {
     return AppRelease(version: tag.replaceFirst(RegExp('^[vV]'), ''), url: location);
   }
 
-  bool isNewerThan(String current) {
-    final a = _parts(version), b = _parts(current);
-    if (a == null || b == null) return false;
-    for (var i = 0; i < 3; i++) {
-      if (a[i] != b[i]) return a[i] > b[i];
-    }
-    return false;
-  }
+  bool isNewerThan(String current) => (compareVersions(version, current) ?? 0) > 0;
+}
 
-  static List<int>? _parts(String v) {
+/// 大于 0 是 [a] 更新；有一个认不出来就返回 null。
+int? compareVersions(String a, String b) {
+  List<int>? parts(String v) {
     final m = RegExp(r'^(\d+)\.(\d+)\.(\d+)').firstMatch(v);
     return m == null ? null : [for (var i = 1; i <= 3; i++) int.parse(m.group(i)!)];
   }
+
+  final x = parts(a), y = parts(b);
+  if (x == null || y == null) return null;
+  for (var i = 0; i < 3; i++) {
+    if (x[i] != y[i]) return x[i] - y[i];
+  }
+  return 0;
+}
+
+enum InstallStart {
+  started,
+
+  /// 要先在系统设置里允许橙团记账安装应用，已经带用户过去了。
+  needsPermission,
+  failed,
 }
 
 /// 桌面图标。装在安装包里的几个，和 AndroidManifest、LauncherIcon.kt 对应。
@@ -130,7 +154,30 @@ class AppInfoService {
     }
   }
 
-  /// 查 GitHub 上最新的正式版本，还没有发布过时返回 null。只在用户点「检查更新」时调用。
+  /// 打开系统的安装界面；装不装由用户在那里决定。
+  Future<InstallStart> installPackage(String path) async {
+    try {
+      final r = await _channel.invokeMethod<String>('installPackage', path);
+      return InstallStart.values.asNameMap()[r] ?? InstallStart.failed;
+    } on MissingPluginException {
+      return InstallStart.failed;
+    } on PlatformException {
+      return InstallStart.failed;
+    }
+  }
+
+  /// 系统允不允许橙团记账安装应用。
+  Future<bool> canInstall() async {
+    try {
+      return await _channel.invokeMethod<bool>('canInstall') ?? false;
+    } on MissingPluginException {
+      return false;
+    } on PlatformException {
+      return false;
+    }
+  }
+
+  /// 查 GitHub 上最新的正式版本，还没有发布过时返回 null。只在用户点「检查更新」、又连不上官网时用。
   Future<AppRelease?> latestRelease() async {
     final client = HttpClient()..connectionTimeout = const Duration(seconds: 10);
     try {

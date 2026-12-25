@@ -4,6 +4,7 @@ import 'package:material_ui/material_ui.dart';
 
 import '../../core/router/app_router.dart';
 import '../../core/services/app_info_service.dart';
+import '../../core/services/app_news.dart';
 import '../../core/theme/app_colors.dart';
 import '../../core/theme/app_tints.dart';
 import '../../core/theme/theme_controller.dart';
@@ -106,7 +107,10 @@ class _SettingsPageState extends ConsumerState<SettingsPage> {
                         key: const ValueKey('settings-about'),
                         icon: Icons.favorite_outline_rounded,
                         title: '关于橙团记账',
-                        subtitle: '版本与更新、隐私说明、源代码和使用许可',
+                        subtitle: switch (ref.watch(appNewsProvider).newer) {
+                          final r? => '有新版本 v${r.version}，点这里更新',
+                          null => '版本更新、公告、隐私说明和使用许可',
+                        },
                         onTap: () => context.push(AppRoutes.settingsAbout),
                       ),
                     ],

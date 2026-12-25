@@ -22,7 +22,7 @@ import 'package:drift/native.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_test/flutter_test.dart';
-import 'package:material_ui/material_ui.dart' show Size, SizedBox, ValueKey;
+import 'package:material_ui/material_ui.dart' show AppLifecycleState, Size, SizedBox, ValueKey;
 import 'package:shared_preferences/shared_preferences.dart';
 
 import 'test_fonts.dart';
@@ -227,8 +227,18 @@ void main() {
       }
     }
 
+    // 后台拉起来的引擎：首页建好了，但没人在看，不去抢后台正要识别的截图。
+    submitted = true;
+    pending = ['${tmp.path}/cap_1.png'];
+    tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.paused);
     await tester.pumpWidget(UncontrolledProviderScope(container: container, child: const ChengtuanApp()));
     await settle();
+    expect(pending, hasLength(1));
+    tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.resumed);
+    await settle();
+    expect(pending, hasLength(1));
+    submitted = false;
+    pending = [];
     final id = container.read(aiJobsProvider.notifier).start(['${tmp.path}/cap_1.png']);
     api.answer.complete(_response([
       {'type': 'expense', 'amount_cents': 100, 'title': '甲', 'image_indexes': [0]},

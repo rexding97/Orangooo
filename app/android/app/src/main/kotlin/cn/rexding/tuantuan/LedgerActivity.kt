@@ -36,6 +36,7 @@ class LedgerActivity : FlutterActivity() {
     override fun onStop() {
         super.onStop()
         AutoBillAccessibilityService.setAppVisible(false)
+        LauncherIcon.apply(this)
     }
 
     /**

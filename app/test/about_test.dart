@@ -1,18 +1,17 @@
 import 'package:chengtuan_ledger/core/services/app_info_service.dart';
 import 'package:chengtuan_ledger/core/theme/app_themes.dart';
+import 'package:chengtuan_ledger/core/theme/theme_controller.dart';
 import 'package:chengtuan_ledger/core/widgets/svg_asset_cache.dart';
 import 'package:chengtuan_ledger/features/about/about_page.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:material_ui/material_ui.dart';
+import 'package:shared_preferences/shared_preferences.dart';
 
 import 'test_fonts.dart';
 
 class _FakeInfo extends AppInfoService {
-  _FakeInfo(this.latest);
-
-  Future<AppRelease?> Function() latest;
   bool canOpen = true;
   final opened = <String>[];
 
@@ -33,18 +32,20 @@ class _FakeInfo extends AppInfoService {
     saved.add(asset);
     return canSave;
   }
-
-  @override
-  Future<AppRelease?> latestRelease() => latest();
 }
 
 Future<void> _pump(WidgetTester tester, _FakeInfo fake, {double textScale = 1}) async {
+  SharedPreferences.setMockInitialValues({});
+  final prefs = await SharedPreferences.getInstance();
   tester.view.physicalSize = const Size(720, 2400);
   tester.view.devicePixelRatio = 2;
   addTearDown(tester.view.reset);
   await tester.pumpWidget(
     ProviderScope(
-      overrides: [appInfoServiceProvider.overrideWithValue(fake)],
+      overrides: [
+        appInfoServiceProvider.overrideWithValue(fake),
+        sharedPreferencesProvider.overrideWithValue(prefs),
+      ],
       child: MaterialApp(
         theme: buildAppTheme(appThemes.first),
         builder: (context, child) => MediaQuery(
@@ -86,11 +87,10 @@ void main() {
   });
 
   testWidgets('显示真实版本号，链接能打开；打不开时复制网址', (tester) async {
-    final fake = _FakeInfo(() async => null);
+    final fake = _FakeInfo();
     await _pump(tester, fake);
     expect(find.text('v0.1.0（4043）'), findsOneWidget);
     for (final (key, url) in [
-      ('about-changelog', ProjectLinks.changelog),
       ('about-privacy', ProjectLinks.privacy),
       ('about-guide', ProjectLinks.guide),
       ('about-repo', ProjectLinks.repo),
@@ -120,33 +120,8 @@ void main() {
     expect(find.text('打不开浏览器，网址已复制'), findsOneWidget);
   });
 
-  testWidgets('检查更新：没发布过、断网、已是最新、有新版本', (tester) async {
-    final fake = _FakeInfo(() async => null);
-    await _pump(tester, fake);
-    final row = find.byKey(const ValueKey('about-check-update'));
-    Future<void> check() async {
-      await tester.tap(row);
-      await tester.pumpAndSettle();
-    }
-
-    await check();
-    expect(find.text('还没有发布过安装包'), findsOneWidget);
-    fake.latest = () async => throw Exception('offline');
-    await check();
-    expect(find.text('没连上 GitHub，点这里再试一次'), findsOneWidget);
-    fake.latest = () async => const AppRelease(version: '0.1.0', url: 'u');
-    await check();
-    expect(find.text('已经是最新版本'), findsOneWidget);
-    expect(fake.opened, isEmpty);
-    fake.latest = () async => const AppRelease(version: '0.2.0', url: 'https://new');
-    await check();
-    expect(find.text('有新版本 v0.2.0，点这里去下载'), findsOneWidget);
-    await check();
-    expect(fake.opened, ['https://new']);
-  });
-
   testWidgets('联系和捐赠：各自的二维码，能存到相册，存不了就提示截屏', (tester) async {
-    final fake = _FakeInfo(() async => null);
+    final fake = _FakeInfo();
     await _pump(tester, fake);
     for (final (key, asset, ok, hint) in [
       ('about-contact', 'assets/about/wechat_contact.jpg', true, '已存到相册'),
@@ -173,7 +148,7 @@ void main() {
   });
 
   testWidgets('大字号不溢出；第三方组件能打开许可列表', (tester) async {
-    await _pump(tester, _FakeInfo(() async => null), textScale: 1.6);
+    await _pump(tester, _FakeInfo(), textScale: 1.6);
     final row = find.byKey(const ValueKey('about-third-party'));
     await tester.scrollUntilVisible(row, 200, scrollable: find.byType(Scrollable).first);
     await tester.ensureVisible(row);

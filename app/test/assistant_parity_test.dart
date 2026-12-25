@@ -99,7 +99,9 @@ const _byAssistant = {
   'clearPageSamples': 'app.run:samples.clear',
   // 同步和账本
   'syncNow': 'app.run:sync',
-  'latestRelease': 'app.run:check_update',
+  'check': 'app.run:check_update',
+  'download': 'app.run:update_app',
+  'setAuto': 'setting:auto_check_update',
   'rename': 'app.run:ledger.rename',
   'activate': 'app.run:ledger.switch',
   'restoreConflict': 'app.run:conflict.restore',
@@ -126,6 +128,7 @@ const _byFile = {
 
 /// 最后一步要人来做：助手打开页面，说清点哪里。值是页面名和原因。
 const _byHuman = {
+  'install': ('版本更新', '装不装由系统问用户'),
   'addAttachments': ('账单', '图片要人选'),
   'importBytes': ('账单', '图片要人选'),
   'importFile': ('备份恢复', '备份文件要人选，恢复会覆盖数据'),
@@ -167,9 +170,12 @@ const _notActions = {
   'pickIcons',
   'refreshAction', 'syncWithStorage', 'recognizeText', 'propose', 'setCategory', 'take', 'pick',
   'pickFromCamera', 'pickMultiple', 'consumePendingCapture', 'allow',
+  // 悬浮团子和 App 之间传话
+  'takeOpenCapture', 'returnToPreviousApp', 'reportCapture',
   // 撤销刚做的
   'restoreAttachment',
   // 记完账顺带学的、看过就算的
+  'markNoticesRead', 'markUpdateSeen', 'skipNewer',
   'learnFromSavedBill', 'learnFromSavedBillId', 'record', 'markConflictsSeen',
   // 启动、等待、只是看，或和集合操作同名
   'add', 'bill', 'merge',
@@ -187,7 +193,7 @@ const _otherWay = {
 final _reads = RegExp(r'^(get|is|has|can|list|count|read|load|find|exists|existing|privateWords|enabled|refundable|stored|snapshots$|ledgers$|devices$|serverPlan$|recentLogs$|_)');
 
 final _verb = RegExp(
-  r'^(add|batch|create|update|delete|remove|set|save|open|request|sync|sign|clear|restore|rename|reorder|migrate)[A-Z]',
+  r'^(add|batch|create|update|delete|remove|set|save|open|request|sync|sign|clear|restore|rename|reorder|migrate|download|install|skip|cancel)([A-Z]|$)',
 );
 
 void main() {

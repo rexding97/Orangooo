@@ -11,6 +11,7 @@ import 'package:shared_preferences/shared_preferences.dart';
 import 'ai/ai_import_job.dart';
 import 'features/ai_import/background_capture.dart';
 import 'core/router/app_router.dart';
+import 'core/services/app_news.dart';
 import 'core/theme/theme_controller.dart';
 import 'data/ledgers/ledger_contracts.dart';
 import 'data/ledgers/ledger_manager.dart';
@@ -228,6 +229,7 @@ class _LedgerScopeState extends State<LedgerScope> with WidgetsBindingObserver {
     switch (state) {
       case AppLifecycleState.resumed:
         widget.node.setForeground(true);
+        unawaited(_containers[_activeId]!.read(appNewsProvider).onResumed());
         for (final b in backends) {
           if (b is! P2pBackend) b.onForeground();
         }

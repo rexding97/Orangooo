@@ -13,6 +13,8 @@
     <uses-permission android:name="android.permission.RECEIVE_BOOT_COMPLETED"/>
     <uses-permission android:name="android.permission.WAKE_LOCK"/>
     <uses-permission android:name="android.permission.REQUEST_IGNORE_BATTERY_OPTIMIZATIONS"/>
+    <!-- 在 App 里下载新版本后打开系统的安装界面；装不装由用户点。 -->
+    <uses-permission android:name="android.permission.REQUEST_INSTALL_PACKAGES"/>
     <application
         android:label="橙团记账"
         android:name=".ChengtuanApplication"
@@ -103,6 +105,16 @@
                 <data android:mimeType="image/*"/>
             </intent-filter>
         </activity>
+        <!-- 只用来把下载好的安装包交给系统安装。 -->
+        <provider
+            android:name=".PackageFileProvider"
+            android:authorities="${applicationId}.packages"
+            android:exported="false"
+            android:grantUriPermissions="true">
+            <meta-data
+                android:name="android.support.FILE_PROVIDER_PATHS"
+                android:resource="@xml/package_paths"/>
+        </provider>
         <!-- 截屏记账：用户主动开启后，只在指定支付/购物应用里接收窗口变化事件，
              默认用本机无障碍截屏 + PP-OCRv6 认字判断账单页面并弹出悬浮截屏按钮。
              使用应用自己的无障碍服务类，不伪装成系统/其他应用服务。 -->

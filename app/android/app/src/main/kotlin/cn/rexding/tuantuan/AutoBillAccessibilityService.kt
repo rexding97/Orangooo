@@ -129,6 +129,11 @@ open class AutoBillAccessibilityService : AccessibilityService() {
 
         fun isCaptureSubmitted(): Boolean = submitted
 
+        /** 后台处理不了（要登录、要同意）：截图留着，等 App 打开后由首页接着处理。 */
+        fun releaseSubmitted() {
+            submitted = false
+        }
+
         fun takeOpenTicket(): String? = openTicket.also { openTicket = null }
 
         /** App 自己在前台时有自己的提示，不再叠一个悬浮的。 */
@@ -1740,7 +1745,12 @@ open class AutoBillAccessibilityService : AccessibilityService() {
     }
 
     private fun onAppVisibleChanged() {
-        val current = job ?: return
+        val current = job
+        if (current == null) {
+            // 团子是给别的应用用的，不盖在自己上面。
+            if (appVisible && captures.isEmpty()) hideOverlay()
+            return
+        }
         if (current.state != CaptureJob.State.WORKING) setJob(null)
         if (appVisible) hideOverlay() else if (job != null) showJob()
     }

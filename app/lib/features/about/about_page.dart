@@ -3,7 +3,9 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:go_router/go_router.dart';
 import 'package:material_ui/material_ui.dart';
 
+import '../../core/router/app_router.dart';
 import '../../core/services/app_info_service.dart';
+import '../../core/services/app_news.dart';
 import '../../core/theme/app_colors.dart';
 import '../../core/theme/app_tints.dart';
 import '../../core/widgets/candy_widgets.dart';
@@ -20,52 +22,11 @@ class AboutPage extends ConsumerStatefulWidget {
 }
 
 class _AboutPageState extends ConsumerState<AboutPage> {
-  static const _checkHint = '到 GitHub 看看有没有新的安装包';
-
-  bool _checking = false;
-  String _updateStatus = _checkHint;
-  AppRelease? _newer;
-
   Future<void> _open(String url) async {
     final opened = await ref.read(appInfoServiceProvider).openUrl(url);
     if (opened || !mounted) return;
     await Clipboard.setData(ClipboardData(text: url));
     if (mounted) showAppSnack(context, '打不开浏览器，网址已复制');
-  }
-
-  Future<void> _checkUpdate() async {
-    if (_checking) return;
-    final newer = _newer;
-    if (newer != null) return _open(newer.url);
-    setState(() {
-      _checking = true;
-      _updateStatus = '正在检查…';
-    });
-    final service = ref.read(appInfoServiceProvider);
-    AppRelease? found;
-    String status;
-    try {
-      final info = await ref.read(appInfoProvider.future);
-      final latest = await service.latestRelease();
-      if (latest == null) {
-        status = '还没有发布过安装包';
-      } else if (latest.isNewerThan(info.version)) {
-        found = latest;
-        status = '有新版本 v${latest.version}，点这里去下载';
-      } else if (info.version.isEmpty) {
-        status = '最新的是 v${latest.version}';
-      } else {
-        status = '已经是最新版本';
-      }
-    } catch (_) {
-      status = '没连上 GitHub，点这里再试一次';
-    }
-    if (!mounted) return;
-    setState(() {
-      _checking = false;
-      _newer = found;
-      _updateStatus = status;
-    });
   }
 
   Future<void> _copyVersion(AppInfo info) async {
@@ -83,6 +44,7 @@ class _AboutPageState extends ConsumerState<AboutPage> {
   Widget build(BuildContext context) {
     final c = context.colors;
     final info = ref.watch(appInfoProvider).value ?? const AppInfo();
+    final news = ref.watch(appNewsProvider);
     return Scaffold(
       backgroundColor: c.bg,
       body: SafeArea(
@@ -115,23 +77,29 @@ class _AboutPageState extends ConsumerState<AboutPage> {
                   _Hero(info: info, onCopyVersion: () => _copyVersion(info)),
                   const SizedBox(height: 16),
                   const SettingsSectionTitle('版本'),
-                  SettingsMenuGroup(
-                    children: [
-                      SettingsMenuRow(
-                        key: const ValueKey('about-check-update'),
-                        icon: _newer == null ? Icons.refresh_rounded : Icons.download_rounded,
-                        title: '检查更新',
-                        subtitle: _updateStatus,
-                        onTap: _checking ? null : _checkUpdate,
-                      ),
-                      SettingsMenuRow(
-                        key: const ValueKey('about-changelog'),
-                        icon: Icons.history_rounded,
-                        title: '更新内容',
-                        subtitle: '每个版本加了什么、修了什么',
-                        onTap: () => _open(ProjectLinks.changelog),
-                      ),
-                    ],
+                  ListenableBuilder(
+                    listenable: news,
+                    builder: (context, _) => SettingsMenuGroup(
+                      children: [
+                        SettingsMenuRow(
+                          key: const ValueKey('about-check-update'),
+                          icon: news.newer == null ? Icons.refresh_rounded : Icons.system_update_rounded,
+                          title: '版本更新',
+                          subtitle: news.newer == null ? '检查新版本，看每个版本改了什么' : '有新版本 v${news.newer!.version}，点这里更新',
+                          onTap: () => context.push(AppRoutes.settingsUpdate),
+                        ),
+                        SettingsMenuRow(
+                          key: const ValueKey('about-notices'),
+                          icon: Icons.campaign_outlined,
+                          title: '公告',
+                          subtitle: switch (news.unread.length) {
+                            0 => '作者要告诉大家的事',
+                            final n => '有 $n 条没看过',
+                          },
+                          onTap: () => context.push(AppRoutes.settingsNotices),
+                        ),
+                      ],
+                    ),
                   ),
                   const SizedBox(height: 14),
                   const SettingsSectionTitle('你的数据去了哪里'),

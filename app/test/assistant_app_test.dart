@@ -235,6 +235,7 @@ void main() {
       'ai_daily_reflect',
       'p2p_originals_on_wifi',
       'device_name',
+      'auto_check_update',
     });
   });
 

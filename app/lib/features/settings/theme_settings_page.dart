@@ -63,7 +63,7 @@ class ThemeSettingsPage extends ConsumerWidget {
       if (!context.mounted) return;
       showAppSnack(
         context,
-        done == icon ? '换成「${icon.label}」了，桌面上过几秒会变；有的手机要到桌面重新摆一下图标' : '手机没有换成',
+        done == icon ? '换成「${icon.label}」了，回到桌面就会变；有的手机要到桌面重新摆一下图标' : '手机没有换成',
       );
     }
 
@@ -439,7 +439,7 @@ class _ThemePreviewCard extends StatelessWidget {
           crossAxisAlignment: CrossAxisAlignment.stretch,
           children: [
             SizedBox(
-              height: 120,
+              height: 124,
               // 迷你主页是示意图，不跟随系统字号放大，否则会挤爆。
               child: MediaQuery.withNoTextScaling(child: _MiniHome(spec: spec)),
             ),

@@ -371,7 +371,7 @@ extension AssistantLooks on AssistantApp {
     if (_parts.containsKey(what)) {
       final undo = await change({what: v['new'] as Object});
       return AgentExecution(
-        cardSummary: what == 'app.icon' ? '已换好，桌面上过几秒会变；有的手机要到桌面重新摆一下图标' : '已改好',
+        cardSummary: what == 'app.icon' ? '已换好，回到桌面就会变；有的手机要到桌面重新摆一下图标' : '已改好',
         observationSummary: '已改好',
         undo: {'action': 'app.run', 'look': what, ...undo},
       );

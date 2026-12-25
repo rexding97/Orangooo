@@ -18,6 +18,8 @@ import '../../features/reimbursement/reimbursement_page.dart';
 import '../../features/savings/savings_page.dart';
 import '../../features/search/search_page.dart';
 import '../../features/about/about_page.dart';
+import '../../features/about/notices_page.dart';
+import '../../features/about/update_page.dart';
 import '../../features/settings/ai_settings_page.dart';
 import '../../features/settings/backup_settings_page.dart';
 import '../../features/settings/cloud_backup_page.dart';
@@ -77,6 +79,8 @@ abstract final class AppRoutes {
   static const settingsBackup = '/settings/backup';
   static const settingsCloudBackup = '/settings/backup/cloud';
   static const settingsAbout = '/settings/about';
+  static const settingsUpdate = '/settings/about/update';
+  static const settingsNotices = '/settings/about/notices';
   static const ledgersMine = '/ledgers';
   static const ledgerNew = '/ledgers/new';
   static const ledgerSettings = '/ledgers/settings';
@@ -311,6 +315,14 @@ final appRouterProvider = Provider<GoRouter>((ref) {
       GoRoute(
         path: AppRoutes.settingsAbout,
         builder: (context, state) => const AboutPage(),
+      ),
+      GoRoute(
+        path: AppRoutes.settingsUpdate,
+        builder: (context, state) => const UpdatePage(),
+      ),
+      GoRoute(
+        path: AppRoutes.settingsNotices,
+        builder: (context, state) => const NoticesPage(),
       ),
       GoRoute(
         path: AppRoutes.settingsScreenshotCapture,

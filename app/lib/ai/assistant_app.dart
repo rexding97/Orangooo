@@ -2,7 +2,7 @@ import 'dart:async';
 
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 
-import '../core/services/app_info_service.dart';
+import '../core/services/app_news.dart';
 import '../core/services/gallery_service.dart';
 import '../core/services/screenshot_capture_service.dart';
 import '../core/theme/app_themes.dart';
@@ -207,6 +207,17 @@ final List<AssistantSetting> assistantSettings = [
     write: (ref, v) => _capture(ref.read(screenshotCaptureServiceProvider).setSamplingEnabled(v as bool), v),
   ),
   AssistantSetting(
+    'auto_check_update',
+    '自动检查更新和公告',
+    direct: true,
+    note: '打开 App 时到官网看有没有新版本和公告，一天最多一次',
+    read: (ref) async => ref.read(appNewsProvider).auto,
+    write: (ref, v) async {
+      await ref.read(appNewsProvider).setAuto(v as bool);
+      return null;
+    },
+  ),
+  AssistantSetting(
     'trash_originals',
     '存好后把相册原图移到回收站',
     direct: true,
@@ -343,6 +354,7 @@ const Map<String, String> assistantTasks = {
   'sync': '立即同步',
   'cloud_backup': '备份到网盘',
   'check_update': '检查更新',
+  'update_app': '下载新版本',
   'reflect': '总结我的修改',
 };
 
@@ -472,10 +484,17 @@ class AssistantApp {
 
   Future<Map<String, dynamic>> account() async {
     final account = ref.read(serverAccountProvider);
-    final info = await ref.read(appInfoServiceProvider).load();
+    final news = ref.read(appNewsProvider);
+    await news.load();
     final credentials = account.credentials;
     final data = <String, dynamic>{
-      'version': info.versionLabel,
+      'version': news.version.isEmpty ? '开发版' : 'v${news.version}',
+      if (news.newer case final r?) 'new_version': 'v${r.version}',
+      if (news.newerNotes.isNotEmpty)
+        'new_version_changes': [for (final n in news.newerNotes.take(3)) 'v${n.version}\n${n.body}'],
+      if (news.changelog.where((n) => n.version == news.version).firstOrNull case final n?) 'this_version_changes': n.body,
+      if (news.notices.isNotEmpty)
+        'notices': [for (final n in news.notices.take(5)) {'date': n.date, 'title': n.title, 'body': n.body}],
       'signed_in': credentials != null && !account.expired,
       if (account.expired) 'expired': true,
     };
@@ -529,17 +548,24 @@ class AssistantApp {
         unawaited(backup.run(withImages: wifi).catchError((Object _) {}));
         return wifi ? '已经开始备份，账单和图片都传' : '已经开始备份。现在用的是流量，只传账单，图片等连上 Wi-Fi 再传';
       case 'check_update':
-        final info = ref.read(appInfoServiceProvider);
-        final now = await info.load();
-        try {
-          final latest = await info.latestRelease();
-          if (latest == null) return '还没有发布过安装包';
-          return latest.isNewerThan(now.version)
-              ? '有新版本 v${latest.version}，到「关于橙团记账」里下载'
-              : '已经是最新版本 ${now.versionLabel}';
-        } catch (_) {
-          throw const AgentActionException('没连上 GitHub，等会儿再试');
+        final news = ref.read(appNewsProvider);
+        await news.check();
+        if (news.checkError.isNotEmpty) throw AgentActionException(news.checkError);
+        final newer = news.newer;
+        return newer == null ? '已经是最新版本 v${news.version}' : '有新版本 v${newer.version}，说「更新」就开始下载';
+      case 'update_app':
+        final news = ref.read(appNewsProvider);
+        if (news.newer == null) await news.check();
+        final newer = news.newer;
+        if (newer == null) {
+          if (news.checkError.isNotEmpty) throw AgentActionException(news.checkError);
+          return '已经是最新版本 v${news.version}';
         }
+        if (!newer.hasPackage) throw const AgentActionException('官网没连上，请用户到「版本更新」里用浏览器下载');
+        if (news.step == UpdateStep.downloading) return '正在下载 v${newer.version}，不用再点';
+        // 要下好一会儿，让它在后台做；进度在首页和「版本更新」里。
+        unawaited(news.download());
+        return '开始下载 v${newer.version}（${newer.sizeLabel}），下好了会打开安装界面，要用户自己点安装';
       case 'reflect':
         try {
           final done = await ref.read(aiReflectionProvider.notifier).runNow();

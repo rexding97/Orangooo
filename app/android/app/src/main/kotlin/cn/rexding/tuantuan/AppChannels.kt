@@ -140,6 +140,7 @@ class AppChannels(private val app: Application, messenger: BinaryMessenger) {
                     val next = CaptureJob.State.of(call.argument<String>("state"))?.let {
                         CaptureJob(it, call.argument<String>("title").orEmpty(), call.argument<String>("ticket").orEmpty())
                     }
+                    if (next?.state == CaptureJob.State.ATTENTION) AutoBillAccessibilityService.releaseSubmitted()
                     AutoBillAccessibilityService.instance?.onJobReport(next)
                     result.success(null)
                 }
@@ -187,6 +188,8 @@ class AppChannels(private val app: Application, messenger: BinaryMessenger) {
                 "getLauncherIcon" -> result.success(LauncherIcon.current(app))
                 "setLauncherIcon" -> result.success(LauncherIcon.set(app, call.arguments as? String ?: ""))
                 "getTrialDevice" -> result.success(trialDevice())
+                "canInstall" -> result.success(PackageUpdate.allowed(app))
+                "installPackage" -> result.success(PackageUpdate.install(app, File(call.arguments as? String ?: "")))
                 // 网盘备份只在不计流量的网络（Wi-Fi）下传图片。
                 "isUnmeteredNetwork" -> {
                     val cm = app.getSystemService(android.content.Context.CONNECTIVITY_SERVICE) as android.net.ConnectivityManager

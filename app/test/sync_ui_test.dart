@@ -149,7 +149,7 @@ void main() {
     expect(find.text('我记'), findsOneWidget);
     expect(find.text('她记'), findsOneWidget);
 
-    // 进入「服务器同步」：表单齐全；开源版不预置个人服务器地址，需要用户填写。
+    // 进入「服务器同步」：表单齐全；源码里不预置服务器地址，需要用户填写。
     router.push(AppRoutes.account);
     await tester.pumpAndSettle();
     expect(find.byType(AccountPage), findsOneWidget);

@@ -1,7 +1,7 @@
 name: chengtuan_ledger
 description: "橙团记账：本地优先的家庭记账应用"
 publish_to: 'none'
-version: 0.4.0+121
+version: 0.4.0+122
 
 environment:
   sdk: ^3.14.3

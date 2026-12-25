@@ -8,6 +8,7 @@ import 'package:uuid/uuid.dart';
 
 import '../../core/router/app_router.dart';
 import '../../core/theme/app_colors.dart';
+import '../../core/theme/app_tints.dart';
 import '../../core/utils/format.dart';
 import '../../ai/ai_preferences.dart';
 import '../../data/backup/ledger_backup.dart';
@@ -195,10 +196,48 @@ class _CloudBackupPageState extends ConsumerState<CloudBackupPage> {
   // 备份、恢复
   // ---------------------------------------------------------------------------
 
-  Future<void> _backupNow() => _do('', () async {
-    await _ctl.run();
-    if (mounted) setState(() => _note = '');
-  });
+  Future<void> _backupNow() async {
+    final withImages = await _askImages();
+    if (withImages == null || !mounted) return;
+    await _do('', () async {
+      await _ctl.run(withImages: withImages);
+      if (mounted) setState(() => _note = '');
+    });
+  }
+
+  /// 这次传不传图片：连着 Wi-Fi 直接传，用流量时先问；没选就关掉时返回空。
+  Future<bool?> _askImages() async {
+    if (await ref.read(unmeteredNetworkProvider)()) return true;
+    if (!mounted) return null;
+    return showDialog<bool>(
+      context: context,
+      builder: (ctx) {
+        final c = ctx.colors;
+        Widget button(String key, String label, bool value) => TextButton(
+          key: ValueKey(key),
+          onPressed: () => Navigator.of(ctx).pop(value),
+          child: Text(label, style: TextStyle(color: c.pInk, fontWeight: FontWeight.w800)),
+        );
+        return AlertDialog(
+          backgroundColor: c.surface,
+          scrollable: true,
+          shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(20)),
+          title: Text(
+            '现在用的是流量',
+            style: TextStyle(fontSize: 15, fontWeight: FontWeight.w800, color: c.text),
+          ),
+          content: Text(
+            '账单数据很小，图片可能要用几百 MB。只传账单的话，图片等连上 Wi-Fi 再传。',
+            style: TextStyle(fontSize: 12.5, color: c.text2, height: 1.55),
+          ),
+          actions: [
+            button('cloud-with-images', '连图片一起传', true),
+            button('cloud-bills-only', '只传账单', false),
+          ],
+        );
+      },
+    );
+  }
 
   Future<void> _showCode(CloudBackupConfig config) => showDialog<void>(
     context: context,

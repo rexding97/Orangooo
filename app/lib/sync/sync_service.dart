@@ -19,7 +19,7 @@ import 'thumbnail_upgrader.dart';
 
 export 'server_account.dart' show ServerCredentials, normalizeServerUrl;
 
-/// 开源版不预置任何个人服务器地址；用户在「我的 › 账号」里填写自己的自托管地址。
+/// 源码里不预置任何服务器地址；用户在「我的 › 账号」里填写自己的自托管地址。
 const String defaultSyncServerUrl = '';
 const String syncServerUrlHint = 'https://ledger.example.com';
 

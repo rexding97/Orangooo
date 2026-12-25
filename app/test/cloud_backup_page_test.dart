@@ -101,13 +101,14 @@ void main() {
       tmp.deleteSync(recursive: true);
     });
     final vault = _Vault();
+    var wifi = true;
     final container = ProviderContainer(
       overrides: [
         sharedPreferencesProvider.overrideWithValue(prefs),
         appDatabaseProvider.overrideWithValue(db),
         mediaStoreProvider.overrideWithValue(media),
         cloudBackupVaultProvider.overrideWithValue(vault),
-        unmeteredNetworkProvider.overrideWithValue(() async => true),
+        unmeteredNetworkProvider.overrideWithValue(() async => wifi),
         cloudBackupTempDirProvider.overrideWithValue(() async => tmp),
       ],
     );
@@ -192,12 +193,32 @@ void main() {
     expect(server.files.keys.where((k) => k.contains('/snapshots/')), isEmpty);
     expect(server.files.keys.where((k) => k.endsWith('key.check')), hasLength(1));
     expect(_key('cloud-backup-now'), findsNothing);
+    // 用流量时先问：只传账单，图片留着。
+    wifi = false;
+    await tester.tap(_key('cloud-enabled'));
+    await until(() => _key('cloud-bills-only').evaluate().isNotEmpty);
+    await tester.tap(_key('cloud-bills-only'));
+    await until(() => find.textContaining('上次备份：').evaluate().isNotEmpty);
+    expect(find.text('3 张图片，其中 3 张等连上 Wi-Fi 再传'), findsOneWidget);
+    expect(server.files.keys.where((k) => k.contains('/snapshots/')), hasLength(1));
+    expect(server.files.keys.where((k) => k.contains('blobs/')), isEmpty);
+    // 点旁边关掉就什么都不做。
+    final before = CloudBackupState.load(media).lastTry;
+    await tester.tap(_key('cloud-backup-now'));
+    await until(() => _key('cloud-with-images').evaluate().isNotEmpty);
+    await tester.tapAt(const Offset(5, 5));
+    await tester.pumpAndSettle();
+    expect(_key('cloud-with-images'), findsNothing);
+    expect(CloudBackupState.load(media).lastTry, before);
+    // 选连图片一起传，用流量也传。
+    await tester.tap(_key('cloud-backup-now'));
+    await until(() => _key('cloud-with-images').evaluate().isNotEmpty);
     // 备份时看得到做到哪一步、做了多少。这里把第二张原图卡住，好看清中间的样子。
     final gate = Completer<void>();
     var originals = 0;
     server.wait = (m, path) =>
         m == 'PUT' && path.contains('blobs/o/') && ++originals == 2 ? gate.future : null;
-    await tester.tap(_key('cloud-enabled'));
+    await tester.tap(_key('cloud-with-images'));
     for (var i = 0; i < 300 && find.text('正在备份原图 1 / 3').evaluate().isEmpty; i++) {
       await tester.runAsync(() => Future<void>.delayed(const Duration(milliseconds: 20)));
       await tester.pump(const Duration(milliseconds: 20));
@@ -211,6 +232,7 @@ void main() {
     server.wait = null;
     gate.complete();
     await until(() => find.textContaining('上次备份：').evaluate().isNotEmpty);
+    wifi = true;
     expect(_key('cloud-progress'), findsNothing);
     expect(find.text('3 张图片'), findsOneWidget);
     expect(tester.widget<Switch>(_key('cloud-enabled')).value, isTrue);

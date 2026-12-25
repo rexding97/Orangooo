@@ -100,6 +100,7 @@ class _BillDetailPageState extends ConsumerState<BillDetailPage> {
             child: Text('账单操作', style: TextStyle(fontSize: 13, fontWeight: FontWeight.w800, color: ctx.colors.text)),
           ),
           _sheetRow(ctx, Icons.edit_outlined, '编辑账单', () => Navigator.of(ctx).pop('edit')),
+          _sheetRow(ctx, Icons.copy_rounded, '复制账单', () => Navigator.of(ctx).pop('copy')),
           _sheetRow(ctx, Icons.delete_outline_rounded, '删除账单', () => Navigator.of(ctx).pop('delete'), danger: true),
           const SizedBox(height: 6),
           _sheetRow(ctx, Icons.close_rounded, '取消', () => Navigator.of(ctx).pop()),
@@ -109,6 +110,8 @@ class _BillDetailPageState extends ConsumerState<BillDetailPage> {
     if (!mounted || action == null) return;
     if (action == 'edit') {
       context.push(AppRoutes.billEditPath(widget.billId));
+    } else if (action == 'copy') {
+      context.push(AppRoutes.billCopyPath(widget.billId));
     } else if (action == 'delete') {
       final confirmed = await showDialog<bool>(
         context: context,
@@ -583,6 +586,14 @@ class _BillDetailPageState extends ConsumerState<BillDetailPage> {
     }
   }
 
+  Future<void> _editNote(Bill bill) => _editText(
+    title: '改备注',
+    initial: bill.note,
+    hint: '买了什么、规格、要记住的事…',
+    lines: 6,
+    save: (repo, text) => repo.updateTexts(bill.id, note: text),
+  );
+
   Future<void> _editText({
     required String title,
     required String initial,
@@ -1037,25 +1048,21 @@ class _BillDetailPageState extends ConsumerState<BillDetailPage> {
           _kv(
             context,
             '备注',
-            onTap: () => _editText(
-              title: '改备注',
-              initial: bill.note,
-              hint: '买了什么、规格、要记住的事…',
-              lines: 6,
-              save: (repo, text) => repo.updateTexts(bill.id, note: text),
-            ),
+            onTap: () => _editNote(bill),
             tapKey: 'detail-edit-note',
-            Text(
-              bill.note.trim().isEmpty ? '点这里写备注' : bill.note.trim(),
-              key: const ValueKey('bill-detail-note'),
-              softWrap: true,
-              style: TextStyle(
-                fontSize: 10.5,
-                fontWeight: FontWeight.w700,
-                color: bill.note.trim().isEmpty ? c.text2 : c.text,
-                height: 1.55,
-              ),
-            ),
+            bill.note.trim().isEmpty
+                ? Text(
+                    '点这里写备注',
+                    key: const ValueKey('bill-detail-note'),
+                    style: TextStyle(fontSize: 10.5, fontWeight: FontWeight.w700, color: c.text2, height: 1.55),
+                  )
+                // 点一下是修改，长按可以选字复制。
+                : SelectableText(
+                    bill.note.trim(),
+                    key: const ValueKey('bill-detail-note'),
+                    onTap: () => _editNote(bill),
+                    style: TextStyle(fontSize: 10.5, fontWeight: FontWeight.w700, color: c.text, height: 1.55),
+                  ),
           ),
           _kv(
             context,
@@ -1125,15 +1132,20 @@ class _BillDetailPageState extends ConsumerState<BillDetailPage> {
               ),
               const SizedBox(width: 6),
               Text('退款记录', style: TextStyle(fontSize: 12.5, fontWeight: FontWeight.w800, color: c.text)),
-              const Spacer(),
-              Text(
-                '已退 ${formatCents(detail.refundedCents, withSymbol: true)} · 共 ${detail.refunds.length} 笔',
-                style: TextStyle(fontSize: 10, fontWeight: FontWeight.w700, color: c.text2),
+              const SizedBox(width: 8),
+              Expanded(
+                child: Text(
+                  '已退 ${formatCents(detail.refundedCents, withSymbol: true)} · 共 ${detail.refunds.length} 笔',
+                  textAlign: TextAlign.end,
+                  style: TextStyle(fontSize: 10, fontWeight: FontWeight.w700, color: c.text2),
+                ),
               ),
             ],
           ),
           const SizedBox(height: 6),
-          Row(
+          Wrap(
+            crossAxisAlignment: WrapCrossAlignment.center,
+            runSpacing: 4,
             children: [
               _step(c, '无退款', status == RefundStatus.none),
               Padding(
@@ -1438,7 +1450,16 @@ class _BillDetailPageState extends ConsumerState<BillDetailPage> {
                   onTap: writable ? () => context.push(AppRoutes.billEditPath(widget.billId)) : null,
                 ),
               ),
-              const SizedBox(width: 10),
+              const SizedBox(width: 8),
+              Expanded(
+                child: _BarButton(
+                  key: const ValueKey('detail-copy-bill'),
+                  icon: Icons.copy_rounded,
+                  label: '复制账单',
+                  onTap: writable ? () => context.push(AppRoutes.billCopyPath(widget.billId)) : null,
+                ),
+              ),
+              const SizedBox(width: 8),
               Expanded(
                 child: _BarButton(
                   icon: Icons.add_rounded,
@@ -1457,6 +1478,7 @@ class _BillDetailPageState extends ConsumerState<BillDetailPage> {
 
 class _BarButton extends StatelessWidget {
   const _BarButton({
+    super.key,
     required this.icon,
     required this.label,
     required this.onTap,
@@ -1491,12 +1513,18 @@ class _BarButton extends StatelessWidget {
               children: [
                 Icon(icon, size: 17, color: primary ? c.onPrimary : c.text),
                 const SizedBox(width: 5),
-                Text(
-                  label,
-                  style: TextStyle(
-                    fontSize: 13,
-                    fontWeight: FontWeight.w800,
-                    color: primary ? c.onPrimary : c.text,
+                // 三个按钮并排，字号调大时缩一点，不挤出去。
+                Flexible(
+                  child: FittedBox(
+                    fit: BoxFit.scaleDown,
+                    child: Text(
+                      label,
+                      style: TextStyle(
+                        fontSize: 13,
+                        fontWeight: FontWeight.w800,
+                        color: primary ? c.onPrimary : c.text,
+                      ),
+                    ),
                   ),
                 ),
               ],

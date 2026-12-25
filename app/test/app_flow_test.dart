@@ -1,6 +1,7 @@
 import 'dart:io';
 import 'dart:ui' as ui;
 
+import 'package:drift/drift.dart' show Value;
 import 'package:drift/native.dart';
 import 'package:flutter/rendering.dart' show RenderRepaintBoundary;
 import 'package:flutter_riverpod/flutter_riverpod.dart';
@@ -413,10 +414,9 @@ void main() {
     expect(find.byType(BillDetailPage), findsOneWidget);
     final detailNote = find.byKey(const ValueKey('bill-detail-note'));
     expect(detailNote, findsOneWidget);
-    final detailText = tester.widget<Text>(detailNote);
+    final detailText = tester.widget<SelectableText>(detailNote);
     expect(detailText.data, '第一行备注\n第二行备注');
     expect(detailText.maxLines, isNull);
-    expect(detailText.softWrap, isTrue);
     expect(tester.getSize(detailNote).height, greaterThan(24), reason: '详情备注应渲染为两行');
   });
 
@@ -500,6 +500,107 @@ void main() {
     expect(find.byType(BillDetailPage), findsOneWidget);
     expect(find.text('-¥20.00'), findsOneWidget);
     expect(find.textContaining('净额 ¥15.00'), findsWidgets);
+  });
+
+  testWidgets('复制账单：内容和图片照搬，时间是现在，退款不带；删掉一张旧图再存，原账单不变', (tester) async {
+    final h = await _pumpApp(tester);
+    final srcId = h.seed.firstBillId;
+    final billRepo = h.container.read(billRepositoryProvider);
+    await (h.db.update(h.db.bills)..where((b) => b.id.equals(srcId)))
+        .write(const BillsCompanion(note: Value('少冰 备注可以选')));
+    await tester.pumpAndSettle();
+    final src = (await billRepo.getBillDetail(srcId))!;
+    expect(src.attachments.length, greaterThan(1));
+    expect(src.refunds, isNotEmpty);
+
+    final router = h.container.read(appRouterProvider);
+    router.push(AppRoutes.billDetailPath(srcId));
+    await tester.pumpAndSettle();
+
+    // 备注可以长按选字复制，点一下仍然是修改。
+    final note = find.byKey(const ValueKey('bill-detail-note'));
+    await tester.ensureVisible(note);
+    await tester.pumpAndSettle();
+    expect(tester.widget(note), isA<SelectableText>());
+    final noteEditor = find.descendant(of: note, matching: find.byType(EditableText));
+    await tester.longPressAt(tester.getTopLeft(note) + const Offset(8, 8));
+    await tester.pumpAndSettle();
+    final selection = tester.widget<EditableText>(noteEditor).controller.selection;
+    expect(selection.isCollapsed, isFalse, reason: '长按应选中文字');
+    expect(find.byType(BottomSheet), findsNothing);
+    await tester.tapAt(tester.getCenter(find.text('账单详情').first));
+    await tester.pumpAndSettle();
+
+    // 什么都没改就返回：不提示放弃，也不多出一笔。
+    final count = (await h.db.select(h.db.bills).get()).length;
+    await tester.tap(find.byKey(const ValueKey('detail-copy-bill')));
+    await tester.pumpAndSettle();
+    expect(find.byType(AddBillPage), findsOneWidget);
+    expect(find.text('复制账单'), findsWidgets);
+    expect(find.text('18.00'), findsOneWidget);
+    expect(find.text('图片 ${src.attachments.length} 张'), findsOneWidget);
+    expect(
+      tester.getTopLeft(find.byType(ImageReorderGrid)).dy,
+      lessThan(tester.getTopLeft(find.byKey(const ValueKey('add-bill-amount'))).dy),
+      reason: '要换的是图片，放在最前面',
+    );
+    await _capture(tester, h.boundaryKey, 'img_copy_bill.png');
+    await tester.tap(find.byTooltip('关闭'));
+    await tester.pumpAndSettle();
+    expect(find.byType(AddBillPage), findsNothing);
+
+    await tester.tap(find.byKey(const ValueKey('detail-copy-bill')));
+    await tester.pumpAndSettle();
+    final remove = find.byKey(const ValueKey('img-tile-remove')).first;
+    await tester.ensureVisible(remove);
+    await tester.pumpAndSettle();
+    await tester.tap(remove);
+    await tester.pumpAndSettle();
+    final before = DateTime.now();
+    await tester.tap(find.text('保存'));
+    for (var i = 0; i < 300; i++) {
+      await tester.runAsync(() => Future<void>.delayed(const Duration(milliseconds: 5)));
+      await tester.pump();
+      if (find.byType(AddBillPage).evaluate().isEmpty) break;
+    }
+    await tester.pumpAndSettle();
+    expect(find.byType(AddBillPage), findsNothing);
+
+    final bills = (await h.db.select(h.db.bills).get());
+    expect(bills.length, count + 1);
+    final newId = bills.map((b) => b.id).reduce((a, b) => a > b ? a : b);
+    final copy = (await billRepo.getBillDetail(newId))!;
+    expect(copy.bill.amount, src.bill.amount);
+    expect(copy.bill.categoryId, src.bill.categoryId);
+    expect(copy.bill.accountId, src.bill.accountId);
+    expect(copy.bill.merchant, src.bill.merchant);
+    expect(copy.bill.note, '少冰 备注可以选');
+    expect(copy.tags.map((t) => t.id).toSet(), src.tags.map((t) => t.id).toSet());
+    expect(copy.bill.occurredAt.difference(before).inMinutes.abs(), lessThan(2));
+    expect(copy.refunds, isEmpty);
+    expect(
+      copy.attachments.map((a) => a.sha256),
+      src.attachments.skip(1).map((a) => a.sha256),
+    );
+    expect(copy.attachments.first.originalPath, src.attachments[1].originalPath);
+
+    final again = (await billRepo.getBillDetail(srcId))!;
+    expect(again.attachments.map((a) => a.id), src.attachments.map((a) => a.id));
+    expect(again.refunds.length, src.refunds.length);
+  });
+
+  testWidgets('复制账单：原来的分类删掉了就要重选，没选不能存', (tester) async {
+    final h = await _pumpApp(tester);
+    final srcId = h.seed.firstBillId;
+    final bill = await (h.db.select(h.db.bills)..where((b) => b.id.equals(srcId))).getSingle();
+    await (h.db.update(h.db.categories)..where((x) => x.id.equals(bill.categoryId!)))
+        .write(CategoriesCompanion(deletedAt: Value(DateTime.now())));
+    await tester.pumpAndSettle();
+    h.container.read(appRouterProvider).push(AppRoutes.billCopyPath(srcId));
+    await tester.pumpAndSettle();
+    expect(find.text('先选一个分类'), findsOneWidget);
+    final confirm = find.byKey(const ValueKey('add-bill-confirm'));
+    expect(tester.widget<FilledButton>(confirm).onPressed, isNull);
   });
 
   testWidgets('主题与外观：6 套主题、切换后主题与图标色板变化并持久化', (tester) async {

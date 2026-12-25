@@ -7,7 +7,7 @@ import '../../core/utils/format.dart';
 import '../../core/utils/money.dart';
 import 'bill_peek_sheet.dart';
 
-/// 疑似重复的已有账单：直接列出来对照，点一笔从底部拉出全部。
+/// 疑似重复的已有账单：直接列出来对照，点标题或任意一笔都从底部拉出全部。
 class DuplicateBills extends StatelessWidget {
   const DuplicateBills({super.key, required this.matches, this.onClosed, this.trailing});
 
@@ -52,23 +52,43 @@ class DuplicateBills extends StatelessWidget {
             constraints: const BoxConstraints(minHeight: 36),
             child: Row(
               children: [
-                const SizedBox(width: 6),
-                Icon(Icons.copy_rounded, size: 15, color: ink),
-                const SizedBox(width: 6),
                 Expanded(
-                  child: Text.rich(
-                    TextSpan(
-                      text: '可能重复',
-                      children: [
-                        TextSpan(
-                          text: '  ${matches.first.reason}',
-                          style: TextStyle(fontWeight: FontWeight.w600, color: c.text2),
-                        ),
-                      ],
+                  child: InkWell(
+                    key: const ValueKey('duplicate-bills-title'),
+                    borderRadius: BorderRadius.circular(11),
+                    onTap: () => _open(context, null),
+                    child: ConstrainedBox(
+                      constraints: const BoxConstraints(minHeight: 36),
+                      child: Row(
+                        children: [
+                          const SizedBox(width: 6),
+                          Icon(Icons.copy_rounded, size: 15, color: ink),
+                          const SizedBox(width: 6),
+                          Flexible(
+                            child: Text.rich(
+                              TextSpan(
+                                text: '可能重复',
+                                children: [
+                                  TextSpan(
+                                    text: '  ${matches.first.reason}',
+                                    style: TextStyle(fontWeight: FontWeight.w600, color: c.text2),
+                                  ),
+                                ],
+                              ),
+                              maxLines: 1,
+                              overflow: TextOverflow.ellipsis,
+                              style: TextStyle(fontSize: 12.5, fontWeight: FontWeight.w800, color: ink),
+                            ),
+                          ),
+                          const SizedBox(width: 8),
+                          Text(
+                            '点开对比',
+                            style: TextStyle(fontSize: 11.5, fontWeight: FontWeight.w800, color: c.pInk),
+                          ),
+                          const SizedBox(width: 6),
+                        ],
+                      ),
                     ),
-                    maxLines: 1,
-                    overflow: TextOverflow.ellipsis,
-                    style: TextStyle(fontSize: 12.5, fontWeight: FontWeight.w800, color: ink),
                   ),
                 ),
                 ?trailing,

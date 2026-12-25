@@ -1134,6 +1134,14 @@ void main() {
     await tester.tapAt(const Offset(195, 30));
     await tester.pumpAndSettle();
     expect(find.byKey(const ValueKey('bill-peek')), findsNothing);
+    // 点「可能重复」这一行也一样，把相似的全部拉出来。
+    await tester.tap(find.byKey(const ValueKey('duplicate-bills-title')).first);
+    await _pumpUntil(tester, () => find.text('相似的 4 笔').evaluate().isNotEmpty);
+    await tester.pumpAndSettle();
+    expect(find.byKey(const ValueKey('bill-peek')), findsOneWidget);
+    await tester.tapAt(const Offset(195, 30));
+    await tester.pumpAndSettle();
+    expect(find.byKey(const ValueKey('bill-peek')), findsNothing);
     // 第 1 条：同一天同金额 → 只提醒，默认保存。
     await tester.tap(find.byKey(const ValueKey('ai-draft-tab-1')));
     await tester.pumpAndSettle();

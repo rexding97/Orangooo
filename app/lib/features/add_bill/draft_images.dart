@@ -9,14 +9,32 @@ import '../../data/repositories/attachment_repository.dart';
 import 'widgets/image_order_grid.dart';
 
 /// 把刚选的图片存进本机图库；已有的附件跳过。
+///
+/// [reuseExisting]：复制账单时，从原账单带来的图片也要挂到新账单上，
+/// 直接用已经存好的文件，不再存一份（这台手机上没有原图也没关系）。
 Future<List<NewAttachment>> importPickedImages(
   MediaStore mediaStore,
   Iterable<DraftImage> drafts, {
   required String kind,
+  bool reuseExisting = false,
 }) async {
   final items = <NewAttachment>[];
   for (final d in drafts) {
-    if (d.isExisting) continue;
+    if (d.existing case final old?) {
+      if (reuseExisting) {
+        items.add(
+          NewAttachment(
+            sha256: old.sha256,
+            originalPath: old.originalPath,
+            thumbPath: old.thumbPath,
+            width: old.width,
+            height: old.height,
+            kind: kind,
+          ),
+        );
+      }
+      continue;
+    }
     final path = d.pickedPath!;
     final bytes = await File(path).readAsBytes();
     var ext = p.extension(path).toLowerCase();

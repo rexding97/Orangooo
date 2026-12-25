@@ -138,11 +138,15 @@ class AddBillPage extends ConsumerStatefulWidget {
   const AddBillPage({
     super.key,
     this.editBillId,
+    this.copyBillId,
     this.prefill,
     this.onCreated,
   });
 
   final int? editBillId;
+
+  /// 照着这笔账单新记一笔：内容和图片都带过来，时间是现在。
+  final int? copyBillId;
 
   /// 新建时预填的内容；为空就是普通的记一笔。
   final BillPrefill? prefill;
@@ -175,6 +179,9 @@ class _AddBillPageState extends ConsumerState<AddBillPage> {
   final List<DraftImage> _images = <DraftImage>[];
   List<Attachment> _originalAttachments = const [];
   BillDetail? _editingDetail;
+
+  /// 复制账单时带过来的店名；页面上没有这一栏，存的时候用。
+  String _copiedMerchant = '';
   BillListItem? _refundBill;
   bool _saving = false;
 
@@ -227,6 +234,7 @@ class _AddBillPageState extends ConsumerState<AddBillPage> {
   String _reimburseNote = '';
 
   bool get _isEdit => widget.editBillId != null;
+  bool get _isCopy => widget.copyBillId != null;
   bool get _isRefund => _type == _EntryMode.refund;
 
   CategoryKind get _categoryKind =>
@@ -240,6 +248,11 @@ class _AddBillPageState extends ConsumerState<AddBillPage> {
     _titleFocus.addListener(_onFocusChanged);
     if (_isEdit) {
       WidgetsBinding.instance.addPostFrameCallback((_) => _loadForEdit());
+    } else if (_isCopy) {
+      // 要换的多半是图片，先不让金额键盘挡着。
+      _keypadOpen = false;
+      _catInit = true;
+      WidgetsBinding.instance.addPostFrameCallback((_) => _loadForCopy());
     } else if (widget.prefill != null) {
       _applyPrefill(widget.prefill!);
       _loadMemorySwitch();
@@ -394,6 +407,48 @@ class _AddBillPageState extends ConsumerState<AddBillPage> {
     }
   }
 
+  /// 退款、报销和周期是原来那笔自己的事，不带过来；记账人默认是自己。
+  Future<void> _loadForCopy() async {
+    try {
+      final detail = await ref.read(billRepositoryProvider).getBillDetail(widget.copyBillId!);
+      if (detail == null) {
+        if (mounted) {
+          showAppSnack(context, '账单不存在或已删除');
+          Navigator.of(context).pop();
+        }
+        return;
+      }
+      final categories = await ref.read(categoryRepositoryProvider).getCategories();
+      final cat = categories.where((x) => x.id == detail.bill.categoryId).firstOrNull;
+      // 原来的分类停用了就让用户重选，不替他挑一个。
+      final usable =
+          cat != null && (cat.parentId == null || categories.any((x) => x.id == cat.parentId));
+      if (!mounted) return;
+      setState(() {
+        final bill = detail.bill;
+        _type = bill.type == BillType.income ? _EntryMode.income : _EntryMode.expense;
+        _amount = formatCents(bill.amount);
+        _categoryMissing = !usable;
+        _level1Id = usable ? cat.parentId ?? cat.id : null;
+        _level2Id = usable && cat.parentId != null ? cat.id : null;
+        _accountId = bill.accountId;
+        _account = bill.account;
+        _titleCtrl.text = bill.title;
+        _noteCtrl.text = bill.note;
+        _copiedMerchant = bill.merchant;
+        _tagIds.addAll(detail.tags.map((t) => t.id));
+        _images.addAll(detail.attachments.map(DraftImage.existing));
+        if (bill.discountAmount > 0) {
+          _discountCents = bill.discountAmount;
+          _originalCents = bill.amount + bill.discountAmount;
+        }
+      });
+      _initialSnapshot = _snapshot();
+    } catch (e) {
+      if (mounted) showAppSnack(context, '账单加载失败：$e');
+    }
+  }
+
   /// 标题 / 备注在用系统键盘输入时，收起自带的金额键盘，避免两个键盘叠在一起把输入框挤没。
   /// 标题框看系统键盘是否真的弹着：安卓用返回键收起键盘时焦点还在，这时要把金额键盘还回来。
   bool get _typingText =>
@@ -426,7 +481,7 @@ class _AddBillPageState extends ConsumerState<AddBillPage> {
 
   /// 有没有值得提醒的未保存内容：新建时看是否填过东西，编辑时和加载时的状态比较。
   bool get _hasUnsavedChanges {
-    if (_isEdit) {
+    if (_isEdit || _isCopy) {
       final initial = _initialSnapshot;
       return initial != null && _snapshot() != initial;
     }
@@ -547,7 +602,7 @@ class _AddBillPageState extends ConsumerState<AddBillPage> {
 
   /// AI 没认出分类又还没选：不替用户猜，保存前必须选一个。
   bool get _needsCategory =>
-      _compact &&
+      (_compact || _isCopy) &&
       _categoryMissing &&
       !_isRefund &&
       (ref.read(categoriesProvider).value ?? const <Category>[])
@@ -1307,7 +1362,12 @@ class _AddBillPageState extends ConsumerState<AddBillPage> {
               occurredAt: _occurredAt,
               reason: _noteCtrl.text.trim(),
             );
-        final items = await importPickedImages(mediaStore, _images, kind: 'refund');
+        final items = await importPickedImages(
+          mediaStore,
+          _images,
+          kind: 'refund',
+          reuseExisting: true,
+        );
         if (items.isNotEmpty) {
           await ref.read(attachmentRepositoryProvider).addAttachments(
                 ownerType: AttachmentOwnerType.refund,
@@ -1385,7 +1445,7 @@ class _AddBillPageState extends ConsumerState<AddBillPage> {
               occurredAt: occurredAt,
               note: note,
               title: title,
-              merchant: widget.prefill?.merchant ?? '',
+              merchant: widget.prefill?.merchant ?? _copiedMerchant,
               memberId: effectiveMember?.id,
               tagIds: tagIds,
               uuid: billUuid,
@@ -1413,7 +1473,12 @@ class _AddBillPageState extends ConsumerState<AddBillPage> {
                 reason: '记账时已退款',
               );
         }
-        final items = await importPickedImages(mediaStore, _images, kind: 'bill');
+        final items = await importPickedImages(
+          mediaStore,
+          _images,
+          kind: 'bill',
+          reuseExisting: true,
+        );
         if (items.isNotEmpty) {
           await ref.read(attachmentRepositoryProvider).addAttachments(
                 ownerType: AttachmentOwnerType.bill,
@@ -1673,7 +1738,7 @@ class _AddBillPageState extends ConsumerState<AddBillPage> {
                     Expanded(
                       child: Center(
                         child: Text(
-                          _isEdit ? '编辑账单' : '记一笔',
+                          _isEdit ? '编辑账单' : (_isCopy ? '复制账单' : '记一笔'),
                           style: TextStyle(
                             fontSize: 17,
                             fontWeight: FontWeight.w800,
@@ -1714,6 +1779,14 @@ class _AddBillPageState extends ConsumerState<AddBillPage> {
                       ),
                     ),
                     if (widget.prefill case final p?) _buildPrefillTop(c, p),
+                    // 复制账单主要就是换图，图片放最前面。
+                    if (_isCopy && !_isRefund) ...[
+                      const Padding(
+                        padding: EdgeInsets.fromLTRB(16, 8, 16, 0),
+                        child: NoticeBox('内容和图片已照原账单填好，时间是现在。换掉订单截图、核对金额后保存。'),
+                      ),
+                      _buildImagesSection(c),
+                    ],
                     _buildAmountRow(c),
                     if (widget.prefill?.amountReview case final review? when !_isRefund)
                       Padding(
@@ -1748,7 +1821,7 @@ class _AddBillPageState extends ConsumerState<AddBillPage> {
                       _buildTitleField(c, currentCategoryName),
                     ],
                     _buildNoteField(c),
-                    _buildImagesSection(c),
+                    if (!_isCopy || _isRefund) _buildImagesSection(c),
                     if (_compact && !_isRefund) _buildMoreToggle(c),
                     if (!_isRefund && (!_compact || _moreOpen)) ...[
                       if (_compact && _type == _EntryMode.expense && _discountCents == 0)

@@ -155,6 +155,13 @@ void main() {
     await close(tester);
   });
 
+  testWidgets('账单详情：最窄的屏加最大的字，底部三个按钮不溢出', (tester) async {
+    await open(tester, () => host(BillDetailPage(billId: billId)), scale: 2, width: 320, state: LedgerState.ready);
+    expect(key('detail-copy-bill'), findsOneWidget);
+    expect(tester.takeException(), isNull);
+    await close(tester);
+  });
+
   testWidgets('首页：这本账被转到服务器时有提示，照常能记账，点了去引导页', (tester) async {
     final service = FakeP2pLedger()
       ..moved = const LedgerMoved(

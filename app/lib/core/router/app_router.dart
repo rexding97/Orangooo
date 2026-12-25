@@ -96,6 +96,7 @@ abstract final class AppRoutes {
   static String billRefundPath(int id, {int? edit}) =>
       '/bill/$id/refund${edit == null ? '' : '?edit=$edit'}';
   static String billEditPath(int id) => '/bill/new?edit=$id';
+  static String billCopyPath(int id) => '/bill/new?copy=$id';
   static String accountDetailPath(int id) => '/settings/accounts/$id';
   static String tagDetailPath(int id) => '/settings/tags/$id';
   static String itemDetailPath(int id) => '/settings/items/$id';
@@ -138,7 +139,8 @@ final appRouterProvider = Provider<GoRouter>((ref) {
         path: AppRoutes.billNew,
         builder: (context, state) {
           final editId = int.tryParse(state.uri.queryParameters['edit'] ?? '');
-          return AddBillPage(editBillId: editId);
+          final copyId = int.tryParse(state.uri.queryParameters['copy'] ?? '');
+          return AddBillPage(editBillId: editId, copyBillId: editId == null ? copyId : null);
         },
       ),
       GoRoute(

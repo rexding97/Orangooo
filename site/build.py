@@ -27,6 +27,7 @@ SITE = Path(__file__).resolve().parent
 ROOT = SITE.parent
 OUT = ROOT / 'dist/site'
 REPO = 'https://github.com/rexding97/orangooo/blob/main/'
+RELEASES = 'https://github.com/rexding97/orangooo/releases'
 SHOTS = ['review', 'devices', 'assistant']
 FIRST_LISTED = (0, 4, 0)  # 更早的版本不在现在的仓库里
 APP_CHANGELOG = 12  # App 里最多列这么多个版本
@@ -112,6 +113,7 @@ def main():
         'size': f'{len(data) / 1e6:.0f}',
         'sha256': hashlib.sha256(data).hexdigest(),
         'apk': f'download/{apk.name}',
+        'github': f'{RELEASES}/download/v{version}/{apk.name}',
         'asset': hashlib.sha256((SITE / 'style.css').read_bytes() + (SITE / 'app.js').read_bytes()).hexdigest()[:8],
         'qr': segno.make(f'{url}/#download', error='m').svg_inline(border=0, dark='#4A3F3A', omitsize=True),
         'icp': f' <a href="https://beian.miit.gov.cn/">{html.escape(args.icp)}</a>' if args.icp else '',

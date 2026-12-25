@@ -9,6 +9,7 @@ import 'package:uuid/uuid.dart';
 import '../../core/router/app_router.dart';
 import '../../core/theme/app_colors.dart';
 import '../../core/utils/format.dart';
+import '../../ai/ai_preferences.dart';
 import '../../data/backup/ledger_backup.dart';
 import '../../data/cloud_backup/backup_crypto.dart';
 import '../../data/cloud_backup/cloud_backup.dart';
@@ -354,6 +355,42 @@ class _CloudBackupPageState extends ConsumerState<CloudBackupPage> {
   // 界面
   // ---------------------------------------------------------------------------
 
+  /// 共用这本账的其他手机在备份：让这部手机的人知道，不用两边都开。
+  List<Widget> _others(AppColors c, CloudBackupStatus status) {
+    final notes = ref.watch(otherBackupsProvider).value ?? const <BackupNote>[];
+    if (notes.isEmpty) return const [];
+    final now = DateTime.now();
+    return [
+      _card(c, [
+        _title(c, '这本账已经有手机在备份'),
+        const SizedBox(height: 4),
+        for (final n in notes) ...[
+          Text(
+            n.at == null
+                ? '${n.label} · 还没有备份成功过'
+                : '${n.label} · 上次成功 ${_when(n.at!)}'
+                      '${n.pending > 0 ? ' · 还有 ${n.pending} 张图没传完' : ''}',
+            key: ValueKey('cloud-other-${n.deviceId}'),
+            style: TextStyle(fontSize: 12.5, fontWeight: FontWeight.w700, color: c.text, height: 1.5),
+          ),
+          if (n.stale(now))
+            Padding(
+              padding: const EdgeInsets.only(top: 6, bottom: 4),
+              child: NoticeBox(
+                '超过 3 天没有备份成功了，提醒对方打开 App 看看',
+                key: ValueKey('cloud-other-stale-${n.deviceId}'),
+                tone: NoticeTone.warning,
+              ),
+            ),
+        ],
+        if (!status.on) ...[
+          const SizedBox(height: 4),
+          _hint(c, '一部手机备份就够了，这部手机可以不开。'),
+        ],
+      ]),
+    ];
+  }
+
   /// 进度和出错原因都放在页首，不用往下翻就能看到。
   Widget _noteBar(AppColors c) {
     final bad = _note == _failed;
@@ -633,6 +670,7 @@ class _CloudBackupPageState extends ConsumerState<CloudBackupPage> {
               padding: const EdgeInsets.fromLTRB(16, 4, 16, 32),
               children: [
                 if (_note.isNotEmpty) _noteBar(c),
+                ..._others(c, status),
                 ...status.config == null ? _setup(c) : _main(c, status),
               ],
             ),

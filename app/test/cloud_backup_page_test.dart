@@ -1,11 +1,15 @@
 // 网盘自动备份的设置页：连接、抄恢复码、备份、再次连接要原来的恢复码。
+import 'dart:convert';
 import 'dart:io';
+
+import 'package:drift/drift.dart' show Value;
 
 import 'package:drift/native.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:material_ui/material_ui.dart';
 import 'package:shared_preferences/shared_preferences.dart';
+import 'package:chengtuan_ledger/ai/ai_preferences.dart';
 import 'package:chengtuan_ledger/app.dart';
 import 'package:chengtuan_ledger/core/router/app_router.dart';
 import 'package:chengtuan_ledger/core/theme/theme_controller.dart';
@@ -92,6 +96,39 @@ void main() {
     await until(() => find.text('图记').evaluate().isNotEmpty);
     container.read(appRouterProvider).push(AppRoutes.settingsCloudBackup);
     await until(() => _key('cloud-connect').evaluate().isNotEmpty);
+
+    // 共用这本账的另一部手机在备份：账本同步过来，这里就看得到。
+    expect(find.text('这本账已经有手机在备份'), findsNothing);
+    await tester.runAsync(() async {
+      final ledger = (await db.select(db.ledgers).get()).first;
+      await db.into(db.aiMemories).insert(
+        AiMemoriesCompanion.insert(
+          uuid: 'note-from-other-phone',
+          createdAt: DateTime.now(),
+          updatedAt: DateTime.now(),
+          ledgerId: ledger.id,
+          ownerUsername: const Value(AiPreferencesRepository.sharedOwner),
+          merchantKey: 'other-phone',
+          kind: const Value(AiPreferencesRepository.backupKind),
+          state: const Value('hidden'),
+          valueJson: Value(
+            jsonEncode({
+              'on': true,
+              'ledger': ledger.uuid,
+              'who': '小明',
+              'at': DateTime.now().subtract(const Duration(days: 5)).toUtc().toIso8601String(),
+              'images': 12,
+              'pending': 3,
+            }),
+          ),
+        ),
+      );
+    });
+    await until(() => _key('cloud-other-other-phone').evaluate().isNotEmpty);
+    expect(find.textContaining('小明的手机 · 上次成功'), findsOneWidget);
+    expect(find.textContaining('还有 3 张图没传完'), findsOneWidget);
+    expect(_key('cloud-other-stale-other-phone'), findsOneWidget);
+    expect(find.text('一部手机备份就够了，这部手机可以不开。'), findsOneWidget);
 
     // 地址不像样、密码不对，都留在这一步并说明。
     await tester.enterText(_key('cloud-url'), '192.168.1.2/dav');

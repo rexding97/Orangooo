@@ -1,11 +1,13 @@
 import 'dart:convert';
 import 'dart:io';
 
+import 'package:drift/drift.dart' show TableUpdateQuery;
 import 'package:flutter/services.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_secure_storage/flutter_secure_storage.dart';
 import 'package:path_provider/path_provider.dart';
 
+import '../../ai/ai_preferences.dart';
 import '../../sync/sync_providers.dart';
 import '../ledgers/ledger_providers.dart';
 import '../providers.dart';
@@ -159,6 +161,12 @@ class CloudBackupController extends Notifier<CloudBackupStatus> {
       ..enabledAt = on ? DateTime.now() : null
       ..save();
     state = CloudBackupStatus(config: state.config, state: s);
+    // 关掉以后，别的手机上不再显示「这部手机在备份」。
+    if (!on) {
+      try {
+        await AiPreferencesRepository(ref.read(appDatabaseProvider)).saveBackupNote(who: '', on: false);
+      } catch (_) {}
+    }
   }
 
   /// 打开、回到 App 时调用：到时间了就在后台备份，出错只记下来不打扰。
@@ -191,6 +199,7 @@ class CloudBackupController extends Notifier<CloudBackupStatus> {
             db: ref.read(appDatabaseProvider),
             mediaStore: ref.read(mediaStoreProvider),
             withImages: withImages,
+            who: ref.read(ledgerIdentityProvider).displayName,
             fetchOriginal: devices == null
                 ? remote.fetch
                 : (String sha) => devices.fetchOriginal(sha, dir),
@@ -217,6 +226,16 @@ class CloudBackupController extends Notifier<CloudBackupStatus> {
 final cloudBackupProvider = NotifierProvider<CloudBackupController, CloudBackupStatus>(
   CloudBackupController.new,
 );
+
+/// 别的手机对这本账的备份情况，账本同步过来就更新。
+final otherBackupsProvider = StreamProvider.autoDispose<List<BackupNote>>((ref) async* {
+  final db = ref.watch(appDatabaseProvider);
+  final repo = AiPreferencesRepository(db);
+  yield await repo.otherBackups();
+  await for (final _ in db.tableUpdates(TableUpdateQuery.onTable(db.aiMemories))) {
+    yield await repo.otherBackups();
+  }
+});
 
 /// 放临时文件的目录；测试里换掉。
 final cloudBackupTempDirProvider = Provider<Future<Directory> Function()>(

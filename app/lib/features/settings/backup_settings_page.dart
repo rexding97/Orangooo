@@ -13,8 +13,10 @@ import '../../core/theme/app_colors.dart';
 import '../../core/theme/app_tints.dart';
 import '../../core/utils/format.dart';
 import '../../core/widgets/candy_widgets.dart';
+import '../../ai/ai_preferences.dart';
 import '../../data/backup/backup_time.dart';
 import '../../data/backup/ledger_backup.dart';
+import '../../data/cloud_backup/cloud_backup_controller.dart';
 import '../../data/ledgers/ledger_contracts.dart';
 import '../../data/ledgers/ledger_providers.dart';
 import '../../data/providers.dart';
@@ -445,6 +447,23 @@ class _BackupSettingsPageState extends ConsumerState<BackupSettingsPage> {
                       onTap: () => context.push(AppRoutes.settingsCloudBackup),
                     ),
                   ),
+                  // 共用这本账的其他手机在备份时，在这里就能看到。
+                  for (final n in ref.watch(otherBackupsProvider).value ?? const <BackupNote>[])
+                    Padding(
+                      padding: const EdgeInsets.fromLTRB(4, 0, 4, 12),
+                      child: Text(
+                        n.at == null
+                            ? '${n.label}在备份这本账，还没有成功过'
+                            : '${n.label}在备份这本账 · 上次成功 ${fullDateLabel(n.at!)} ${timeLabel(n.at!)}',
+                        key: ValueKey('backup-other-${n.deviceId}'),
+                        style: TextStyle(
+                          fontSize: 12.5,
+                          fontWeight: FontWeight.w700,
+                          color: n.stale(DateTime.now()) ? c.warning : c.text2,
+                          height: 1.5,
+                        ),
+                      ),
+                    ),
                   _card(
                     c,
                     Column(

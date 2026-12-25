@@ -275,6 +275,34 @@ Map<String, dynamic> _decodeMap(String raw) {
 }
 
 /// AI 偏好、教过的规则与商户习惯的本地仓库。
+/// 某部手机对这本账的网盘备份情况。随账本同步，共用这本账的其他手机也看得到。
+class BackupNote {
+  const BackupNote({
+    required this.deviceId,
+    required this.who,
+    this.at,
+    this.images = 0,
+    this.pending = 0,
+  });
+
+  final String deviceId;
+
+  /// 那部手机上「我」的名字；没有就是空的。
+  final String who;
+
+  /// 上次备份成功的时间。
+  final DateTime? at;
+  final int images;
+
+  /// 还没传上去的图片数。
+  final int pending;
+
+  String get label => who.isEmpty ? '另一部手机' : '$who的手机';
+
+  /// 超过 3 天没成功，该提醒对方看看了。
+  bool stale(DateTime now) => at == null || now.difference(at!) > const Duration(days: 3);
+}
+
 class AiPreferencesRepository {
   AiPreferencesRepository(this.db);
 
@@ -1084,6 +1112,82 @@ class AiPreferencesRepository {
       }
     }
     db.markTablesUpdated([db.aiMemories]);
+  }
+
+  // ---------------------------------------------------------------------------
+  // 网盘备份情况：一部手机负责备份，共用这本账的其他手机看得到
+  //
+  // 和上面一样借用 ai_memories：归 #ledger，键是设备编号，各写各的，不会互相覆盖。
+
+  static const backupKind = 'backup_status';
+
+  Future<Ledger?> _onlyLedger() => (db.select(db.ledgers)
+        ..where((l) => l.deletedAt.isNull())
+        ..limit(1))
+      .getSingleOrNull();
+
+  /// 记下这部手机备份这本账的情况；[on] 为假表示不再备份。
+  Future<void> saveBackupNote({
+    required String who,
+    required bool on,
+    DateTime? at,
+    int images = 0,
+    int pending = 0,
+  }) async {
+    final ledger = await _onlyLedger();
+    if (ledger == null) return;
+    final rows = (await _extras(ledger.id, sharedOwner, backupKind))
+        .where((r) => r.merchantKey == db.deviceId)
+        .toList();
+    if (rows.isEmpty && !on) return;
+    final value = jsonEncode({
+      'on': on,
+      // 恢复成新账本后编号会变，旧的记录就不算数了。
+      'ledger': ledger.uuid,
+      'who': _clip(who.trim(), 32),
+      'at': at?.toUtc().toIso8601String(),
+      'images': images,
+      'pending': pending,
+    });
+    if (rows.isEmpty) {
+      await _addExtra(ledger.id, sharedOwner, backupKind, db.deviceId, value);
+    } else {
+      for (final r in rows) {
+        await db.customStatement(
+          'UPDATE ai_memories SET value_json = ?, updated_at = ?, rev = rev + 1 WHERE uuid = ?',
+          [value, _epochSeconds(_now()), r.uuid],
+        );
+      }
+    }
+    db.markTablesUpdated([db.aiMemories]);
+  }
+
+  /// 别的手机对这本账的备份情况（只列还开着的），最近成功的在前。
+  Future<List<BackupNote>> otherBackups() async {
+    final ledger = await _onlyLedger();
+    if (ledger == null) return const [];
+    final latest = <String, AiMemory>{};
+    for (final r in await _extras(ledger.id, sharedOwner, backupKind)) {
+      final had = latest[r.merchantKey];
+      if (had == null || r.updatedAt.isAfter(had.updatedAt)) latest[r.merchantKey] = r;
+    }
+    final notes = <BackupNote>[];
+    for (final r in latest.values) {
+      if (r.merchantKey == db.deviceId) continue;
+      final v = _decodeMap(r.valueJson);
+      if (v['on'] != true || v['ledger'] != ledger.uuid) continue;
+      notes.add(
+        BackupNote(
+          deviceId: r.merchantKey,
+          who: (v['who'] ?? '').toString(),
+          at: DateTime.tryParse((v['at'] ?? '').toString())?.toLocal(),
+          images: (v['images'] as num?)?.toInt() ?? 0,
+          pending: (v['pending'] as num?)?.toInt() ?? 0,
+        ),
+      );
+    }
+    final never = DateTime.fromMillisecondsSinceEpoch(0);
+    return notes..sort((a, b) => (b.at ?? never).compareTo(a.at ?? never));
   }
 
   // ---------------------------------------------------------------------------

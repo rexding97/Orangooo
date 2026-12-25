@@ -8,6 +8,7 @@ import 'package:crypto/crypto.dart';
 import 'package:drift/native.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:path/path.dart' as p;
+import 'package:chengtuan_ledger/ai/ai_preferences.dart';
 import 'package:chengtuan_ledger/data/backup/ledger_backup.dart';
 import 'package:chengtuan_ledger/data/cloud_backup/backup_crypto.dart';
 import 'package:chengtuan_ledger/data/cloud_backup/cloud_backup.dart';
@@ -226,6 +227,72 @@ void main() {
     state = await cloud().backup(db: a.db, mediaStore: a.store);
     expect((state.pending, state.lastError), (0, ''));
     expect(server.count('PUT', 'blobs/o/') - before, 2, reason: '传过的两张不重传');
+  });
+
+  test('共用这本账的另一部手机看得到备份情况；关掉、恢复成新账本后不再显示', () async {
+    // 两部手机同步同一本账：这里用同一个库文件，各自的设备编号不同。
+    final file = File(p.join(tmp.path, 'shared.sqlite'));
+    AppDatabase open(String device) {
+      final db = AppDatabase(NativeDatabase(file), deviceId: device);
+      addTearDown(db.close);
+      return db;
+    }
+
+    final storeA = MediaStore(Directory(p.join(tmp.path, 'a')));
+    await storeA.ensureDirectories();
+    final dbA = open('phone-a');
+    await seedIfNeeded(dbA, now: DateTime(2026, 12, 1));
+    final a = _Phone(dbA, storeA);
+    await a.bill('早饭', 1200);
+    final b = AiPreferencesRepository(open('phone-b'));
+    expect(await b.otherBackups(), isEmpty);
+
+    final at = DateTime(2026, 12, 25, 9, 30);
+    await cloud().backup(db: a.db, mediaStore: a.store, now: at, who: '小明');
+    expect(await AiPreferencesRepository(a.db).otherBackups(), isEmpty, reason: '自己不算「别的手机」');
+    var seen = await b.otherBackups();
+    expect((seen.single.label, seen.single.at, seen.single.images, seen.single.pending), (
+      '小明的手机',
+      at,
+      1,
+      0,
+    ));
+    expect(seen.single.stale(at.add(const Duration(days: 2))), isFalse);
+    expect(seen.single.stale(at.add(const Duration(days: 4))), isTrue);
+
+    // 备份情况不算账本内容：没有新账单，第二天不会再传一份账单数据。
+    await cloud().backup(
+      db: a.db,
+      mediaStore: a.store,
+      now: at.add(const Duration(days: 1)),
+      who: '',
+    );
+    expect(server.files.keys.where((k) => k.contains('/snapshots/')), hasLength(1));
+    seen = await b.otherBackups();
+    expect((seen.single.label, seen.single.at), ('另一部手机', at.add(const Duration(days: 1))));
+    // 旧版手机只认 kind = merchant 的记忆，看不到这一条。
+    expect(await AiPreferencesRepository(a.db).listMemories(
+      ledgerId: (await a.db.select(a.db.ledgers).get()).first.id,
+      owner: AiPreferencesRepository.sharedOwner,
+    ), isEmpty);
+
+    // 恢复成一本新账本：那是另一本账了，不显示。
+    await a.bill('午饭', 2500);
+    await cloud().backup(db: a.db, mediaStore: a.store, now: at.add(const Duration(days: 2)), who: '小明');
+    final uuid = (await cloud().ledgers()).single.uuid;
+    final zip = File(p.join(tmp.path, 'snapshot.zip'));
+    await cloud().downloadSnapshot(uuid, (await cloud().snapshots(uuid)).first, zip);
+    final c = await _Phone.create(tmp, 'c', seed: false);
+    await LedgerBackupService(db: c.db, mediaStore: c.store).importFile(
+      zip,
+      asNew: const RestoreAsNew(ledgerUuid: 'new-ledger', name: '恢复的账本'),
+    );
+    expect(await c.db.select(c.db.bills).get(), hasLength(2));
+    expect(await AiPreferencesRepository(c.db).otherBackups(), isEmpty);
+
+    // 关掉自动备份：别的手机上不再显示。
+    await AiPreferencesRepository(a.db).saveBackupNote(who: '小明', on: false);
+    expect(await b.otherBackups(), isEmpty);
   });
 
   test('网盘不支持改名就直接传；这个位置不能写入时说清楚', () async {

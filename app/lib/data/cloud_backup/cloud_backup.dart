@@ -5,6 +5,7 @@ import 'package:archive/archive_io.dart';
 import 'package:crypto/crypto.dart' as hash;
 import 'package:path/path.dart' as p;
 
+import '../../ai/ai_preferences.dart';
 import '../../sync/sync_engine.dart';
 import '../backup/ledger_backup.dart';
 import '../database/app_database.dart';
@@ -151,6 +152,7 @@ class CloudBackup {
     Future<File?> Function(String sha256)? fetchOriginal,
     void Function(int done, int total)? onProgress,
     DateTime? now,
+    String? who,
   }) async {
     final state = CloudBackupState.load(mediaStore)
       ..lastTry = now ?? DateTime.now()
@@ -164,7 +166,9 @@ class CloudBackup {
       final dir = '$root/ledgers/${ledger.uuid}';
       final records = [
         for (final r in await SyncEngine(db: db, mediaStore: mediaStore).exportAllRecords())
-          r.toJson(),
+          // 各手机的备份情况不算账本内容：每次备份完都会变，算进去就天天都要重传。
+          if (!(r.table == 'ai_memories' && r.data['kind'] == AiPreferencesRepository.backupKind))
+            r.toJson(),
       ];
       final digest = hash.sha256.convert(utf8.encode(jsonEncode(records))).toString();
       final at = (now ?? DateTime.now()).toUtc();
@@ -265,6 +269,18 @@ class CloudBackup {
         }
       } on WebDavException {
         // 留着旧文件没有坏处。
+      }
+      // 记进账本，共用这本账的其他手机也能看到；记不上（比如账本只读）不算备份失败。
+      if (who != null) {
+        try {
+          await AiPreferencesRepository(db).saveBackupNote(
+            who: who,
+            on: true,
+            at: now ?? DateTime.now(),
+            images: images.length,
+            pending: pending,
+          );
+        } catch (_) {}
       }
       return state
         ..lastOk = now ?? DateTime.now()

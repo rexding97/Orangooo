@@ -97,6 +97,8 @@ open class AutoBillAccessibilityService : AccessibilityService() {
         const val OCR_CACHE_TTL_MS = 2500L
         const val OCR_SETTLE_MS = 250L
         const val OCR_RETRY_DELAY_MS = 350L
+        /** 藏起团子到截图之间留的时间，够画完两三帧。 */
+        private const val HIDE_BEFORE_CAPTURE_MS = 80L
         const val OCR_MIN_INTERVAL_MS = 800L
         const val OCR_SHORT_TEXT = 20
         const val OCR_UNSETTLED_MIN_LEN = 100
@@ -1974,6 +1976,13 @@ open class AutoBillAccessibilityService : AccessibilityService() {
         captureInFlight = true
         lastCaptureAt = now
         cancelAutoHide()
+        // 团子会挡住下面的字，先藏起来；等这一帧真的画完再截。
+        overlayView?.visibility = View.INVISIBLE
+        mainHandler.postDelayed(::takeCapture, HIDE_BEFORE_CAPTURE_MS)
+    }
+
+    @androidx.annotation.RequiresApi(Build.VERSION_CODES.R)
+    private fun takeCapture() {
         try {
             takeScreenshot(
                 android.view.Display.DEFAULT_DISPLAY,
@@ -1981,6 +1990,7 @@ open class AutoBillAccessibilityService : AccessibilityService() {
                 object : TakeScreenshotCallback {
                     override fun onSuccess(screenshot: ScreenshotResult) {
                         captureInFlight = false
+                        overlayView?.visibility = View.VISIBLE
                         var bitmap: Bitmap? = null
                         try {
                             val buffer = screenshot.hardwareBuffer
@@ -2007,12 +2017,15 @@ open class AutoBillAccessibilityService : AccessibilityService() {
                             return
                         }
                         captures.add(file)
+                        // 面板上写着张数，不再弹提示：提示会被拍进下一张。
                         renderOverlay()
-                        toast("已截第 ${captures.size} 张")
+                        // 点对勾之前这一两秒先把字认好。
+                        LocalOcr.prepare(this@AutoBillAccessibilityService, file.absolutePath)
                     }
 
                     override fun onFailure(errorCode: Int) {
                         captureInFlight = false
+                        overlayView?.visibility = View.VISIBLE
                         if (errorCode == AccessibilityService.ERROR_TAKE_SCREENSHOT_INTERVAL_TIME_SHORT) {
                             toast("截屏太频繁，稍等一下再试")
                         } else {
@@ -2024,6 +2037,7 @@ open class AutoBillAccessibilityService : AccessibilityService() {
             )
         } catch (_: Exception) {
             captureInFlight = false
+            overlayView?.visibility = View.VISIBLE
             toast("截屏失败，请重试")
             scheduleAutoHide()
         }
@@ -2116,6 +2130,7 @@ open class AutoBillAccessibilityService : AccessibilityService() {
 
     private fun clearCaptures() {
         for (file in captures) {
+            LocalOcr.forget(file.absolutePath)
             try {
                 file.delete()
             } catch (_: Exception) {

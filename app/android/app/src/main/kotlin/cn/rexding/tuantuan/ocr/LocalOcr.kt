@@ -21,9 +21,41 @@ object LocalOcr {
     private var engine: OcrEngine? = null
     private var lastUsed = 0L
 
-    /** 认一个图片文件；[done] 在主线程回调。 */
-    fun recognizeFile(context: Context, path: String, done: (Result<List<OcrBox>>) -> Unit) =
-        submit(context, done) { decode(path) }
+    /** 提前认的一张图；除了 [dropped] 都只在主线程读写。 */
+    private class Ahead {
+        @Volatile var dropped = false
+        var result: Result<List<OcrBox>>? = null
+        var waiting: ((Result<List<OcrBox>>) -> Unit)? = null
+    }
+
+    private val ahead = HashMap<String, Ahead>()
+
+    /** 估计马上要认的图先认好，[recognizeFile] 来取时不用再等；不要了用 [forget]。在主线程调用。 */
+    fun prepare(context: Context, path: String) {
+        if (path in ahead) return
+        val a = Ahead()
+        ahead[path] = a
+        submit(context, { r ->
+            a.result = r
+            a.waiting?.invoke(r)
+        }) { if (a.dropped) error("不用认了") else decode(path) }
+    }
+
+    fun forget(path: String) {
+        ahead.remove(path)?.dropped = true
+    }
+
+    /** 认一个图片文件；在主线程调用，[done] 也在主线程回调。 */
+    fun recognizeFile(context: Context, path: String, done: (Result<List<OcrBox>>) -> Unit) {
+        val a = ahead.remove(path)
+        val ready = a?.result
+        when {
+            // 提前认的时候没成，再正经认一次。
+            a == null || ready?.isFailure == true -> submit(context, done) { decode(path) }
+            ready != null -> done(ready)
+            else -> a.waiting = done
+        }
+    }
 
     /** 认一张内存里的图；认完由这里回收。 */
     fun recognizeBitmap(context: Context, bitmap: Bitmap, done: (Result<List<OcrBox>>) -> Unit) =

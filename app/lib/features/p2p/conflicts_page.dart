@@ -9,9 +9,9 @@ import '../../core/utils/format.dart';
 import '../../core/widgets/candy_widgets.dart';
 import '../../data/ledgers/ledger_providers.dart';
 import '../../data/providers.dart';
+import '../../p2p/conflict_fields.dart';
 import '../../p2p/p2p_contracts.dart';
 import '../ledgers/ledger_widgets.dart';
-import 'conflict_fields.dart';
 
 /// 两人同时改同一条时被盖掉的内容，可以找回。
 class ConflictsPage extends ConsumerStatefulWidget {

@@ -1006,6 +1006,17 @@ class AiPreferencesRepository {
     db.markTablesUpdated([db.aiMemories]);
   }
 
+  /// 撤销 [deleteMemory]。
+  Future<void> restoreMemories(Iterable<String> uuids) async {
+    for (final uuid in uuids) {
+      await db.customStatement(
+        'UPDATE ai_memories SET deleted_at = NULL, updated_at = ?, rev = rev + 1 WHERE uuid = ?',
+        [_epochSeconds(_now()), uuid],
+      );
+    }
+    db.markTablesUpdated([db.aiMemories]);
+  }
+
   Future<void> clearMemories({required int ledgerId, required String owner}) async {
     final now = _now();
     await db.customStatement(

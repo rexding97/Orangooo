@@ -11,6 +11,7 @@ import '../data/database/app_database.dart';
 import '../data/database/tables.dart';
 import '../data/ledgers/ledger_providers.dart';
 import '../data/providers.dart';
+import '../data/recurring/recurring_schedule.dart';
 import '../sync/sync_providers.dart';
 import 'agent_actions.dart';
 import 'ai_channel.dart';
@@ -567,18 +568,29 @@ class AssistantController extends Notifier<List<AssistantMessage>> {
       }
 
       if (creates.isNotEmpty) {
-        final drafts = await _resolveDrafts([
+        final asked = [
           for (final a in creates)
             if (((a.arguments['amount_cents'] as Object?) is num) &&
                 (a.arguments['amount_cents'] as num) > 0)
-              AiRecognizeDraft.fromJson(a.arguments),
-        ]);
+              a.arguments,
+        ];
+        final drafts = await _resolveDrafts([for (final a in asked) AiRecognizeDraft.fromJson(a)]);
         if (stale()) return;
         if (drafts.isEmpty && writes.isEmpty) {
           await finish('没听出金额呢，可以说得具体一点，比如「中午吃面 25 微信」。');
           return;
         }
-        reply.drafts = [for (final d in drafts) AssistantDraft(d)];
+        reply.drafts = [
+          for (final (i, d) in drafts.indexed)
+            AssistantDraft(
+              d,
+              reimburse: d.type == 'income' || drafts.length != asked.length
+                  ? ReimburseStatus.none
+                  : ReimburseStatus.values.where((s) => s.name == asked[i]['reimburse_status']).firstOrNull ??
+                        ReimburseStatus.none,
+              recurring: drafts.length == asked.length ? DraftRecurring.parse(asked[i]['recurring']) : null,
+            ),
+        ];
         if (writes.isEmpty) {
           await finish(
             lastReply.isNotEmpty ? lastReply : '帮你生成了 ${drafts.length} 条草稿，确认一下就能保存～',
@@ -849,7 +861,8 @@ class AssistantController extends Notifier<List<AssistantMessage>> {
     final card = msg.actions.where((a) => a.action.id == actionId).firstOrNull;
     if (card == null || card.status != AgentCardStatus.pending) return;
     await _perform(msg, card);
-    if (card.status == AgentCardStatus.done) await _continueAfter(msg);
+    // 切换账本后这个对话就关了，不接着做。
+    if (card.status == AgentCardStatus.done && card.preview.normalized['leaves'] != true) await _continueAfter(msg);
   }
 
   /// 同一条回复里可能分几步做，每一步 AI 都从 act_1 编起。
@@ -1026,22 +1039,75 @@ class AssistantController extends Notifier<List<AssistantMessage>> {
       final ledger = await ref
           .read(ledgerRepositoryProvider)
           .getDefaultLedger();
-      final id = await ref
-          .read(billRepositoryProvider)
-          .createBill(
-            ledgerId: ledger.id,
-            type: d.type == 'income' ? BillType.income : BillType.expense,
-            amountCents: d.amountCents,
-            categoryId: d.categoryId,
-            accountId: d.accountId,
-            account: d.accountName ?? '',
-            occurredAt: d.occurredAt ?? DateTime.now(),
-            note: d.note.trim(),
-            merchant: d.merchant.trim(),
-            title: d.title.trim(),
-            memberId: d.memberId,
-            tagIds: d.tagIds,
-          );
+      final type = d.type == 'income' ? BillType.income : BillType.expense;
+      final at = d.occurredAt ?? DateTime.now();
+      // 账单、周期、报销、退款要么都记上，要么都不记。
+      final id = await ref.read(appDatabaseProvider).transaction(() async {
+        final day = DateTime(at.year, at.month, at.day);
+        final rule = item.recurring == null
+            ? null
+            : await ref
+                  .read(recurringRepositoryProvider)
+                  .createRule(
+                    ledgerId: ledger.id,
+                    frequency: item.recurring!.frequency,
+                    everyN: item.recurring!.everyN,
+                    startDate: day,
+                    endDate: item.recurring!.endDate,
+                    type: type,
+                    amountCents: d.amountCents,
+                    categoryId: d.categoryId,
+                    accountId: d.accountId,
+                    account: d.accountName ?? '',
+                    note: d.note.trim(),
+                    merchant: d.merchant.trim(),
+                    title: d.title.trim(),
+                    memberId: d.memberId,
+                    tagIds: d.tagIds,
+                  );
+        final id = await ref
+            .read(billRepositoryProvider)
+            .createBill(
+              ledgerId: ledger.id,
+              type: type,
+              amountCents: d.amountCents,
+              originalAmountCents: d.originalAmountCents,
+              discountAmountCents: d.discountCents,
+              categoryId: d.categoryId,
+              accountId: d.accountId,
+              account: d.accountName ?? '',
+              occurredAt: at,
+              note: d.note.trim(),
+              merchant: d.merchant.trim(),
+              title: d.title.trim(),
+              memberId: d.memberId,
+              tagIds: d.tagIds,
+              // 这一笔就是第一期，编号按规则算，另一台手机生成时会合成同一笔。
+              uuid: rule == null ? null : recurringBillUuid(rule.uuid, occurrenceDateKey(day)),
+              recurringRuleId: rule?.id,
+              recurringOccurrence: rule == null ? null : occurrenceDateKey(day),
+            );
+        if (d.refundedCents > 0) {
+          await ref
+              .read(refundRepositoryProvider)
+              .addRefund(
+                billId: id,
+                amountCents: d.refundedCents,
+                occurredAt: d.refundedAt ?? DateTime.now(),
+                reason: '记账时已退款',
+              );
+        }
+        if (item.reimburse != ReimburseStatus.none) {
+          await ref
+              .read(billRepositoryProvider)
+              .updateReimbursement(
+                billId: id,
+                status: item.reimburse,
+                reimbursedCents: item.reimburse == ReimburseStatus.done ? d.amountCents - d.refundedCents : null,
+              );
+        }
+        return id;
+      });
       item.savedBillId = id;
       await _recordDraft(id, d);
       return id;

@@ -2,6 +2,8 @@ import 'package:drift/drift.dart';
 import 'package:uuid/uuid.dart';
 
 import '../database/app_database.dart';
+import '../database/tables.dart';
+import 'models.dart';
 
 /// 预算周期：月度 / 年度。
 enum BudgetPeriod { monthly, yearly }
@@ -10,6 +12,18 @@ BudgetPeriod budgetPeriodFrom(String value) =>
     value == 'yearly' ? BudgetPeriod.yearly : BudgetPeriod.monthly;
 
 /// 预算：总预算（categoryId 为空）或某个一级分类的预算，按月 / 按年重复。
+/// 一段时间里花掉的预算（分，已扣退款和报销）；[categoryId] 为空算全部支出，一级分类连同下面的小分类。
+int budgetSpentCents(Iterable<BillListItem> bills, int? categoryId, List<Category> categories) {
+  final ids = {
+    ?categoryId,
+    for (final c in categories)
+      if (categoryId != null && c.parentId == categoryId) c.id,
+  };
+  return bills
+      .where((it) => it.bill.type == BillType.expense && (categoryId == null || ids.contains(it.bill.categoryId)))
+      .fold(0, (sum, it) => sum + it.netAmountCents);
+}
+
 class BudgetRepository {
   BudgetRepository(this.db);
 

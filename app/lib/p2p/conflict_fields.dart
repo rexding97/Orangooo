@@ -1,6 +1,6 @@
-import '../../core/utils/format.dart';
-import '../../core/utils/money.dart';
-import '../../p2p/p2p_contracts.dart';
+import '../core/utils/format.dart';
+import '../core/utils/money.dart';
+import 'p2p_contracts.dart';
 
 /// 冲突里一处不同的内容，已经是给用户看的文字。
 class ConflictField {

@@ -80,27 +80,6 @@ class _BudgetPageState extends ConsumerState<BudgetPage> {
     return '已删除分类';
   }
 
-  bool _matches(BillListItem item, int categoryId, List<Category> categories) {
-    final raw = item.bill.categoryId;
-    if (raw == null) return false;
-    if (raw == categoryId) return true;
-    for (final c in categories) {
-      if (c.id == raw && c.parentId == categoryId) return true;
-    }
-    return false;
-  }
-
-  int _spent(Iterable<BillListItem> expenses, int? categoryId, List<Category> categories) {
-    var total = 0;
-    for (final it in expenses) {
-      if (it.bill.type != BillType.expense) continue;
-      if (categoryId == null || _matches(it, categoryId, categories)) {
-        total += it.netAmountCents;
-      }
-    }
-    return total;
-  }
-
   Future<int?> _askAmount({
     required String title,
     int? initialCents,
@@ -442,7 +421,7 @@ class _BudgetPageState extends ConsumerState<BudgetPage> {
                       budgets.where((b) => b.period == _period.name).toList();
                   final overall = periodBudgets.where((b) => b.categoryId == null).firstOrNull;
                   final catBudgets = periodBudgets.where((b) => b.categoryId != null).toList();
-                  final overallSpent = _spent(expenses, null, categories);
+                  final overallSpent = budgetSpentCents(expenses, null, categories);
                   return ListView(
                     padding: const EdgeInsets.fromLTRB(16, 2, 16, 24),
                     children: [
@@ -486,7 +465,7 @@ class _BudgetPageState extends ConsumerState<BudgetPage> {
                           _buildCategoryBudgetCard(
                             c,
                             b,
-                            _spent(expenses, b.categoryId, categories),
+                            budgetSpentCents(expenses, b.categoryId, categories),
                             categories,
                           ),
                     ],

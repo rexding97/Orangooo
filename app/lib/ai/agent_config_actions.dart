@@ -11,15 +11,21 @@ import '../data/database/app_database.dart';
 import '../data/database/tables.dart';
 import '../data/recurring/recurring_schedule.dart';
 import '../data/repositories/account_repository.dart';
+import '../data/repositories/bill_repository.dart';
 import '../data/repositories/budget_repository.dart';
 import '../data/repositories/category_repository.dart';
 import '../data/repositories/item_repository.dart';
 import '../data/repositories/ledger_repository.dart';
+import '../data/repositories/models.dart';
 import '../data/repositories/recurring_repository.dart';
 import '../data/repositories/savings_repository.dart';
 import '../data/repositories/tag_repository.dart';
 import 'agent_actions.dart';
+import 'ai_preferences.dart';
+import 'ai_private_words.dart';
 import 'assistant_api.dart';
+
+part 'agent_config_more.dart';
 
 /// 一次最多调整多少项配置。
 const int _maxConfigChanges = 40;
@@ -38,7 +44,7 @@ const Set<String> directConfigChanges = {
 /// 账户能选几种颜色，和 AccountKindIcon.colorCount 一致。
 const int _accountColors = 4;
 
-const List<String> _configSections = ['categories', 'tags', 'accounts', 'budgets', 'recurring', 'savings', 'items'];
+const List<String> _configSections = ['categories', 'tags', 'accounts', 'budgets', 'recurring', 'savings', 'items', 'private_words'];
 
 /// 少用的几类怎么写，AI 查配置时才告诉它，免得每次提问都带着。
 const Map<String, String> configHow = {
@@ -50,10 +56,17 @@ const Map<String, String> configHow = {
   'savings': '存钱目标（goal 写目标名称，金额单位是分）：'
       '{"do":"savings.add","name":"旅行","target_cents":500000,"deadline":"2027-06-01","note":""}；'
       '{"do":"savings.update","goal":"旅行","target_cents":600000} 只写要改的字段，可改 name、target_cents、deadline、note；'
-      '{"do":"savings.delete","goal":"…"}',
+      '{"do":"savings.delete","goal":"…"}；'
+      '{"do":"savings.deposit","goal":"旅行","amount_cents":50000,"date":"2026-12-01","note":""} 存入，取出用 savings.withdraw；'
+      '{"do":"savings.entry_delete","entry_id":1} 删一条存取记录',
   'items': '物品（type 写类型名，item 写物品名）：'
       '{"do":"item_type.add","name":"玩具"}、{"do":"item_type.rename","type":"…","name":"…"}、{"do":"item_type.delete","type":"…"}、'
-      '{"do":"item_type.sort","first":["排在最前面的类型"]}、{"do":"item.rename","item":"…","name":"…"}、{"do":"item.delete","item":"…"}',
+      '{"do":"item_type.sort","first":["排在最前面的类型"]}、{"do":"item.delete","item":"…"}；'
+      '{"do":"item.add","name":"纸尿裤 L 码","type":"纸尿裤","quantity":2,"unit":"包","cost_cents":19800} 还可以写 brand、spec、purchased_at、channel、location、expiry_at、tracking（count 按次数、days 按天数算成本）、target_cents（目标成本）；'
+      '{"do":"item.update","item":"…"} 只写要改的，字段同上；'
+      '{"do":"item.buy","item":"…","quantity":1,"amount_cents":9900,"date":"","note":""} 又买了；{"do":"item.use","item":"…","quantity":1} 用掉了。日期不写就是今天',
+  'accounts': '账户新建和修改还可以写 initial_balance_cents（期初余额，可以是负数）、note、member（归谁，空字符串是不指定）',
+  'private_words': '遮挡词是用户不想让 AI 看到的人名、小区名，这里只告诉你有几个：{"do":"word.add","word":"…"}、{"do":"word.remove","word":"…"}。对话里的〔隐私1〕就是已经遮住的词，要去掉它就原样写进 word。要看有哪些，打开「AI 习惯」',
 };
 
 const _accountKindLabels = {
@@ -150,23 +163,42 @@ extension AgentConfigActions on AgentActionExecutor {
         if (t.parentId == null) tagNode(t, withChildren: true),
     ];
 
+    final memberName = {
+      for (final m in await (db.select(db.members)..where((m) => m.deletedAt.isNull())).get()) m.id: m.name,
+    };
     final accountList = [
       for (final a in accounts)
         {
           'name': a.name,
           'kind': a.kind.name,
           if (a.archived) 'archived': true,
+          if (a.initialBalance != 0) 'initial_balance_cents': a.initialBalance,
+          if (a.note.isNotEmpty) 'note': a.note,
+          if (a.memberId != null) 'member': ?memberName[a.memberId],
           'bills': accountCounts[a.id] ?? 0,
         },
     ];
 
     final budgets = await _activeBudgets(db, ledgerId);
+    final now = DateTime.now();
+    final yearBills = budgets.isEmpty
+        ? const <BillListItem>[]
+        : await BillRepository(db).getBillList(start: DateTime(now.year), end: DateTime(now.year + 1));
+    int spent(Budget b) => budgetSpentCents(
+          b.period == BudgetPeriod.yearly.name
+              ? yearBills
+              : yearBills.where((it) => it.bill.occurredAt.month == now.month),
+          b.categoryId,
+          cats,
+        );
     final budgetList = [
       for (final b in budgets)
         {
           'period': b.period,
           'category': _budgetCategoryLabel(cats, b.categoryId),
           'amount_cents': b.amount,
+          'spent_cents': spent(b),
+          'left_cents': b.amount - spent(b),
           if (b.name.isNotEmpty) 'name': b.name,
         },
     ];
@@ -204,6 +236,15 @@ extension AgentConfigActions on AgentActionExecutor {
           if (d.goal.deadline != null)
             'deadline': occurrenceDateKey(dateOnly(d.goal.deadline!)),
           if (d.goal.note.isNotEmpty) 'note': d.goal.note,
+          'entries': [
+            for (final e in d.entries.take(20))
+              {
+                'entry_id': e.id,
+                'date': occurrenceDateKey(e.occurredAt),
+                'amount_cents': e.amount,
+                if (e.note.isNotEmpty) 'note': e.note,
+              },
+          ],
         },
     ];
 
@@ -221,6 +262,8 @@ extension AgentConfigActions on AgentActionExecutor {
       for (final t in itemTypes) {'name': t.name, 'items': typeCounts[t.id] ?? 0},
     ];
     final shownItems = items.take(100).toList();
+    final details = {for (final d in await ItemRepository(db).getItemDetails()) d.item.id: d};
+    final itemDetails = [for (final i in shownItems) ?details[i.id]];
 
     final summaryParts = <String>[
       '分类 ${cats.length} 个',
@@ -255,15 +298,11 @@ extension AgentConfigActions on AgentActionExecutor {
         if (about.contains('savings')) 'savings': savingsList,
         if (about.contains('items')) ...{
           'item_types': itemTypeList,
-          'items': [
-            for (final item in shownItems)
-              {
-                'name': item.name,
-                'type': item.typeId == null ? '未分类' : (typeNameById[item.typeId] ?? '未分类'),
-              },
-          ],
+          'items': [for (final d in itemDetails) _itemInfo(d)],
           if (items.length > shownItems.length) 'items_more': items.length - shownItems.length,
         },
+        if (about.contains('private_words'))
+          'private_words': (await AiPreferencesRepository(db).privateWords(ledgerId)).length,
         'how': [for (final a in about) ?configHow[a]],
       },
     );
@@ -304,6 +343,7 @@ extension AgentConfigActions on AgentActionExecutor {
         '${c['do']}'.startsWith('item_type.') || '${c['do']}'.startsWith('item.'))) {
       types.add('物品');
     }
+    if (changes.any((c) => '${c['do']}'.startsWith('word.'))) types.add('遮挡词');
     final label = types.length == 1
         ? types.first
         : '${types.sublist(0, types.length - 1).join('、')}和${types.last}';
@@ -400,6 +440,7 @@ Map<String, dynamic> _normalizeChange(Object? raw) {
   final map = Map<String, dynamic>.from(raw);
   final doName = '${map['do'] ?? ''}'.trim();
   if (doName.isEmpty) throw const AgentActionException('缺少 do');
+  if (_moreChanges.contains(doName)) return _normalizeMore(doName, map);
   switch (doName) {
     case 'category.add':
       return {
@@ -466,6 +507,7 @@ Map<String, dynamic> _normalizeChange(Object? raw) {
         'do': doName,
         'name': _requireText(map['name'], '账户名'),
         'kind': _parseAccountKind(map['kind']).name,
+        ..._accountExtras(map),
       };
     case 'account.update':
       final out = <String, dynamic>{
@@ -480,8 +522,9 @@ Map<String, dynamic> _normalizeChange(Object? raw) {
         }
         out['archived'] = map['archived'];
       }
+      out.addAll(_accountExtras(map));
       if (out.length == 2) {
-        throw const AgentActionException('没有要修改的字段（name、kind 或 archived）');
+        throw const AgentActionException('没有要修改的字段（name、kind、archived、initial_balance_cents、note 或 member）');
       }
       return out;
     case 'account.delete':
@@ -662,6 +705,25 @@ Map<String, dynamic> _normalizeChange(Object? raw) {
   }
 }
 
+/// 账户的期初余额、备注、归属成员；只取写了的。
+Map<String, dynamic> _accountExtras(Map<String, dynamic> map) {
+  final cents = map['initial_balance_cents'];
+  return {
+    if (cents != null)
+      'initial_balance_cents': cents is num
+          ? cents.toInt()
+          : int.tryParse('$cents') ?? (throw const AgentActionException('initial_balance_cents 必须是整数（分）')),
+    if (map.containsKey('note')) 'note': '${map['note'] ?? ''}'.trim(),
+    if (map.containsKey('member')) 'member': '${map['member'] ?? ''}'.trim(),
+  };
+}
+
+Future<int?> _memberIdOf(AppDatabase db, String? name) async {
+  if (name == null || name.isEmpty) return null;
+  final all = await (db.select(db.members)..where((m) => m.deletedAt.isNull())).get();
+  return (all.where((m) => m.name == name).firstOrNull ?? (throw AgentActionException('找不到成员「$name」'))).id;
+}
+
 String _requireText(Object? raw, String what) {
   final text = '${raw ?? ''}'.trim();
   if (text.isEmpty) throw AgentActionException('$what不能为空');
@@ -810,6 +872,7 @@ Future<void> _applyConfigChange(
   required bool recordUndo,
 }) async {
   final doName = change['do'] as String;
+  if (_moreChanges.contains(doName)) return _applyMore(db, ledgerId, change, result, recordUndo: recordUndo);
   switch (doName) {
     case 'category.sort':
       final kind = CategoryKind.values.byName(change['kind'] as String);
@@ -1115,8 +1178,14 @@ Future<void> _applyConfigChange(
         ledgerId: ledgerId,
         name: name,
         kind: kind,
+        note: change['note'] as String? ?? '',
+        memberId: await _memberIdOf(db, change['member'] as String?),
+        initialBalanceCents: change['initial_balance_cents'] as int? ?? 0,
       );
       result.diff.add(AgentDiffLine('新建账户', '', name));
+      if (change['initial_balance_cents'] case final int cents) {
+        result.diff.add(AgentDiffLine('「$name」期初余额', '', _yuan(cents)));
+      }
       if (recordUndo) result.undo.add({'do': 'account.add', 'id': id});
       return;
 
@@ -1135,22 +1204,39 @@ Future<void> _applyConfigChange(
       final nameChanged = newName != account.name;
       final kindChanged = newKind != account.kind;
       final archivedChanged = newArchived != account.archived;
-      if (!nameChanged && !kindChanged && !archivedChanged) {
+      final newNote = change['note'] as String? ?? account.note;
+      final newBalance = change['initial_balance_cents'] as int? ?? account.initialBalance;
+      final newMember = change.containsKey('member')
+          ? await _memberIdOf(db, change['member'] as String?)
+          : account.memberId;
+      final memberNames = {for (final m in await db.select(db.members).get()) m.id: m.name};
+      final extras = [
+        if (newBalance != account.initialBalance)
+          AgentDiffLine('「${account.name}」期初余额', _yuan(account.initialBalance), _yuan(newBalance)),
+        if (newNote != account.note)
+          AgentDiffLine('「${account.name}」备注', account.note.isEmpty ? '没填' : account.note, newNote.isEmpty ? '没填' : newNote),
+        if (newMember != account.memberId)
+          AgentDiffLine('「${account.name}」归属', memberNames[account.memberId] ?? '不指定', memberNames[newMember] ?? '不指定'),
+      ];
+      if (!nameChanged && !kindChanged && !archivedChanged && extras.isEmpty) {
         throw AgentActionException('账户「${account.name}」没有需要修改的内容');
       }
       final repo = AccountRepository(db);
-      if (nameChanged || kindChanged) {
+      if (nameChanged || kindChanged || extras.isNotEmpty) {
         await repo.updateAccount(
           id: account.id,
           name: newName,
           kind: newKind,
-          note: account.note,
-          memberId: account.memberId,
-          initialBalanceCents: account.initialBalance,
+          note: newNote,
+          memberId: newMember,
+          initialBalanceCents: newBalance,
         );
       }
       if (archivedChanged) await repo.setArchived(account.id, newArchived);
-      if (nameChanged && !kindChanged && !archivedChanged) {
+      result.diff.addAll(extras);
+      if (!nameChanged && !kindChanged && !archivedChanged) {
+        // 只改了上面几项。
+      } else if (nameChanged && !kindChanged && !archivedChanged) {
         result.diff.add(AgentDiffLine('账户改名', account.name, newName));
       } else if (kindChanged && !nameChanged && !archivedChanged) {
         result.diff.add(AgentDiffLine(
@@ -1699,6 +1785,7 @@ Future<void> _setAccountColor(AppDatabase db, Account a, int color) => AccountRe
 Future<bool> _undoConfigEntry(AppDatabase db, Map<String, dynamic> entry) async {
   final doName = '${entry['do'] ?? ''}';
   if (_sortLabels.containsKey(doName)) return _undoOrder(db, entry);
+  if (_moreChanges.contains(doName)) return _undoMore(db, entry);
   final id = (entry['id'] as num?)?.toInt();
   if (id == null) return false;
   switch (doName) {

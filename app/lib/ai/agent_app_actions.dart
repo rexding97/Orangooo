@@ -4,6 +4,7 @@ import '../core/router/app_router.dart';
 import '../data/database/app_database.dart';
 import 'agent_actions.dart';
 import 'agent_config_actions.dart';
+import 'agent_ledger_actions.dart';
 import 'assistant_api.dart';
 import 'assistant_app.dart';
 import 'assistant_pages.dart';
@@ -21,9 +22,10 @@ extension AgentAppActions on AgentActionExecutor {
       data[a] = switch (a) {
         'settings' => await _app.settings(),
         'sync' => await _app.sync(),
+        'capture' => await _app.capture(),
         'backup' => await _app.backup(),
         'account' => await _app.account(),
-        _ => throw AgentActionException('没有「$a」，about 只能是 settings、sync、backup、account'),
+        _ => throw AgentActionException('没有「$a」，about 只能是 settings、sync、capture、backup、account'),
       };
     }
     return AgentObservation(action: action.name, summary: 'App 现在的情况', data: data);
@@ -110,10 +112,11 @@ extension AgentAppActions on AgentActionExecutor {
     return kept == 0 ? '已改回原来的设置' : '已改回 ${mine.length} 项，$kept 项后来又改过，没有动';
   }
 
-  AgentPreparedAction prepareTask(AgentAction action) {
+  Future<AgentPreparedAction> prepareTask(AgentAction action) async {
     final task = '${action.arguments['do'] ?? ''}'.trim();
+    if (assistantSteps.contains(task)) return _app.prepareStep(action, task);
     final name = assistantTasks[task];
-    if (name == null) throw AgentActionException('do 只能是 ${assistantTasks.keys.join('、')}');
+    if (name == null) throw AgentActionException('do 只能是 ${[...assistantTasks.keys, ...assistantSteps].join('、')}');
     return AgentPreparedAction(
       action: action,
       summary: name,
@@ -126,9 +129,12 @@ extension AgentAppActions on AgentActionExecutor {
   }
 
   Future<AgentExecution> executeTask(AgentPreparedAction prep) async {
+    if (assistantSteps.contains(prep.normalized['do'])) return _app.executeStep(prep.normalized);
     final result = await _app.run(prep.normalized['do'] as String);
     return AgentExecution(cardSummary: result, observationSummary: result, undo: const {});
   }
+
+  Future<String> undoTask(Map<String, dynamic> undo) => _app.undoStep(undo);
 
   /// 把页面名和条件变成地址；名字对不上就让 AI 重说。
   Future<AgentPreparedAction> preparePage(AgentAction action) async {
@@ -154,6 +160,14 @@ extension AgentAppActions on AgentActionExecutor {
     Future<int?> account() async {
       final name = text('account');
       return name.isEmpty ? null : (await findAccountByName(name) ?? missing('账户', name)).id;
+    }
+
+    Future<Bill> bill(String key) async {
+      final id = int.tryParse(text(key));
+      final row = id == null
+          ? null
+          : await (db.select(db.bills)..where((b) => b.id.equals(id) & b.deletedAt.isNull())).getSingleOrNull();
+      return row ?? (throw AgentActionException('$key 要写查到过的账单 id'));
     }
 
     var label = page;
@@ -208,13 +222,13 @@ extension AgentAppActions on AgentActionExecutor {
           label = '物品「$name」';
         }
       case '账单':
-        final id = int.tryParse(text('bill_id'));
-        final Bill? bill = id == null
-            ? null
-            : await (db.select(db.bills)..where((b) => b.id.equals(id) & b.deletedAt.isNull())).getSingleOrNull();
-        if (bill == null) throw const AgentActionException('要给查到过的 bill_id');
-        location = AppRoutes.billDetailPath(bill.id);
-        label = bill.title.isEmpty ? '这笔账单' : '「${bill.title}」这笔账单';
+        final found = await bill('bill_id');
+        location = AppRoutes.billDetailPath(found.id);
+        label = found.title.isEmpty ? '这笔账单' : '「${found.title}」这笔账单';
+      case '记一笔' when text('copy').isNotEmpty:
+        final found = await bill('copy');
+        location = AppRoutes.billCopyPath(found.id);
+        label = found.title.isEmpty ? '记一笔，照原来那笔填好' : '记一笔，照「${found.title}」填好';
       default:
         location = path;
     }

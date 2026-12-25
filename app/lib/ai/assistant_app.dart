@@ -10,10 +10,12 @@ import '../data/cloud_backup/cloud_backup_controller.dart';
 import '../data/ledgers/ledger_contracts.dart';
 import '../data/ledgers/ledger_providers.dart';
 import '../data/providers.dart';
+import '../p2p/conflict_fields.dart';
 import '../p2p/p2p_contracts.dart';
 import '../sync/sync_backend.dart';
 import '../sync/sync_providers.dart';
 import 'agent_actions.dart';
+import 'agent_ledger_actions.dart';
 import 'ai_channel.dart';
 import 'ai_import_models.dart';
 import 'ai_preferences.dart';
@@ -350,6 +352,7 @@ class AssistantApp {
     final manager = ref.read(ledgerManagerProvider);
     final status = ref.read(syncBackendProvider).status;
     final p2p = ref.read(p2pLedgerServiceProvider);
+    final names = p2p == null || p2p.conflicts.isEmpty ? const <String, String>{} : await namesByUuid();
     return {
       'ledgers': [
         for (final l in manager.ledgers)
@@ -374,9 +377,48 @@ class AssistantApp {
               if (d.isSelf) 'this_phone': true else ...{'online': d.online, 'last_sync': _time(d.lastSyncAt)},
             },
         ],
-        'conflicts': p2p.conflicts.length,
-        'new_conflicts': p2p.conflicts.where((c) => c.state == ConflictState.fresh).length,
+        'conflicts': [
+          for (final c in p2p.conflicts.take(20))
+            {
+              'id': c.id,
+              'what': conflictTitle(c),
+              'at': _time(c.createdAt),
+              'from': c.lostDeviceName,
+              if (c.keptDeleted) 'deleted': true,
+              if (c.state == ConflictState.fresh) 'new': true,
+              if (c.state == ConflictState.restored) 'restored': true,
+              'differs': [
+                for (final f in conflictFields(c, (id) => names[id]).fields) '${f.label}：现在 ${f.kept}，另一版 ${f.lost}',
+              ],
+            },
+        ],
+        if (p2p.conflicts.length > 20) 'conflicts_more': p2p.conflicts.length - 20,
       },
+      'how': assistantStepHow['sync'],
+    };
+  }
+
+  /// 截屏记账的触发页，和采样记下的页面。标题和特征词都是屏幕上的文字，不给 AI，只说是哪个应用、什么时候。
+  Future<Map<String, dynamic>> capture() async {
+    final service = ref.read(screenshotCaptureServiceProvider);
+    if (!service.isSupported) throw const AgentActionException('截屏记账只有安卓手机能用');
+    String at(Map<String, dynamic> m) => _time(DateTime.fromMillisecondsSinceEpoch((m['at'] as num?)?.toInt() ?? 0));
+    return {
+      'permission': await service.isAccessibilityEnabled(),
+      'trigger_pages': [
+        for (final r in await service.getTriggerRules())
+          {'rule_id': r['id'], 'app': captureAppName('${r['pkg'] ?? ''}'), 'added_at': at(r)},
+      ],
+      'recent_pages': [
+        for (final s in await service.getPageSamples())
+          {
+            'sample_id': s['id'],
+            'app': captureAppName('${s['pkg'] ?? ''}'),
+            'at': at(s),
+            if (s['inRules'] == true) 'already_trigger': true,
+          },
+      ],
+      'how': assistantStepHow['capture'],
     };
   }
 

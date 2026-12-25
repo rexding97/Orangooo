@@ -300,6 +300,28 @@ class ScreenshotCaptureService {
   }
 }
 
+const Map<String, String> _captureApps = {
+  'com.eg.android.AlipayGphone': '支付宝',
+  'com.tencent.mm': '微信',
+  'com.unionpay': '云闪付',
+  'com.sankuai.meituan': '美团',
+  'com.sankuai.meituan.takeoutnew': '美团外卖',
+  'com.dianping.v1': '大众点评',
+  'me.ele': '饿了么',
+  'com.xunmeng.pinduoduo': '拼多多',
+  'com.taobao.taobao': '淘宝',
+  'com.tmall.wireless': '天猫',
+  'com.jingdong.app.mall': '京东',
+  'com.taobao.idlefish': '闲鱼',
+  'com.wudaokou.hippo': '盒马',
+  'com.ss.android.ugc.aweme': '抖音',
+  'com.smile.gifmaker': '快手',
+  'com.xingin.xhs': '小红书',
+};
+
+/// 截屏记账支持的应用叫什么；不认识的直接写包名。
+String captureAppName(String pkg) => _captureApps[pkg] ?? (pkg.isEmpty ? '—' : pkg);
+
 final screenshotCaptureServiceProvider = Provider<ScreenshotCaptureService>(
   (ref) => ScreenshotCaptureService(),
 );

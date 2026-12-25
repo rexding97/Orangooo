@@ -57,6 +57,21 @@ class _Node extends FakeNode {
 }
 
 class _Capture extends ScreenshotCaptureService {
+  List<Map<String, dynamic>> samples = [];
+  List<Map<String, dynamic>> rules = [];
+  @override
+  Future<List<Map<String, dynamic>>> getPageSamples() async => samples;
+  @override
+  Future<List<Map<String, dynamic>>> getTriggerRules() async => rules;
+  @override
+  Future<List<Map<String, dynamic>>> addTriggerRuleFromSample(int id) async =>
+      rules = [...rules, {...samples.singleWhere((s) => s['id'] == id), 'id': 90 + id}];
+  @override
+  Future<List<Map<String, dynamic>>> removeTriggerRule(int id) async =>
+      rules = [for (final r in rules) if (r['id'] != id) r];
+  @override
+  Future<void> clearPageSamples() async => samples = [];
+
   bool enabled = false, ocrOnly = false, always = false, sampling = false, allowed = false, refuses = false;
   int hide = 15;
 
@@ -104,6 +119,7 @@ void main() {
   late FakeNode node;
   late FakeBackend backend;
   late FakeP2pLedger p2p;
+  late FakeLedgerManager manager;
   late SharedPreferences prefs;
 
   setUp(() async {
@@ -121,6 +137,13 @@ void main() {
         PeerDevice(deviceId: 'b', name: '小团的手机', isSelf: false, online: false, publicKey: Uint8List(0), memberUuid: 'm2'),
       ],
     );
+    manager = FakeLedgerManager([testLedger('main', '家', mode: LedgerMode.p2p), testLedger('b', '旅行')]);
+    manager.runtimes['main'] = LedgerRuntime(
+      localId: 'main',
+      db: db,
+      mediaStore: MediaStore(dir),
+      backendFactory: (_) => backend,
+    );
     container = ProviderContainer(
       overrides: [
         sharedPreferencesProvider.overrideWithValue(prefs),
@@ -131,9 +154,7 @@ void main() {
         p2pLedgerServiceProvider.overrideWithValue(p2p),
         syncBackendProvider.overrideWithValue(backend),
         ledgerIdentityProvider.overrideWithValue(LedgerIdentity.local),
-        ledgerManagerProvider.overrideWithValue(
-          FakeLedgerManager([testLedger('main', '家', mode: LedgerMode.p2p), testLedger('b', '旅行')]),
-        ),
+        ledgerManagerProvider.overrideWithValue(manager),
         cloudBackupVaultProvider.overrideWithValue(_Vault()),
         appInfoServiceProvider.overrideWithValue(const _Info()),
       ],
@@ -286,6 +307,89 @@ void main() {
     await expectLater(run('delete_everything'), fails('do 只能是'));
   });
 
+  Future<AgentPreparedAction> step(Map<String, dynamic> args) async {
+    final prep = await executor.prepare(action('app.run', args));
+    expect(prep.direct, isFalse, reason: '${args['do']} 要先确认');
+    return prep;
+  }
+
+  test('账本：改名能撤销；切换和新建先存好结果再离开；删除没有这个动作', () async {
+    final renamed = await step({'do': 'ledger.rename', 'ledger': '家', 'name': '我们家'});
+    expect(renamed.preview, contains('一起用'));
+    final done = await executor.execute(renamed);
+    expect(manager.ledgers.first.name, '我们家');
+    await executor.undo(done.undo);
+    expect(manager.ledgers.first.name, '家');
+    // 改完又被人改过，撤销不盖掉。
+    final again = await executor.execute(await step({'do': 'ledger.rename', 'name': '新家'}));
+    await manager.rename('main', '别的名字');
+    expect(await executor.undo(again.undo), contains('没有动'));
+    expect(manager.ledgers.first.name, '别的名字');
+
+    manager.calls.clear();
+    final go = await step({'do': 'ledger.switch', 'ledger': '旅行'});
+    expect(go.canUndo, isFalse);
+    expect(go.preview, contains('对话也换成'));
+    await executor.execute(go);
+    expect(manager.calls, isEmpty, reason: '先让这张卡存成已完成');
+    await Future<void>.delayed(const Duration(milliseconds: 700));
+    expect(manager.calls, ['activate b']);
+    await expectLater(step({'do': 'ledger.switch', 'ledger': '旅行'}), fails('现在用的就是'));
+    await expectLater(step({'do': 'ledger.switch', 'ledger': '公司'}), fails('没有「公司」这本账'));
+
+    await executor.execute(await step({'do': 'ledger.create', 'name': '装修'}));
+    await Future<void>.delayed(const Duration(milliseconds: 700));
+    expect(manager.calls.skip(1), ['create 装修 local ready seed=true', 'activate new']);
+    await expectLater(executor.prepare(action('app.run', {'do': 'ledger.delete', 'ledger': '旅行'})), fails('do 只能是'));
+  });
+
+  test('冲突：列出两版差别，确认后换回；换过的不能再换', () async {
+    ConflictEntry entry(int id, ConflictState state) => ConflictEntry(
+      id: id,
+      table: 'bills',
+      rowUuid: 'u$id',
+      lost: const {'title': '面', 'amount': 1200},
+      kept: const {'title': '面', 'amount': 2100},
+      lostDeviceName: '小团的手机',
+      createdAt: DateTime(2026, 12, 20),
+      state: state,
+    );
+    p2p.conflicts = [entry(1, ConflictState.fresh), entry(2, ConflictState.restored)];
+    final sync = (await executor.runRead(action('app.get', {'about': ['sync']}))).data['sync'] as Map;
+    final first = (sync['conflicts'] as List).first as Map;
+    expect(first['what'], '账单 · 面 · ¥12.00');
+    expect(first['differs'], ['金额：现在 ¥21.00，另一版 ¥12.00']);
+    expect(sync['how'], contains('conflict.restore'));
+    final prep = await step({'do': 'conflict.restore', 'id': 1});
+    expect((prep.diff.single.before, prep.diff.single.after), ('¥21.00', '¥12.00'));
+    await executor.execute(prep);
+    expect(p2p.calls, ['restore 1']);
+    await expectLater(step({'do': 'conflict.restore', 'id': 2}), fails('已经换回来了'));
+    await expectLater(step({'do': 'conflict.restore', 'id': 9}), fails('没有 9 这条'));
+  });
+
+  test('截屏触发页：屏幕上的文字只给用户看，不给 AI', () async {
+    capture.samples = [
+      {'id': 1, 'pkg': 'com.tencent.mm', 'activity': 'x', 'title': '和张三的聊天', 'anchors': ['张三'], 'preview': '张三：在吗', 'at': 0},
+      {'id': 2, 'pkg': 'com.tencent.mm', 'activity': '', 'title': '空白', 'anchors': <String>[], 'at': 0},
+    ];
+    Future<String> seen() async => jsonEncode((await executor.runRead(action('app.get', {'about': ['capture']}))).data);
+    expect(await seen(), contains('微信'));
+    expect(await seen(), isNot(contains('张三')));
+    final add = await step({'do': 'trigger.add', 'sample_id': 1});
+    expect(add.summary, '添加触发页', reason: '标题会进对话记录，不能带屏幕文字');
+    expect(add.diff.single.after, contains('和张三的聊天'));
+    await executor.execute(add);
+    expect(capture.rules, hasLength(1));
+    expect(await seen(), isNot(contains('张三')));
+    await expectLater(step({'do': 'trigger.add', 'sample_id': 2}), fails('没有能认出来的特征'));
+    await executor.execute(await step({'do': 'trigger.remove', 'rule_id': 91}));
+    expect(capture.rules, isEmpty);
+    await executor.execute(await step({'do': 'samples.clear'}));
+    expect(capture.samples, isEmpty);
+    await expectLater(step({'do': 'samples.clear'}), fails('没有记录'));
+  });
+
   group('打开页面', () {
     Future<AgentPreparedAction> open(Map<String, dynamic> args) => executor.prepare(action('page.open', args));
 
@@ -347,6 +451,8 @@ void main() {
       expect((await open({'page': '账户', 'account': account.name})).location, '/settings/accounts/${account.id}');
       expect((await open({'page': '账单', 'bill_id': bill})).location, '/bill/$bill');
       expect((await open({'page': '物品', 'item': '牙膏'})).location, '/settings/items/$item');
+      final copy = await open({'page': '记一笔', 'copy': bill});
+      expect((copy.location, copy.summary), ('/bill/new?copy=$bill', '打开记一笔，照「面」填好'));
       await expectLater(open({'page': '统计', 'month': '十一月'}), fails('YYYY-MM'));
       await expectLater(open({'page': '统计', 'member': '陌生人'}), fails('找不到成员「陌生人」'));
       await expectLater(open({'page': '账单', 'bill_id': 99999}), fails('bill_id'));

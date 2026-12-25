@@ -119,6 +119,21 @@ class RefundRepository {
     );
   }
 
+  /// 撤销删除；期间又记了别的退款、加起来超过可退金额时不恢复。
+  Future<void> restoreRefund(int id) async {
+    final row = await (db.select(db.refunds)..where((r) => r.id.equals(id))).getSingleOrNull();
+    if (row == null || row.deletedAt == null) return;
+    final max = await refundableCents(row.billId);
+    if (row.amount > max) throw RefundLimitError(max);
+    await (db.update(db.refunds)..where((r) => r.id.equals(id))).write(
+      RefundsCompanion(
+        deletedAt: const Value(null),
+        updatedAt: Value(DateTime.now()),
+        rev: Value(row.rev + 1),
+      ),
+    );
+  }
+
   Future<void> softDeleteRefund(int id) async {
     final current = await (db.select(db.refunds)
           ..where((r) => r.id.equals(id) & r.deletedAt.isNull()))

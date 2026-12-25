@@ -682,6 +682,77 @@ void main() {
     expect(h.container.read(assistantProvider).last.id, reply.id);
   });
 
+  testWidgets('AI 助手：草稿带优惠、已退款、待报销和每月重复，保存后都记上；「改一改再存」也带过去', (tester) async {
+    final h = await _pumpAiApp(
+      tester,
+      demoImages: const [1],
+      response: const AiRecognizeResponse(images: [], drafts: [], unassignedImageIndexes: []),
+    );
+    Map<String, dynamic> draft(String title) => {
+      'id': 'act_1',
+      'name': 'bill.create',
+      'arguments': {
+        'type': 'expense',
+        'amount_cents': 9000,
+        'original_amount_cents': 10000,
+        'discount_cents': 1000,
+        'refunded_cents': 2000,
+        'reimburse_status': 'pending',
+        'recurring': {'frequency': 'monthly', 'every_n': 1, 'end_date': '2027-12-31'},
+        'occurred_at': '2026-12-05T10:00:00+08:00',
+        'title': title,
+        'category': '餐饮/正餐',
+        'account': '微信支付',
+      },
+    };
+    _assistantFactory.api = _ScriptedAgentApi([
+      {'reply': '记好草稿了', 'actions': [draft('网费')]},
+      {'reply': '再来一条', 'actions': [draft('话费')]},
+    ]);
+    await _openAssistant(tester);
+    Future<int> say(String text) async {
+      await tester.enterText(find.byKey(const ValueKey('assistant-input')), text);
+      await tester.pump();
+      await tester.tap(find.byKey(const ValueKey('assistant-send')));
+      await _waitIdle(tester, h);
+      return h.container.read(assistantProvider).last.id;
+    }
+
+    final id = await say('网费原价 100 优惠 10，退了 20，要报销，每个月都记，到明年底');
+    expect(find.textContaining('优惠 ¥10.00 · 已退 ¥20.00 · 待报销 · 每月自动记，到 2027-12-31'), findsOneWidget);
+    await tester.ensureVisible(find.byKey(ValueKey('assistant-save-$id-0')));
+    await tester.tap(find.byKey(ValueKey('assistant-save-$id-0')));
+    await _advance(tester, 600);
+    final bill = (await tester.runAsync(() => h.db.select(h.db.bills).get()))!.singleWhere((b) => b.title == '网费');
+    final rule = (await tester.runAsync(() => h.db.select(h.db.recurringRules).get()))!.single;
+    final refund = (await tester.runAsync(() => h.db.select(h.db.refunds).get()))!.single;
+    expect((bill.amount, bill.originalAmount, bill.discountAmount), (9000, 10000, 1000));
+    expect(bill.reimburseStatus, ReimburseStatus.pending);
+    expect((bill.recurringRuleId, bill.recurringOccurrence), (rule.id, '2026-12-05'));
+    expect((rule.amount, rule.frequency, rule.endDate), (9000, RecurringFrequency.monthly, DateTime(2027, 12, 31)));
+    expect((refund.billId, refund.amount), (bill.id, 2000));
+
+    // 另一条在「记一笔」页面里改了再存。
+    await tester.pump(const Duration(seconds: 8)); // 等「已记好一笔」的提示收起
+    await tester.pumpAndSettle();
+    final other = await say('话费也一样');
+    await tester.ensureVisible(find.byKey(ValueKey('assistant-save-edit-$other-0')));
+    await tester.tap(find.byKey(ValueKey('assistant-save-edit-$other-0')));
+    await tester.pumpAndSettle();
+    final page = tester.widget<AddBillPage>(find.byType(AddBillPage));
+    expect(page.prefill!.discountAmountCents, 1000);
+    expect(page.prefill!.refundedCents, 2000);
+    expect(page.prefill!.reimburse, ReimburseStatus.pending);
+    expect(page.prefill!.recurring!.frequency, RecurringFrequency.monthly);
+    await tester.tap(find.text('记下这笔'));
+    await _advance(tester, 800);
+    final saved = (await tester.runAsync(() => h.db.select(h.db.bills).get()))!.singleWhere((b) => b.title == '话费');
+    expect((saved.discountAmount, saved.reimburseStatus), (1000, ReimburseStatus.pending));
+    expect(saved.recurringRuleId, isNotNull);
+    expect(await tester.runAsync(() => h.db.select(h.db.recurringRules).get()), hasLength(2));
+    expect(await tester.runAsync(() => h.db.select(h.db.refunds).get()), hasLength(2));
+  });
+
   testWidgets('AI 助手：不用确认的直接做好、能撤销，做完自动接下一步；写错了自己重来；打开页面会跳过去', (tester) async {
     final h = await _pumpAiApp(
       tester,

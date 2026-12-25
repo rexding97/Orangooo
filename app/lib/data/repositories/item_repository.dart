@@ -412,7 +412,8 @@ class ItemRepository {
     });
   }
 
-  Future<void> updateItem({
+  /// 返回库存调整记录的 id；库存没变时为空。
+  Future<int?> updateItem({
     required int id,
     int? typeId,
     required String name,
@@ -439,7 +440,7 @@ class ItemRepository {
     final now = DateTime.now();
     final q = quantity < 0 ? 0 : quantity;
     final c = totalCostCents < 0 ? 0 : totalCostCents;
-    await db.transaction(() async {
+    return db.transaction(() async {
       await (db.update(db.items)..where((i) => i.id.equals(id))).write(
         ItemsCompanion(
           typeId: Value(typeId),
@@ -461,7 +462,7 @@ class ItemRepository {
       );
       if (q != current.quantity) {
         final delta = q - current.quantity;
-        await db.into(db.itemLogs).insert(
+        return db.into(db.itemLogs).insert(
               ItemLogsCompanion.insert(
                 uuid: _uuid.v4(),
                 itemId: id,
@@ -474,6 +475,7 @@ class ItemRepository {
               ),
             );
       }
+      return null;
     });
   }
 
@@ -497,7 +499,7 @@ class ItemRepository {
     );
   }
 
-  Future<void> addBuy({
+  Future<int> addBuy({
     required int itemId,
     required int quantity,
     required int amountCents,
@@ -515,7 +517,7 @@ class ItemRepository {
         .getSingleOrNull();
     if (current == null) throw StateError('物品不存在或已删除');
     final now = DateTime.now();
-    await db.transaction(() async {
+    return db.transaction(() async {
       await (db.update(db.items)..where((i) => i.id.equals(itemId))).write(
         ItemsCompanion(
           quantity: Value(current.quantity + quantity),
@@ -524,7 +526,7 @@ class ItemRepository {
           rev: Value(current.rev + 1),
         ),
       );
-      await db.into(db.itemLogs).insert(
+      return db.into(db.itemLogs).insert(
             ItemLogsCompanion.insert(
               uuid: _uuid.v4(),
               itemId: itemId,
@@ -542,7 +544,7 @@ class ItemRepository {
     });
   }
 
-  Future<void> addUse({
+  Future<int> addUse({
     required int itemId,
     int quantity = 1,
     required DateTime occurredAt,
@@ -557,7 +559,7 @@ class ItemRepository {
     if (current == null) throw StateError('物品不存在或已删除');
     final now = DateTime.now();
     final left = current.quantity - quantity;
-    await db.transaction(() async {
+    return db.transaction(() async {
       await (db.update(db.items)..where((i) => i.id.equals(itemId))).write(
         ItemsCompanion(
           quantity: Value(left < 0 ? 0 : left),
@@ -566,7 +568,7 @@ class ItemRepository {
           rev: Value(current.rev + 1),
         ),
       );
-      await db.into(db.itemLogs).insert(
+      return db.into(db.itemLogs).insert(
             ItemLogsCompanion.insert(
               uuid: _uuid.v4(),
               itemId: itemId,
@@ -580,6 +582,17 @@ class ItemRepository {
             ),
           );
     });
+  }
+
+  /// 撤销一条买入、使用或调整记录；库存由调用方改回去。
+  Future<void> removeLog(int id) async {
+    final log = await (db.select(db.itemLogs)..where((l) => l.id.equals(id) & l.deletedAt.isNull()))
+        .getSingleOrNull();
+    if (log == null) return;
+    final now = DateTime.now();
+    await (db.update(db.itemLogs)..where((l) => l.id.equals(id))).write(
+      ItemLogsCompanion(deletedAt: Value(now), updatedAt: Value(now), rev: Value(log.rev + 1)),
+    );
   }
 
   Future<void> deleteItem(int id) async {

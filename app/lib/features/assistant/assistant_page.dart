@@ -16,6 +16,7 @@ import '../../core/utils/format.dart';
 import '../../core/utils/tag_style.dart';
 import '../../core/utils/money.dart';
 import '../../core/widgets/candy_widgets.dart';
+import '../../data/database/tables.dart' show ReimburseStatus;
 import '../add_bill/add_bill_page.dart';
 import '../bill_detail/duplicate_bills.dart';
 import '../ledgers/ledger_writable.dart';
@@ -900,6 +901,11 @@ class _AssistantPageState extends ConsumerState<AssistantPage> {
           ? '现在'
           : '${time.month}-${time.day} ${time.hour.toString().padLeft(2, '0')}:${time.minute.toString().padLeft(2, '0')}',
       for (final t in d.tagNames) tagLabel(t),
+      if (d.discountCents > 0) '优惠 ${formatCents(d.discountCents, withSymbol: true)}',
+      if (d.refundedCents > 0) '已退 ${formatCents(d.refundedCents, withSymbol: true)}',
+      if (item.reimburse == ReimburseStatus.pending) '待报销',
+      if (item.reimburse == ReimburseStatus.done) '已报销',
+      ?item.recurring?.label,
     ];
     return Opacity(
       opacity: item.discarded ? 0.45 : 1,
@@ -1093,6 +1099,8 @@ class _AssistantPageState extends ConsumerState<AssistantPage> {
     }
     d
       ..amountCents = cents
+      ..originalAmountCents = d.discountCents > 0 ? cents + d.discountCents : 0
+      ..refundedCents = d.refundedCents > cents ? cents : d.refundedCents
       ..title = result.title.trim()
       ..note = result.note.trim();
     await ref.read(assistantProvider.notifier).draftEdited(m.id, i);
@@ -1109,6 +1117,12 @@ class _AssistantPageState extends ConsumerState<AssistantPage> {
           prefill: BillPrefill(
             isIncome: d.type == 'income',
             amountCents: d.amountCents,
+            originalAmountCents: d.originalAmountCents,
+            discountAmountCents: d.discountCents,
+            refundedCents: d.refundedCents,
+            refundedAt: d.refundedAt,
+            reimburse: m.drafts[i].reimburse,
+            recurring: m.drafts[i].recurring,
             categoryId: d.categoryId,
             accountId: d.accountId,
             accountName: d.accountName ?? '',

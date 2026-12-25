@@ -480,7 +480,7 @@ class _ScreenshotCaptureSettingsPageState
                 crossAxisAlignment: CrossAxisAlignment.start,
                 children: [
                   Text(
-                    '${_appLabel(pkg)} · ${_sampleTime(at)} · 文字 ${fullText.length} 字',
+                    '${captureAppName(pkg)} · ${_sampleTime(at)} · 文字 ${fullText.length} 字',
                     style: TextStyle(
                       fontSize: 10.5,
                       fontWeight: FontWeight.w700,
@@ -634,7 +634,7 @@ class _ScreenshotCaptureSettingsPageState
                           ),
                           const SizedBox(width: 5),
                           Text(
-                            '${_appLabel(pkg)} · ${_sampleTime(at)}',
+                            '${captureAppName(pkg)} · ${_sampleTime(at)}',
                             style: TextStyle(
                               fontSize: 9,
                               fontWeight: FontWeight.w600,
@@ -752,7 +752,7 @@ class _ScreenshotCaptureSettingsPageState
                     ),
                     const SizedBox(width: 5),
                     Text(
-                      '${_appLabel(pkg)} · ${_sampleTime(at)}',
+                      '${captureAppName(pkg)} · ${_sampleTime(at)}',
                       style: TextStyle(
                         fontSize: 9,
                         fontWeight: FontWeight.w600,
@@ -821,45 +821,6 @@ class _ScreenshotCaptureSettingsPageState
         ],
       ),
     );
-  }
-
-  String _appLabel(String pkg) {
-    switch (pkg) {
-      case 'com.eg.android.AlipayGphone':
-        return '支付宝';
-      case 'com.tencent.mm':
-        return '微信';
-      case 'com.unionpay':
-        return '云闪付';
-      case 'com.sankuai.meituan':
-        return '美团';
-      case 'com.sankuai.meituan.takeoutnew':
-        return '美团外卖';
-      case 'com.dianping.v1':
-        return '大众点评';
-      case 'me.ele':
-        return '饿了么';
-      case 'com.xunmeng.pinduoduo':
-        return '拼多多';
-      case 'com.taobao.taobao':
-        return '淘宝';
-      case 'com.tmall.wireless':
-        return '天猫';
-      case 'com.jingdong.app.mall':
-        return '京东';
-      case 'com.taobao.idlefish':
-        return '闲鱼';
-      case 'com.wudaokou.hippo':
-        return '盒马';
-      case 'com.ss.android.ugc.aweme':
-        return '抖音';
-      case 'com.smile.gifmaker':
-        return '快手';
-      case 'com.xingin.xhs':
-        return '小红书';
-      default:
-        return pkg.isEmpty ? '—' : pkg;
-    }
   }
 
   String _clock(int millis) {
@@ -1003,7 +964,7 @@ class _ScreenshotCaptureSettingsPageState
 
     final eventText = eventCount == 0
         ? '还没收到支持应用的页面事件'
-        : '${_clock(lastAt)} · ${_appLabel(lastPkg)} · $lastType（累计 $eventCount 次）';
+        : '${_clock(lastAt)} · ${captureAppName(lastPkg)} · $lastType（累计 $eventCount 次）';
     final detectText = _alwaysShow
         ? '始终显示模式（不读取页面文字）'
         : '文字 $textLength 字 · 关键词「${keyword.isEmpty ? '无' : keyword}」· ${shown ? '已命中' : '未命中'}';

@@ -12,6 +12,7 @@ import '../data/repositories/budget_repository.dart';
 import '../data/repositories/ledger_repository.dart';
 import '../data/repositories/refund_repository.dart';
 import 'agent_app_actions.dart';
+import 'agent_bill_actions.dart';
 import 'agent_config_actions.dart';
 import 'ai_preferences.dart';
 import 'ai_rule_service.dart';
@@ -391,6 +392,8 @@ class AgentActionExecutor {
         return _runBillFind(action);
       case 'bill.query':
         return _runBillQuery(action);
+      case 'bill.get':
+        return runBillGet(action);
       case 'config.get':
         return runConfigGet(action);
       case 'app.get':
@@ -520,6 +523,12 @@ class AgentActionExecutor {
         return _prepareBillDelete(action);
       case 'refund.create':
         return _prepareRefundCreate(action);
+      case 'refund.update':
+        return prepareRefundUpdate(action);
+      case 'refund.delete':
+        return prepareRefundDelete(action);
+      case 'bill.images':
+        return prepareBillImages(action);
       case 'reimburse.update':
         return _prepareReimburseUpdate(action);
       case 'budget.set':
@@ -544,7 +553,7 @@ class AgentActionExecutor {
         return preparePage(action);
       default:
         throw AgentActionException(
-          action.name == 'bill.find' || action.name == 'bill.query'
+          agentActionRisk(action.name) == 'L0'
               ? '${action.name} 是只读动作，不需要确认'
               : '不支持的动作：${action.name}',
         );
@@ -1212,6 +1221,20 @@ class AgentActionExecutor {
   Future<AgentPreparedAction> _prepareMemoryRemove(AgentAction action) async {
     final id = '${action.arguments['id'] ?? ''}'.trim();
     final ledgerId = await _ledgerId();
+    final shop = '${action.arguments['merchant'] ?? ''}'.trim();
+    if (shop.isNotEmpty) {
+      final memory = (await _aiPrefs.listMemories(ledgerId: ledgerId, owner: owner))
+          .where((m) => normalizeMerchantKey(m.merchantKey) == normalizeMerchantKey(shop))
+          .firstOrNull;
+      if (memory == null) throw AgentActionException('没有记住「$shop」这家店');
+      return AgentPreparedAction(
+        action: action,
+        summary: '忘掉「${memory.merchantKey}」',
+        preview: '以后识别这家店不再参考以前的分类，已经记的账不变。',
+        diff: [if (memory.category.isNotEmpty) AgentDiffLine('记住的分类', memory.category, '不再参考')],
+        normalized: {'ledger_id': ledgerId, 'memory': memory},
+      );
+    }
     final rule = (await _aiPrefs.listRules(ledgerId: ledgerId, owner: owner))
         .where((r) => id.isNotEmpty && (r.shortId == id || r.uuid == id))
         .firstOrNull;
@@ -1264,6 +1287,17 @@ class AgentActionExecutor {
           undo: {'action': 'memory.add', 'uuid': saved.uuid},
         );
       case 'memory.remove':
+        if (norm['memory'] case final AiMemoryData memory) {
+          await _aiPrefs.deleteMemory(memory);
+          return AgentExecution(
+            cardSummary: '已忘掉这家店',
+            observationSummary: '已忘掉这家店',
+            undo: {
+              'action': 'memory.remove',
+              'memories': memory.uuids.isEmpty ? [memory.uuid] : memory.uuids,
+            },
+          );
+        }
         final rule = norm['rule'] as AiRuleData;
         await _aiPrefs.deleteRule(rule);
         return AgentExecution(
@@ -1308,6 +1342,12 @@ class AgentActionExecutor {
         return _executeBillDelete(prep);
       case 'refund.create':
         return _executeRefundCreate(prep);
+      case 'refund.update':
+        return executeRefundUpdate(prep);
+      case 'refund.delete':
+        return executeRefundDelete(prep);
+      case 'bill.images':
+        return executeBillImages(prep);
       case 'reimburse.update':
         return _executeReimburseUpdate(prep);
       case 'budget.set':
@@ -1754,6 +1794,12 @@ class AgentActionExecutor {
         final refundId = (undo['refund_id'] as num?)?.toInt();
         if (refundId != null) await RefundRepository(db).softDeleteRefund(refundId);
         return '已撤销退款';
+      case 'refund.update':
+        return undoRefundUpdate(undo);
+      case 'refund.delete':
+        return undoRefundDelete(undo);
+      case 'bill.images':
+        return undoBillImages(undo);
       case 'reimburse.update':
         final billId = (undo['bill_id'] as num).toInt();
         final old = Map<String, dynamic>.from(undo['old'] as Map);
@@ -1797,6 +1843,10 @@ class AgentActionExecutor {
         await _aiPrefs.deleteRule(AiRuleData(uuid: uuid, text: ''));
         return '已撤销，不记这条了';
       case 'memory.remove':
+        if (undo['memories'] case final List uuids) {
+          await _aiPrefs.restoreMemories(uuids.cast<String>());
+          return '又记住这家店了';
+        }
         await _aiPrefs.restoreRule('${undo['uuid']}');
         return '已恢复这条规则';
       case 'prompt.set':
@@ -1806,6 +1856,8 @@ class AgentActionExecutor {
         return undoConfigUpdate(undo);
       case 'settings.update':
         return undoSettings(undo);
+      case 'app.run':
+        return undoTask(undo);
       default:
         throw AgentActionException('未知的撤销动作：$action');
     }

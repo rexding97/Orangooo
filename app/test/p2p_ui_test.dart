@@ -4,7 +4,7 @@ import 'package:flutter_riverpod/misc.dart' show Override;
 import 'package:flutter_test/flutter_test.dart';
 import 'package:chengtuan_ledger/core/widgets/candy_widgets.dart';
 import 'package:chengtuan_ledger/data/ledgers/ledger_providers.dart';
-import 'package:chengtuan_ledger/features/p2p/conflict_fields.dart';
+import 'package:chengtuan_ledger/p2p/conflict_fields.dart';
 import 'package:chengtuan_ledger/features/p2p/conflicts_page.dart';
 import 'package:chengtuan_ledger/features/p2p/devices_page.dart';
 import 'package:chengtuan_ledger/features/p2p/diagnostics_page.dart';

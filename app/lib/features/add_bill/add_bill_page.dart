@@ -19,6 +19,7 @@ import '../../core/widgets/candy_widgets.dart';
 import '../../ai/agent_actions.dart';
 import '../../ai/ai_import_job.dart';
 import '../../ai/ai_preferences.dart';
+import '../../ai/assistant_messages.dart' show DraftRecurring;
 import '../../data/database/app_database.dart';
 import '../../data/database/tables.dart';
 import '../../data/ledgers/ledger_providers.dart';
@@ -65,6 +66,8 @@ class BillPrefill {
     this.discountAmountCents = 0,
     this.refundedCents = 0,
     this.refundedAt,
+    this.reimburse = ReimburseStatus.none,
+    this.recurring,
     this.categoryId,
     this.accountId,
     this.accountName = '',
@@ -100,6 +103,10 @@ class BillPrefill {
   /// AI 从截图认出的已退款金额；保存账单后自动记一笔退款。
   final int refundedCents;
   final DateTime? refundedAt;
+
+  /// 助手草稿带来的报销状态和「以后定期记」。
+  final ReimburseStatus reimburse;
+  final DraftRecurring? recurring;
   final int? categoryId;
   final int? accountId;
   final String accountName;
@@ -290,6 +297,13 @@ class _AddBillPageState extends ConsumerState<AddBillPage> {
     if (p.occurredAt != null) {
       _occurredAt = p.occurredAt!;
       _recurringStartDate = dateOnly(_occurredAt);
+    }
+    if (!p.isIncome) _reimburseStatus = p.reimburse;
+    if (p.recurring case final r?) {
+      _recurringEnabled = true;
+      _recurringFrequency = r.frequency;
+      _recurringEveryN = r.everyN;
+      _recurringEndDate = r.endDate;
     }
     _titleCtrl.text = p.title;
     _noteCtrl.text = p.note;

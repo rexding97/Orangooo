@@ -1,3 +1,4 @@
+import '../data/database/tables.dart';
 import 'agent_actions.dart';
 import 'ai_import_job.dart';
 import 'assistant_api.dart';
@@ -5,11 +6,53 @@ import 'assistant_bill_set.dart';
 
 enum AssistantMsgStatus { pending, done, error }
 
+/// 草稿上「以后定期记」的安排，从草稿那天算第一期。
+class DraftRecurring {
+  const DraftRecurring({required this.frequency, this.everyN = 1, this.endDate});
+
+  final RecurringFrequency frequency;
+  final int everyN;
+  final DateTime? endDate;
+
+  String get label {
+    final unit = switch (frequency) {
+      RecurringFrequency.daily => '天',
+      RecurringFrequency.weekly => '周',
+      RecurringFrequency.monthly => '个月',
+      RecurringFrequency.yearly => '年',
+    };
+    final every = everyN == 1 ? '每${unit == '个月' ? '月' : unit}' : '每 $everyN $unit';
+    final end = endDate;
+    return end == null ? '$every自动记' : '$every自动记，到 ${end.year}-${end.month}-${end.day}';
+  }
+
+  Map<String, dynamic> toJson() => {
+    'frequency': frequency.name,
+    'every_n': everyN,
+    'end_date': endDate?.toIso8601String(),
+  };
+
+  /// 写得不对就当没有周期，草稿照常给用户看。
+  static DraftRecurring? parse(Object? raw) {
+    if (raw is! Map) return null;
+    final frequency = RecurringFrequency.values.where((f) => f.name == raw['frequency']).firstOrNull;
+    if (frequency == null) return null;
+    final n = raw['every_n'];
+    return DraftRecurring(
+      frequency: frequency,
+      everyN: n is num && n >= 1 ? n.toInt() : 1,
+      endDate: DateTime.tryParse('${raw['end_date'] ?? ''}'),
+    );
+  }
+}
+
 /// 助手生成的一条记账草稿及其保存状态。
 class AssistantDraft {
-  AssistantDraft(this.draft);
+  AssistantDraft(this.draft, {this.reimburse = ReimburseStatus.none, this.recurring});
 
   final AiDraftState draft;
+  final ReimburseStatus reimburse;
+  final DraftRecurring? recurring;
   int? savedBillId;
   bool discarded = false;
   bool saving = false;
@@ -17,6 +60,16 @@ class AssistantDraft {
   Map<String, dynamic> toJson() => {
     'type': draft.type,
     'amount': draft.amountCents,
+    if (draft.discountCents > 0) ...{
+      'original_amount': draft.originalAmountCents,
+      'discount': draft.discountCents,
+    },
+    if (draft.refundedCents > 0) ...{
+      'refunded': draft.refundedCents,
+      'refunded_at': draft.refundedAt?.millisecondsSinceEpoch,
+    },
+    if (reimburse != ReimburseStatus.none) 'reimburse': reimburse.name,
+    if (recurring != null) 'recurring': recurring!.toJson(),
     'at': draft.occurredAt?.millisecondsSinceEpoch,
     'merchant': draft.merchant,
     'note': draft.note,
@@ -39,6 +92,10 @@ class AssistantDraft {
           AiDraftState(
             type: j['type'] as String,
             amountCents: j['amount'] as int,
+            originalAmountCents: j['original_amount'] as int? ?? 0,
+            discountCents: j['discount'] as int? ?? 0,
+            refundedCents: j['refunded'] as int? ?? 0,
+            refundedAt: _time(j['refunded_at']),
             occurredAt: _time(j['at']),
             merchant: j['merchant'] as String,
             note: j['note'] as String,
@@ -53,6 +110,8 @@ class AssistantDraft {
             memberName: j['member'] as String?,
             original: Map<String, String>.from(j['original'] as Map),
           ),
+          reimburse: ReimburseStatus.values.byName(j['reimburse'] as String? ?? 'none'),
+          recurring: DraftRecurring.parse(j['recurring']),
         )
         ..savedBillId = j['saved'] as int?
         ..discarded = j['discarded'] as bool;

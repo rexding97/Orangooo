@@ -85,6 +85,16 @@ class FakeSyncBackend {
   /// 公开服务的说明和额度；默认没有。
   ServerPlan plan = ServerPlan.none;
 
+  /// 账号自助：设备列表、收到过的请求、要抛的错误。
+  final List<AccountDevice> devices = [];
+  final List<String> managed = [];
+  SyncException? manageError;
+  Future<void> manage(String call) async {
+    _ensureOnline();
+    if (manageError case final error?) throw error;
+    managed.add(call);
+  }
+
   /// 注册要填的邀请码；null 表示不用邀请码。
   String? registerInvite;
 
@@ -293,6 +303,28 @@ class FakeSyncApiClient implements SyncApiClient {
     );
     return backend.login(username: username, password: password, deviceId: deviceId);
   }
+
+  @override
+  Future<void> logout() async => backend.tokens.remove(token);
+
+  @override
+  Future<void> changePassword({required String oldPassword, required String newPassword}) =>
+      backend.manage('password $oldPassword $newPassword');
+
+  @override
+  Future<List<AccountDevice>> accountDevices() async {
+    await backend.manage('devices');
+    return List.of(backend.devices);
+  }
+
+  @override
+  Future<void> revokeDevice(int id) async {
+    await backend.manage('revoke $id');
+    backend.devices.removeWhere((d) => d.id == id);
+  }
+
+  @override
+  Future<void> deleteAccount({required String password}) => backend.manage('delete $password');
 
   @override
   Future<List<LedgerSummary>> listLedgers() async {

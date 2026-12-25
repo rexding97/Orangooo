@@ -48,6 +48,7 @@ commands:
   user passwd --username U [--password-stdin]
   user rename --username U --display NAME
   user tier --username U --tier TIER
+  user delete --username U --confirm U
   invite add [--uses N] [--days D] [--tier TIER] [--note TEXT]
   invite list
   invite revoke CODE
@@ -219,7 +220,7 @@ func cmdServe(args []string, dataDir string) error {
 
 func cmdUser(args []string, dataDir string) error {
 	if len(args) == 0 {
-		return errors.New("usage: ledgerd user <add|list|passwd|rename|tier>")
+		return errors.New("usage: ledgerd user <add|list|passwd|rename|tier|delete>")
 	}
 	switch args[0] {
 	case "add":
@@ -232,6 +233,8 @@ func cmdUser(args []string, dataDir string) error {
 		return cmdUserRename(args[1:], dataDir)
 	case "tier":
 		return cmdUserTier(args[1:], dataDir)
+	case "delete":
+		return cmdUserDelete(args[1:], dataDir)
 	default:
 		return fmt.Errorf("unknown user subcommand %q", args[0])
 	}
@@ -308,6 +311,34 @@ func cmdUserTier(args []string, dataDir string) error {
 		return err
 	}
 	fmt.Printf("user %s tier=%q\n", strings.TrimSpace(*username), strings.TrimSpace(*tier))
+	return nil
+}
+
+// cmdUserDelete 注销一个账号，不能恢复，所以要把用户名写两遍。
+func cmdUserDelete(args []string, dataDir string) error {
+	fs := newFlagSet("user delete")
+	username := fs.String("username", "", "login username")
+	confirm := fs.String("confirm", "", "type the username again")
+	if err := fs.Parse(args); err != nil {
+		return err
+	}
+	name := strings.TrimSpace(*username)
+	if name == "" || strings.TrimSpace(*confirm) != name || fs.NArg() > 0 {
+		return errors.New("usage: ledgerd user delete --username U --confirm U  (permanently deletes the account and ledgers only it uses)")
+	}
+	store, err := openStore(dataDir)
+	if err != nil {
+		return err
+	}
+	defer store.Close()
+	res, err := store.DeleteUser(name)
+	if err != nil {
+		return err
+	}
+	fmt.Printf("deleted %s: %d ledgers and %d images removed, left %d shared ledgers\n", name, res.Ledgers, res.Images, res.Left)
+	if res.ImageErrors > 0 {
+		return fmt.Errorf("%d image files could not be removed", res.ImageErrors)
+	}
 	return nil
 }
 

@@ -34,6 +34,7 @@ type api struct {
 	loginLimiter    *attemptLimiter
 	registerLimiter *attemptLimiter
 	joinLimiter     *attemptLimiter
+	passwordLimiter *attemptLimiter
 }
 
 // newAPIHandler builds the full HTTP handler (routes + auth + logging).
@@ -58,6 +59,7 @@ func newAPIHandlerWithPlan(store *Store, logger *log.Logger, ai *AIService, plan
 		loginLimiter:    newAttemptLimiter(30, 5*time.Minute),
 		registerLimiter: newAttemptLimiter(60, time.Hour),
 		joinLimiter:     newAttemptLimiter(60, 10*time.Minute),
+		passwordLimiter: newAttemptLimiter(10, 10*time.Minute),
 	}
 	if plan != nil {
 		// 对陌生人开放注册的服务，同一个来源一小时最多注册 10 个账号。
@@ -69,6 +71,11 @@ func newAPIHandlerWithPlan(store *Store, logger *log.Logger, ai *AIService, plan
 	mux.HandleFunc("GET /v1/account/plan", a.withAuth(a.handleAccountPlan))
 	mux.HandleFunc("POST /v1/auth/login", a.handleLogin)
 	mux.HandleFunc("POST /v1/auth/register", a.handleRegister)
+	mux.HandleFunc("POST /v1/auth/logout", a.withAuth(a.handleLogout))
+	mux.HandleFunc("POST /v1/account/password", a.withAuth(a.handleChangePassword))
+	mux.HandleFunc("GET /v1/account/devices", a.withAuth(a.handleAccountDevices))
+	mux.HandleFunc("POST /v1/account/devices/revoke", a.withAuth(a.handleRevokeDevice))
+	mux.HandleFunc("POST /v1/account/delete", a.withAuth(a.handleDeleteAccount))
 	mux.HandleFunc("GET /v1/ledgers", a.withAuth(a.handleLedgers))
 	mux.HandleFunc("POST /v1/ledgers", a.withAuth(a.handleCreateLedger))
 	mux.HandleFunc("POST /v1/ledgers/switch", a.withAuth(a.handleSwitchLedger))

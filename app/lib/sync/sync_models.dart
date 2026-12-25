@@ -211,6 +211,30 @@ class PullResult {
       );
 }
 
+/// 登录着这个账号的一台设备。
+class AccountDevice {
+  const AccountDevice({
+    required this.id,
+    required this.name,
+    this.lastSeen,
+    this.current = false,
+  });
+
+  factory AccountDevice.fromJson(Map<String, dynamic> json) => AccountDevice(
+        id: (json['id'] as num?)?.toInt() ?? 0,
+        name: (json['name'] ?? '').toString().trim(),
+        lastSeen: DateTime.tryParse('${json['last_seen']}')?.toLocal(),
+        current: json['current'] == true,
+      );
+
+  final int id;
+  final String name;
+  final DateTime? lastSeen;
+
+  /// 就是正在用的这台。
+  final bool current;
+}
+
 /// 同步层的统一异常；[statusCode] 为 0 表示本地校验/非网络错误。
 /// 公开服务的等级和额度。自己搭的服务器一般没有，这时 [hosted] 为 false。
 class ServerPlan {

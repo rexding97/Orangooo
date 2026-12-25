@@ -33,6 +33,10 @@ func (a *api) handleRegister(w http.ResponseWriter, r *http.Request) {
 	if ledgerName == "" {
 		ledgerName = display + "的账本"
 	}
+	if a.passwordTooShort(req.Password) {
+		writeError(w, http.StatusBadRequest, "password_too_short")
+		return
+	}
 	if !a.registerLimiter.Allow("register|" + requestClientIP(r)) {
 		writeError(w, http.StatusTooManyRequests, "too_many_attempts")
 		return

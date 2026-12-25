@@ -19,7 +19,7 @@ Future<void> main() async {
   final prefs = await SharedPreferences.getInstance();
   final node = P2pNode(prefs: prefs);
   await node.loadSettings();
-  final account = ServerAccount(prefs: prefs);
+  final account = ServerAccount(prefs: prefs, deviceName: node.deviceName);
   await account.load();
   final manager = await bootstrapLedgers(
     prefs: prefs,

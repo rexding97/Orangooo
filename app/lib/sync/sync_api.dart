@@ -26,6 +26,30 @@ abstract class SyncApiClient {
     throw UnsupportedError('register not supported');
   }
 
+  /// 让这次用的登录信息在服务器上失效。
+  Future<void> logout() async {
+    throw UnsupportedError('logout not supported');
+  }
+
+  /// 改密码；服务器会让其他设备都重新登录。
+  Future<void> changePassword({required String oldPassword, required String newPassword}) async {
+    throw UnsupportedError('changePassword not supported');
+  }
+
+  /// 登录着这个账号的设备，最近用过的在前。
+  Future<List<AccountDevice>> accountDevices() async {
+    throw UnsupportedError('accountDevices not supported');
+  }
+
+  Future<void> revokeDevice(int id) async {
+    throw UnsupportedError('revokeDevice not supported');
+  }
+
+  /// 注销账号，不能恢复。
+  Future<void> deleteAccount({required String password}) async {
+    throw UnsupportedError('deleteAccount not supported');
+  }
+
   Future<List<LedgerSummary>> listLedgers() async {
     throw UnsupportedError('listLedgers not supported');
   }
@@ -246,6 +270,42 @@ class HttpSyncApiClient implements SyncApiClient, LedgerScopedApi {
     await _ensureOk(response);
     return LoginResult.fromJson(await _jsonBody(response));
   }
+
+  Future<void> _post(String path, Map<String, Object?> body) async {
+    final response = await _open(
+      'POST',
+      _uri(path),
+      body: utf8.encode(jsonEncode(body)),
+      contentType: 'application/json; charset=utf-8',
+    );
+    await _ensureOk(response);
+    await response.drain<void>();
+  }
+
+  @override
+  Future<void> logout() => _post('/v1/auth/logout', const {});
+
+  @override
+  Future<void> changePassword({required String oldPassword, required String newPassword}) =>
+      _post('/v1/account/password', {'old_password': oldPassword, 'new_password': newPassword});
+
+  @override
+  Future<List<AccountDevice>> accountDevices() async {
+    final response = await _open('GET', _uri('/v1/account/devices'));
+    await _ensureOk(response);
+    final body = await _jsonBody(response);
+    return [
+      for (final item in (body['devices'] as List? ?? const []))
+        if (item is Map) AccountDevice.fromJson(Map<String, dynamic>.from(item)),
+    ];
+  }
+
+  @override
+  Future<void> revokeDevice(int id) => _post('/v1/account/devices/revoke', {'id': id});
+
+  @override
+  Future<void> deleteAccount({required String password}) =>
+      _post('/v1/account/delete', {'password': password});
 
   @override
   Future<List<LedgerSummary>> listLedgers() async {

@@ -413,6 +413,9 @@ func (s *Store) DeleteLedger(user User, ledgerUUID string) error {
 	if members > 1 {
 		return ErrLedgerHasMembers
 	}
+	if _, err := tx.Exec(`UPDATE ledgers SET deleted_by = ? WHERE id = ?`, user.ID, id); err != nil {
+		return err
+	}
 	for _, q := range []string{
 		// 改名是为了让出原来的名字（name 有唯一约束），以后还能新建同名账本。
 		`UPDATE ledgers SET deleted_at = '` + nowISO() + `', name = name || ' #已删除-' || substr(uuid, 1, 8) WHERE id = ?`,
@@ -442,15 +445,23 @@ func (s *Store) LeaveLedger(user User, ledgerUUID string) error {
 	if members <= 1 {
 		return ErrLastMember
 	}
+	if err := leaveLedgerTx(tx, id, user.ID); err != nil {
+		return err
+	}
+	return tx.Commit()
+}
+
+// leaveLedgerTx 让一个人离开还有别人的账本；记下成员身份，再次加入时沿用。
+func leaveLedgerTx(tx *sql.Tx, id, userID int64) error {
 	var role string
-	if err := tx.QueryRow(`SELECT role FROM ledger_members WHERE ledger_id = ? AND user_id = ?`, id, user.ID).Scan(&role); err != nil {
+	if err := tx.QueryRow(`SELECT role FROM ledger_members WHERE ledger_id = ? AND user_id = ?`, id, userID).Scan(&role); err != nil {
 		return err
 	}
 	if _, err := tx.Exec(`INSERT OR REPLACE INTO ledger_past_members (ledger_id, user_id, member_uuid)
-		SELECT ledger_id, user_id, member_uuid FROM ledger_members WHERE ledger_id = ? AND user_id = ?`, id, user.ID); err != nil {
+		SELECT ledger_id, user_id, member_uuid FROM ledger_members WHERE ledger_id = ? AND user_id = ?`, id, userID); err != nil {
 		return err
 	}
-	if _, err := tx.Exec(`DELETE FROM ledger_members WHERE ledger_id = ? AND user_id = ?`, id, user.ID); err != nil {
+	if _, err := tx.Exec(`DELETE FROM ledger_members WHERE ledger_id = ? AND user_id = ?`, id, userID); err != nil {
 		return err
 	}
 	if role == "owner" {
@@ -460,7 +471,7 @@ func (s *Store) LeaveLedger(user User, ledgerUUID string) error {
 			return err
 		}
 	}
-	return tx.Commit()
+	return nil
 }
 
 func getLedgerByIDTx(tx *sql.Tx, id int64) (Ledger, error) {

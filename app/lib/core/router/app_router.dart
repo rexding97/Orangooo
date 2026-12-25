@@ -24,6 +24,7 @@ import '../../features/settings/cloud_backup_page.dart';
 import '../../features/settings/screenshot_capture_settings_page.dart';
 import '../../features/settings/settings_page.dart';
 import '../../features/settings/account_page.dart';
+import '../../features/settings/account_security_page.dart';
 import '../../features/settings/ai_advanced_settings_page.dart';
 import '../../features/settings/theme_settings_page.dart';
 import '../../features/stats/stats_page.dart';
@@ -69,6 +70,7 @@ abstract final class AppRoutes {
   static const settingsItemDetail = '/settings/items/:id';
   static const settingsItemEdit = '/settings/items/:id/edit';
   static const account = '/settings/account';
+  static const accountSecurity = '/settings/account/security';
   static const settingsScreenshotCapture = '/settings/screenshot-capture';
   static const settingsAi = '/settings/ai';
   static const settingsAiChannel = '/settings/ai-channel';
@@ -237,6 +239,10 @@ final appRouterProvider = Provider<GoRouter>((ref) {
       GoRoute(
         path: AppRoutes.account,
         builder: (context, state) => const AccountPage(),
+      ),
+      GoRoute(
+        path: AppRoutes.accountSecurity,
+        builder: (context, state) => const AccountSecurityPage(),
       ),
       GoRoute(
         path: AppRoutes.settingsAi,

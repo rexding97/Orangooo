@@ -114,7 +114,11 @@ ledgerd --data ./data user passwd --username alice
 ledgerd --data ./data user rename --username alice --display 新名字
 ledgerd --data ./data token list --username alice
 ledgerd --data ./data token revoke <id>
+ledgerd --data ./data user delete --username alice --confirm alice   # 注销，不能恢复
 ```
+
+- 改密码、看登录的设备、注销，用户自己在 App 的「我的 › 账号 › 密码和设备」里就能做；忘了密码要由你用 `user passwd` 重设。
+- 注销会永久删除只有这个人用的账本和图片，共用的账本留给其他成员。你自己做的服务器备份里仍有旧数据，要等备份轮换掉才会消失。
 
 - 一个账号默认属于一个当前账本；App 内可以创建/切换账本，或生成邀请码邀请另一半加入。
 - 登录 token 每个设备一个，可单独吊销；重新登录同一 `device_id` 会轮换 token。

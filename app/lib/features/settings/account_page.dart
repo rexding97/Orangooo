@@ -1,8 +1,10 @@
 import 'dart:async';
 
 import 'package:flutter_riverpod/flutter_riverpod.dart';
+import 'package:go_router/go_router.dart';
 import 'package:material_ui/material_ui.dart';
 
+import '../../core/router/app_router.dart';
 import '../../core/services/app_info_service.dart';
 import '../../core/widgets/candy_widgets.dart';
 import '../../sync/server_account.dart';
@@ -233,6 +235,13 @@ class _AccountPageState extends ConsumerState<AccountPage> {
           const SizedBox(height: 10),
           const NoticeBox('已登录', tone: NoticeTone.success),
           const SizedBox(height: 10),
+          PageButton(
+            key: const ValueKey('account-security'),
+            label: '密码和设备',
+            icon: Icons.shield_outlined,
+            onTap: () => context.push(AppRoutes.accountSecurity),
+          ),
+          const SizedBox(height: 8),
           PageButton(
             key: const ValueKey('sync-logout-button'),
             label: '退出账号',

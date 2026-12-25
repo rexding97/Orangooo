@@ -75,8 +75,8 @@ func TestServerSchemaMigrationsAndReopen(t *testing.T) {
 		versions = append(versions, v)
 	}
 	rows.Close()
-	if fmt.Sprint(versions) != "[1 2 3 4 5 6]" {
-		t.Fatalf("schema versions = %v, want [1 2 3 4 5 6]", versions)
+	if fmt.Sprint(versions) != "[1 2 3 4 5 6 7]" {
+		t.Fatalf("schema versions = %v, want [1 2 3 4 5 6 7]", versions)
 	}
 	if _, err := st.db.Exec(`SELECT COUNT(*) FROM ledger_blobs`); err != nil {
 		t.Fatalf("ledger_blobs missing: %v", err)
@@ -91,7 +91,7 @@ func TestServerSchemaMigrationsAndReopen(t *testing.T) {
 	}
 	defer st2.Close()
 	var count int
-	if err := st2.db.QueryRow(`SELECT COUNT(*) FROM schema_migrations`).Scan(&count); err != nil || count != 6 {
+	if err := st2.db.QueryRow(`SELECT COUNT(*) FROM schema_migrations`).Scan(&count); err != nil || count != 7 {
 		t.Fatalf("migrations after reopen: count=%d err=%v", count, err)
 	}
 }

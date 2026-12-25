@@ -105,6 +105,7 @@ class ServerAccount extends ChangeNotifier {
     required this.prefs,
     this.secrets = const SecureSecretStore(),
     this.apiFactory = const HttpSyncApiFactory(),
+    this.deviceName,
   });
 
   /// 不涉及机密的部分（地址、用户名）存在普通设置里，token 只进系统安全存储。
@@ -114,6 +115,9 @@ class ServerAccount extends ChangeNotifier {
   final SharedPreferences prefs;
   final SecretStore secrets;
   final SyncApiFactory apiFactory;
+
+  /// 这台手机叫什么，登录时告诉服务器，好在「登录的设备」里认出来。
+  final Future<String> Function()? deviceName;
 
   ServerCredentials? _known;
   bool _signedOut = false;
@@ -209,11 +213,11 @@ class ServerAccount extends ChangeNotifier {
     username: username,
     password: password,
     action: '登录',
-    request: (client, deviceId) => client.login(
+    request: (client, deviceId, name) => client.login(
       username: username.trim(),
       password: password,
       deviceId: deviceId,
-      deviceName: _deviceName,
+      deviceName: name,
     ),
     text: (e) => e.statusCode == 401 ? '用户名或密码不正确' : null,
   );
@@ -234,13 +238,13 @@ class ServerAccount extends ChangeNotifier {
       username: username,
       password: password,
       action: '注册',
-      request: (client, deviceId) => client.register(
+      request: (client, deviceId, name) => client.register(
         username: username.trim(),
         display: shown,
         password: password,
         ledgerName: '$shown的账本',
         deviceId: deviceId,
-        deviceName: _deviceName,
+        deviceName: name,
         inviteCode: inviteCode,
       ),
       text: (e) => switch (e.message) {
@@ -248,13 +252,21 @@ class ServerAccount extends ChangeNotifier {
         'invalid_invite' => '邀请码不对，或者已经用完、过期了',
         _ when e.statusCode == 409 => '这个用户名已经被注册了，换一个试试',
         'username_taken' => '这个用户名已经被注册了，换一个试试',
+        'password_too_short' => _tooShort,
         'bad_request' => '注册信息不合适：用户名只能是字母数字下划线点横线，密码不能为空',
         _ => null,
       },
     );
   }
 
-  static const _deviceName = '橙团记账';
+  /// 问不到就用应用名，不能因此登录不了。
+  Future<String> _name() async {
+    try {
+      final name = (await deviceName?.call())?.trim() ?? '';
+      if (name.isNotEmpty) return name;
+    } catch (_) {}
+    return '橙团记账';
+  }
 
   Future<ServerCredentials> _enter({
     required String serverUrl,
@@ -262,7 +274,7 @@ class ServerAccount extends ChangeNotifier {
     required String password,
     required bool remember,
     required String action,
-    required Future<LoginResult> Function(SyncApiClient client, String deviceId) request,
+    required Future<LoginResult> Function(SyncApiClient client, String deviceId, String name) request,
     required String? Function(SyncException e) text,
   }) async {
     final url = normalizeServerUrl(serverUrl);
@@ -271,7 +283,7 @@ class ServerAccount extends ChangeNotifier {
     SyncApiClient? client;
     try {
       client = apiFactory.create(baseUrl: url);
-      final result = await request(client, prefs.getString('device.id') ?? '');
+      final result = await request(client, prefs.getString('device.id') ?? '', await _name());
       if (result.token.isEmpty) throw SyncException('$action响应不完整');
       final next = ServerCredentials(
         serverUrl: url,
@@ -305,14 +317,68 @@ class ServerAccount extends ChangeNotifier {
     }
   }
 
+  static const _tooShort = '密码太短，至少要 8 位';
+
+  /// 改密码；其他登录着的设备都要用新密码重新登录，这台不用。
+  Future<void> changePassword({required String oldPassword, required String newPassword}) =>
+      _manage((c) => c.changePassword(oldPassword: oldPassword, newPassword: newPassword));
+
+  Future<List<AccountDevice>> devices() => _manage((c) => c.accountDevices());
+
+  /// 让另一台设备退出登录。它本机的账都还在，只是不再同步。
+  Future<void> removeDevice(int id) => _manage((c) => c.revokeDevice(id));
+
+  /// 注销账号，服务器上的数据不能恢复。先看好本机还有没有跟着这个账号的账本，
+  /// 见 `ServerLedgers.following`：账号没了以后它们就不能再转成别的同步方式。
+  Future<void> deleteAccount(String password) async {
+    await _manage((c) => c.deleteAccount(password: password));
+    await signOut(revoke: false);
+    // 不留着用户名：这个账号已经没有了。
+    _known = null;
+    await prefs.remove(infoKey);
+    _notify();
+  }
+
+  Future<T> _manage<T>(Future<T> Function(SyncApiClient client) action) async {
+    final remote = this.remote;
+    if (remote == null) throw const SyncException('请先登录账号');
+    return remote._run(
+      action,
+      text: (e) => switch (e.message) {
+        'wrong_password' => '当前密码不对',
+        'password_too_short' => _tooShort,
+        'too_many_attempts' => '试得太多了，请过 10 分钟再试',
+        'device_not_found' => '这台设备已经退出了，刷新一下看看',
+        _ when e is SyncOfflineException => '无法连接服务器，请检查网络',
+        _ when e.statusCode == 404 => '服务器版本太旧，还不支持，请先更新服务端',
+        _ when e.statusCode > 0 => '服务器没有处理成功，请稍后再试',
+        _ => null,
+      },
+    );
+  }
+
   /// 账本里的内容都不动；用这个账号同步的账本停下来，重新登录后接着同步。
-  Future<void> signOut() async {
+  Future<void> signOut({bool revoke = true}) async {
     final known = _known;
     if (known == null) return;
+    // 顺便告诉服务器这份登录信息作废；连不上也照样退出。
+    if (revoke && known.token.isNotEmpty) unawaited(_revoke(known));
     _signedOut = true;
     _known = _withToken(known, '');
     await _persist();
     _notify();
+  }
+
+  Future<void> _revoke(ServerCredentials known) async {
+    SyncApiClient? client;
+    try {
+      client = apiFactory.create(baseUrl: known.serverUrl, token: known.token);
+      await client.logout();
+    } catch (_) {
+      // 老服务端没有这个接口，或者没网。
+    } finally {
+      client?.close();
+    }
   }
 
   /// 服务器不认 [token] 了。已经换过新的就不理会。

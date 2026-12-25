@@ -81,6 +81,27 @@ class ServerLedgers {
     await remote.remove(ledger.uuid, leave: ledger.memberCount > 1);
   }
 
+  /// 本机跟着这个账号同步的账本。账号注销后它们再也同步不了，也转不成别的方式，
+  /// 所以注销前要先处理完。只留作查看的不算。
+  Future<List<LocalLedger>> following(ServerCredentials account) async {
+    final out = <LocalLedger>[];
+    for (final ledger in manager.ledgers.toList()) {
+      if (ledger.mode != LedgerMode.server || ledger.state == LedgerState.archived) continue;
+      final backend = (await manager.open(ledger.localId)).backend;
+      if (backend is! ServerBackend) continue;
+      final service = backend.service;
+      await service.init();
+      if (account.sameUser(
+        serverUrl: service.serverUrl,
+        userUuid: service.userUuid,
+        username: service.username,
+      )) {
+        out.add(ledger);
+      }
+    }
+    return out;
+  }
+
   LocalLedger? localCopyOf(String ledgerUuid) {
     for (final ledger in manager.ledgers) {
       if (ledger.ledgerUuid == ledgerUuid &&

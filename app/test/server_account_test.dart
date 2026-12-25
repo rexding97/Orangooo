@@ -1,5 +1,6 @@
 import 'package:chengtuan_ledger/data/ledgers/ledger_contracts.dart';
 import 'package:chengtuan_ledger/data/repositories/bill_repository.dart';
+import 'package:chengtuan_ledger/sync/convert/ledger_converter.dart';
 import 'package:chengtuan_ledger/sync/server_account.dart';
 import 'package:chengtuan_ledger/sync/server_ledgers.dart';
 import 'package:chengtuan_ledger/sync/sync_engine.dart';
@@ -95,6 +96,42 @@ void main() {
       expect((account.signedIn, account.expired), (false, true));
     });
 
+    test('登录时带上手机名字；问不到也照样登录；退出时服务器那边一起作废', () async {
+      account = ServerAccount(
+        prefs: phone.prefs,
+        secrets: secrets,
+        apiFactory: server,
+        deviceName: () async => throw StateError('没有'),
+      );
+      await signIn();
+      final token = account.credentials!.token;
+      expect(server.tokens, contains(token));
+      await account.signOut();
+      await pumpEventQueue();
+      expect(server.tokens, isNot(contains(token)));
+    });
+
+    test('改密码：旧密码不对只提示，不会被当成登录过期', () async {
+      await signIn();
+      await expectLater(account.changePassword(oldPassword: 'x', newPassword: 'new'), says('当前密码不对'));
+      expect((account.signedIn, account.expired), (true, false));
+      await account.changePassword(oldPassword: 'pass', newPassword: 'new');
+      expect(account.signedIn, isTrue);
+      expect(await account.remote!.list(), hasLength(1), reason: '这台不用重新登录');
+      expect(server.passwords['demo'], 'new');
+    });
+
+    test('注销：密码不对什么都不动；注销后不留用户名，重启也不会回来', () async {
+      await signIn();
+      await expectLater(account.deleteAccount('x'), says('当前密码不对'));
+      expect(account.signedIn, isTrue);
+      await account.deleteAccount('pass');
+      expect((account.signedIn, account.expired, account.lastKnown), (false, false, null));
+      await reboot();
+      expect(account.lastKnown, isNull);
+      expect(server.passwords, isNot(contains('demo')));
+    });
+
     test('升级上来：已经登录的服务器账本，账号直接接过来', () async {
       await phone.service.login(serverUrl: _url, username: 'demo', password: 'pass');
       final other = await phone.manager.create(name: '旅行', mode: LedgerMode.local);
@@ -166,6 +203,31 @@ void main() {
       await phone.service.syncNow();
       expect(phone.service.state, SyncState.idle, reason: phone.service.lastError);
       expect(bills(), 4);
+    });
+
+    test('注销前查得出还有哪些账本跟着：改成仅本机后就没有了，账和图都在', () async {
+      expect((await ledgers().following(account.credentials!)).map((l) => l.localId), [phone.ledger.localId]);
+      final guest = ServerCredentials(
+        serverUrl: _url,
+        token: 't',
+        userUuid: 'user-guest',
+        username: 'guest',
+        displayName: '',
+      );
+      expect(await ledgers().following(guest), isEmpty, reason: '别的账号的不算');
+
+      final id = phone.ledger.localId;
+      final before = (await phone.db.select(phone.db.bills).get()).length;
+      await DriftLedgerConverter(manager: phone.manager, p2p: FakeP2pPort(), apiFactory: server)
+          .convert(id, LedgerMode.local)
+          .drain<void>();
+      await phone.ready();
+      expect(await ledgers().following(account.credentials!), isEmpty);
+      await account.deleteAccount('pass');
+      await pumpEventQueue();
+      expect(phone.ledger.mode, LedgerMode.local);
+      expect(await phone.db.select(phone.db.bills).get(), hasLength(before));
+      await addBill();
     });
 
     test('重新登录后服务器作废旧 token：账本换上新的', () async {

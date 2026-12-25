@@ -17,6 +17,18 @@
 - `POST /v1/ledgers/delete` `{ledger_uuid}`：删除只有自己一个成员的账本。服务端只打 `deleted_at` 标记并解除成员关系，记录和图片保留。正在用的 409 `ledger_active`，还有别人的 409 `ledger_has_members`。
 - `POST /v1/ledgers/leave` `{ledger_uuid}`：退出还有其他成员的账本；创建者退出后移交给最早加入的人，再次加入沿用原来的 member_uuid。只剩自己时 409 `last_member`。
 
+### 账号自助
+
+都需要 Bearer。密码不对返回 403 `wrong_password`（不用 401，App 会把 401 当成登录过期）；同一账号 10 分钟最多试 10 次，超过返回 429。
+
+- `POST /v1/auth/logout`：让这次请求用的登录信息失效。
+- `GET /v1/account/devices` → `{devices:[{id,name,created_at,last_seen,current}]}`。
+- `POST /v1/account/devices/revoke` `{id}`：让自己账号下的一台设备退出；不是自己的返回 404 `device_not_found`。
+- `POST /v1/account/password` `{old_password, new_password}`：改完只留下当前设备，其他的都要重新登录。用了等级文件的服务端要求至少 8 位，否则 400 `password_too_short`（注册时也一样）。
+- `POST /v1/account/delete` `{password}`：注销，不能恢复。只有自己的账本（包括自己以前删掉、还留在库里的）连记录和图片一起删除；图片别的账本也在用时保留。共用的账本只是退出，创建者的身份移交给最早加入的人，记过的账和成员名字都留着。
+
+客户端在注销前会检查本机有没有跟着这个账号的服务器账本，有就要求先改成仅本机：账号没了以后，它们既不能同步，也不能再转成别的方式。
+
 ### 指定账本：`X-Ledger-Uuid`
 
 一台手机可以有多本账，同一账号的多台手机也可能打开着不同的账本，所以按账本处理的接口（`/v1/sync/push`、`/v1/sync/pull`、图片、AI、`/v1/ledgers/share`）接受请求头 `X-Ledger-Uuid`：

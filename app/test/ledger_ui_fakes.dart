@@ -471,6 +471,7 @@ Future<GoRouter> pumpLedgerPage(
         AppRoutes.home,
         AppRoutes.settings,
         AppRoutes.account,
+        AppRoutes.accountSecurity,
         AppRoutes.settingsAiChannel,
         AppRoutes.settingsBackup,
         AppRoutes.settingsAi,

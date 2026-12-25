@@ -15,6 +15,7 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"sync"
 	"syscall"
 	"time"
 
@@ -42,6 +43,9 @@ type Store struct {
 	dataDir  string
 	dbPath   string
 	blobsDir string
+
+	// blobMu：传图时读锁，注销账号删图片文件时写锁。
+	blobMu sync.RWMutex
 }
 
 type Ledger struct {
@@ -291,10 +295,18 @@ func (s *Store) initSchema() error {
 			expires_at TEXT
 		)`,
 	}
+	// v7：记下账本是谁删的，注销账号时把他以前删掉的账本一起彻底清掉。
+	// 以前删的没有记，只剩一个人待过的能确定就是他。
+	v7 := []string{
+		`ALTER TABLE ledgers ADD COLUMN deleted_by INTEGER`,
+		`UPDATE ledgers SET deleted_by = (SELECT MIN(user_id) FROM ledger_past_members p WHERE p.ledger_id = ledgers.id)
+			WHERE deleted_at IS NOT NULL
+			AND (SELECT COUNT(*) FROM ledger_past_members p WHERE p.ledger_id = ledgers.id) = 1`,
+	}
 	for _, m := range []struct {
 		version int
 		stmts   []string
-	}{{1, baseline}, {2, v2}, {3, v3}, {4, v4}, {5, v5}, {6, v6}} {
+	}{{1, baseline}, {2, v2}, {3, v3}, {4, v4}, {5, v5}, {6, v6}, {7, v7}} {
 		if err := s.applyMigration(m.version, m.stmts); err != nil {
 			return err
 		}
@@ -979,6 +991,8 @@ func (s *Store) AssociateBlob(ledgerID int64, sha string) error {
 
 // PutBlobForLedger stores a blob and records ownership for the uploading ledger.
 func (s *Store) PutBlobForLedger(ledgerID int64, sha string, data []byte, thumb bool) error {
+	s.blobMu.RLock()
+	defer s.blobMu.RUnlock()
 	if err := s.PutBlob(sha, data, thumb); err != nil {
 		return err
 	}

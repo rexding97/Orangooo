@@ -197,6 +197,26 @@ class _Client extends FakeSyncApiClient implements LedgerScopedApi {
   }
 
   @override
+  Future<void> logout() async => server.tokens.remove(token);
+
+  @override
+  Future<void> changePassword({required String oldPassword, required String newPassword}) async {
+    final user = await _enter('password');
+    if (server.passwords[user] != oldPassword) throw const SyncException('wrong_password', statusCode: 403);
+    server.passwords[user] = newPassword;
+    server.tokens.removeWhere((t, u) => u == user && t != token);
+  }
+
+  @override
+  Future<void> deleteAccount({required String password}) async {
+    final user = await _enter('delete');
+    if (server.passwords[user] != password) throw const SyncException('wrong_password', statusCode: 403);
+    server.passwords.remove(user);
+    server.tokens.removeWhere((_, u) => u == user);
+    server.books.removeWhere((_, b) => b.members.length == 1 && b.members.containsKey(user));
+  }
+
+  @override
   Future<List<LedgerSummary>> listLedgers() async {
     final user = await _enter('list');
     return [

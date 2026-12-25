@@ -10,6 +10,7 @@ import 'core/widgets/svg_asset_cache.dart';
 import 'data/ledgers/ledger_manager.dart';
 import 'ledger_scope.dart';
 import 'p2p/p2p_node.dart';
+import 'startup_failed.dart';
 import 'sync/server_account.dart';
 import 'sync/sync_providers.dart';
 
@@ -17,7 +18,15 @@ import 'sync/sync_providers.dart';
 /// 每次打开都要做的事放在 [LedgerScope] 里。
 Future<void> main() async {
   WidgetsFlutterBinding.ensureInitialized();
+  try {
+    await _start();
+  } catch (error, stack) {
+    FlutterError.reportError(FlutterErrorDetails(exception: error, stack: stack, library: '启动'));
+    runApp(StartupFailedApp(error: error));
+  }
+}
 
+Future<void> _start() async {
   final prefs = await SharedPreferences.getInstance();
   final node = P2pNode(prefs: prefs);
   await node.loadSettings();

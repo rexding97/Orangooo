@@ -3,6 +3,7 @@ import 'dart:async';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 
 import '../core/services/app_info_service.dart';
+import '../core/services/gallery_service.dart';
 import '../core/services/screenshot_capture_service.dart';
 import '../core/theme/app_themes.dart';
 import '../core/theme/theme_controller.dart';
@@ -193,6 +194,21 @@ final List<AssistantSetting> assistantSettings = [
     unavailable: _needCapture,
     read: (ref) => ref.read(screenshotCaptureServiceProvider).isSamplingEnabled(),
     write: (ref, v) => _capture(ref.read(screenshotCaptureServiceProvider).setSamplingEnabled(v as bool), v),
+  ),
+  AssistantSetting(
+    'trash_originals',
+    '存好后把相册原图移到回收站',
+    direct: true,
+    note: '从相册选图识别后，确认页上默认勾好；系统每次还会再问一次',
+    unavailable: _needCapture,
+    read: (ref) async => TrashOriginals.byDefault(ref.read(sharedPreferencesProvider)),
+    write: (ref, v) async {
+      if (v == true && !await ref.read(galleryServiceProvider).canTrash()) {
+        throw const AgentActionException('要安卓 11 或更新的手机才行');
+      }
+      await TrashOriginals.setByDefault(ref.read(sharedPreferencesProvider), v as bool);
+      return null;
+    },
   ),
   AssistantSetting(
     'ai_note_level',

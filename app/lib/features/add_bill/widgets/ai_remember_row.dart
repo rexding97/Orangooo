@@ -21,13 +21,29 @@ class AiRememberRow extends StatelessWidget {
   final ValueChanged<bool> onChanged;
 
   @override
+  Widget build(BuildContext context) => CheckRow(
+    '记住「$name」${as.isEmpty ? '' : '：$as'}',
+    value: value,
+    onChanged: onChanged,
+  );
+}
+
+/// 确认页上的一行勾选。[onChanged] 为空时不能点。
+class CheckRow extends StatelessWidget {
+  const CheckRow(this.text, {super.key, required this.value, required this.onChanged});
+
+  final String text;
+  final bool value;
+  final ValueChanged<bool>? onChanged;
+
+  @override
   Widget build(BuildContext context) {
     final c = context.colors;
     return Semantics(
       checked: value,
       child: InkWell(
         borderRadius: BorderRadius.circular(10),
-        onTap: () => onChanged(!value),
+        onTap: onChanged == null ? null : () => onChanged!(!value),
         child: Padding(
           padding: const EdgeInsets.symmetric(vertical: 9),
           child: Row(
@@ -40,7 +56,7 @@ class AiRememberRow extends StatelessWidget {
               const SizedBox(width: 7),
               Expanded(
                 child: Text(
-                  '记住「$name」${as.isEmpty ? '' : '：$as'}',
+                  text,
                   maxLines: 1,
                   overflow: TextOverflow.ellipsis,
                   style: TextStyle(

@@ -4,9 +4,11 @@ import 'package:go_router/go_router.dart';
 import 'package:material_ui/material_ui.dart';
 
 import '../../core/router/app_router.dart';
+import '../../core/services/gallery_service.dart';
 import '../../core/services/screenshot_capture_service.dart';
 import '../../core/theme/app_colors.dart';
 import '../../core/theme/app_tints.dart';
+import '../../core/theme/theme_controller.dart';
 import '../../core/widgets/candy_widgets.dart';
 
 const List<String> _supportedApps = [
@@ -54,6 +56,7 @@ class _ScreenshotCaptureSettingsPageState
   bool _captureEnabled = false;
   bool _ocrOnly = false;
   bool _alwaysShow = false;
+  late bool _trashOriginals = TrashOriginals.byDefault(ref.read(sharedPreferencesProvider));
   int _autoHideSeconds = 15;
   bool _samplingEnabled = false;
   bool _samplingBusy = false;
@@ -1401,6 +1404,34 @@ class _ScreenshotCaptureSettingsPageState
         ),
       ),
       const SizedBox(height: 14),
+
+      if (_osSupported) ...[
+        _card(
+          c,
+          padding: const EdgeInsets.fromLTRB(14, 6, 8, 6),
+          child: Material(
+            type: MaterialType.transparency,
+            child: SwitchListTile(
+              key: const ValueKey('trash-originals-switch'),
+              contentPadding: EdgeInsets.zero,
+              title: Text(
+                '存好后把相册原图移到回收站',
+                style: TextStyle(fontSize: 12, fontWeight: FontWeight.w800, color: c.text),
+              ),
+              subtitle: Text(
+                '从相册选图识别后，确认页上默认勾好；系统每次还会再问一次。',
+                style: TextStyle(fontSize: 10, fontWeight: FontWeight.w600, color: c.text2, height: 1.5),
+              ),
+              value: _trashOriginals,
+              onChanged: (v) {
+                setState(() => _trashOriginals = v);
+                TrashOriginals.setByDefault(ref.read(sharedPreferencesProvider), v);
+              },
+            ),
+          ),
+        ),
+        const SizedBox(height: 14),
+      ],
 
       // 识别状态（诊断）
       _diagnosticsCard(c),

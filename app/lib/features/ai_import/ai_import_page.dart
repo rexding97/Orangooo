@@ -14,9 +14,11 @@ import '../../ai/ai_import_models.dart';
 import '../../ai/ai_preferences.dart';
 import '../../ai/ai_reflection.dart';
 import '../../ai/ai_server.dart';
+import '../../core/services/gallery_service.dart';
 import '../../core/router/app_router.dart';
 import '../../core/theme/app_colors.dart';
 import '../../core/theme/app_tints.dart';
+import '../../core/theme/theme_controller.dart';
 import '../../core/utils/tag_style.dart';
 import '../../core/widgets/tag_picker_sheet.dart';
 import '../../core/utils/money.dart';
@@ -247,6 +249,10 @@ class _AiImportPageState extends ConsumerState<AiImportPage> {
               for (final i in d.imageIndexes)
                 if (i >= 0 && i < _paths.length) _paths[i],
             ],
+            originals: {
+              for (final i in d.imageIndexes)
+                if (i >= 0 && i < _paths.length) _paths[i]: ?_originalOf(i),
+            },
             duplicates: d.duplicates,
             unreadDrafts: _job?.zeroAmountDrafts ?? 0,
             // 有几笔已经先存下了就不能整批重来，会记重。
@@ -996,6 +1002,24 @@ class _AiImportPageState extends ConsumerState<AiImportPage> {
     return items;
   }
 
+  late bool _trashOriginals = TrashOriginals.byDefault(ref.read(sharedPreferencesProvider));
+
+  int? _originalOf(int image) => _job?.originals.elementAtOrNull(image);
+
+  /// [saved] 这几条草稿的图在手机相册里的编号；还有没存的草稿用着同一张时先不动。
+  Set<int> _originalsOf(Iterable<int> saved) {
+    final kept = saved.toSet();
+    final waiting = {
+      for (final (i, d) in _drafts.indexed)
+        if (!kept.contains(i) && !d.skip) ...d.imageIndexes,
+    };
+    return {
+      for (final i in kept)
+        for (final image in _drafts[i].imageIndexes)
+          if (!waiting.contains(image)) ?_originalOf(image),
+    };
+  }
+
   static String _unreadText(int n) => '还有 $n 笔没认出金额';
 
   AmountReview? _reviewOf(AiDraftState d) => d.amountCheck == null
@@ -1268,12 +1292,17 @@ class _AiImportPageState extends ConsumerState<AiImportPage> {
       if (!mounted) return;
       _closing = true;
       final skipped = _drafts.where((d) => d.skip).length;
+      final originals = _trashOriginals
+          ? _originalsOf({...billAttachments.keys, ...refundAttachments.keys})
+          : const <int>{};
+      final gallery = ref.read(galleryServiceProvider);
+      final navigator = Navigator.of(context);
       if (held.isEmpty) {
         _jobs.remove(widget.jobId);
       } else {
         _keepOnly(held, savedBillIds);
       }
-      Navigator.of(context).pop(
+      navigator.pop(
         AiImportSaveResult(
           count: billIds.length + savedRefunds,
           billDates: billDates,
@@ -1282,6 +1311,7 @@ class _AiImportPageState extends ConsumerState<AiImportPage> {
           held: held.length,
         ),
       );
+      unawaited(trashOriginals(gallery, navigator, originals));
     } catch (e) {
       if (!mounted) return;
       setState(() => _saving = false);
@@ -2479,8 +2509,13 @@ class _AiImportPageState extends ConsumerState<AiImportPage> {
     final readOnly = ref.watch(ledgerReadOnlyReasonProvider);
     final total = _paths.length;
     final allSkipped = _drafts.isNotEmpty && _drafts.every((d) => d.skip);
-    final held = _heldDrafts().length;
+    final heldDrafts = _heldDrafts();
+    final held = heldDrafts.length;
     final rest = _drafts.length - held;
+    final originals = _originalsOf([
+      for (final (i, d) in _drafts.indexed)
+        if (!d.skip && !heldDrafts.contains(i)) i,
+    ]).length;
     final assigned = _drafts.fold<int>(
       0,
       (sum, d) => sum + d.imageIndexes.length,
@@ -2494,65 +2529,77 @@ class _AiImportPageState extends ConsumerState<AiImportPage> {
           border: Border(top: BorderSide(color: c.border)),
           boxShadow: c.shadow1,
         ),
-        child: Row(
+        child: Column(
+          mainAxisSize: MainAxisSize.min,
           children: [
-            Expanded(
-              child: Column(
-                crossAxisAlignment: CrossAxisAlignment.start,
-                children: [
-                  Text(
-                    _singleUi
-                        ? '1 笔 · $assigned 张图' : '${_drafts.length} 笔 · $assigned/$total 张图',
-                    key: const ValueKey('ai-save-summary'),
-                    style: TextStyle(
-                      fontSize: 13,
-                      fontWeight: FontWeight.w800,
-                      color: c.text,
-                    ),
-                  ),
-                  if (readOnly != null) ...[
-                    const SizedBox(height: 2),
-                    Text(
-                      readOnly,
-                      style: TextStyle(fontSize: 9.5, fontWeight: FontWeight.w700, color: c.warningInk),
-                    ),
-                  ],
-                  if (allSkipped ||
-                      held > 0 ||
-                      _drafts.any((d) => d.skip) || _unassigned.isNotEmpty) ...[
-                    const SizedBox(height: 2),
-                    Text(
-                      allSkipped
-                          ? '都记过了'
-                          : held > 0
-                          ? (rest > 0 ? '$held 笔留在首页待核对' : '金额还没核对')
-                          : _drafts.any((d) => d.skip)
-                          ? '${_drafts.where((d) => d.skip).length} 笔重复，不保存'
-                          : '${_unassigned.length} 张图未归类，不保存',
-                      key: const ValueKey('ai-save-hint'),
-                      style: TextStyle(
-                        fontSize: 11.5,
-                        fontWeight: FontWeight.w600,
-                        color: c.text2,
+            if (originals > 0)
+              CheckRow(
+                '保存后把这 $originals 张截图移到相册回收站',
+                key: const ValueKey('trash-originals'),
+                value: _trashOriginals,
+                onChanged: _saving ? null : (v) => setState(() => _trashOriginals = v),
+              ),
+            Row(
+              children: [
+                Expanded(
+                  child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: [
+                      Text(
+                        _singleUi
+                            ? '1 笔 · $assigned 张图' : '${_drafts.length} 笔 · $assigned/$total 张图',
+                        key: const ValueKey('ai-save-summary'),
+                        style: TextStyle(
+                          fontSize: 13,
+                          fontWeight: FontWeight.w800,
+                          color: c.text,
+                        ),
                       ),
-                    ),
-                  ],
-                ],
-              ),
-            ),
-            const SizedBox(width: 10),
-            FilledButton(
-              key: const ValueKey('ai-save-button'),
-              onPressed: _saving || rest == 0 || (readOnly != null && !allSkipped) ? null : _save,
-              child: Text(
-                _saving ? '保存中…' : allSkipped ? '完成'
-                    : held == 0
-                    ? '保存'
-                    : rest > 0
-                    ? '先存 $rest 笔'
-                    : '先核对金额',
-                style: const TextStyle(fontWeight: FontWeight.w800),
-              ),
+                      if (readOnly != null) ...[
+                        const SizedBox(height: 2),
+                        Text(
+                          readOnly,
+                          style: TextStyle(fontSize: 9.5, fontWeight: FontWeight.w700, color: c.warningInk),
+                        ),
+                      ],
+                      if (allSkipped ||
+                          held > 0 ||
+                          _drafts.any((d) => d.skip) || _unassigned.isNotEmpty) ...[
+                        const SizedBox(height: 2),
+                        Text(
+                          allSkipped
+                              ? '都记过了'
+                              : held > 0
+                              ? (rest > 0 ? '$held 笔留在首页待核对' : '金额还没核对')
+                              : _drafts.any((d) => d.skip)
+                              ? '${_drafts.where((d) => d.skip).length} 笔重复，不保存'
+                              : '${_unassigned.length} 张图未归类，不保存',
+                          key: const ValueKey('ai-save-hint'),
+                          style: TextStyle(
+                            fontSize: 11.5,
+                            fontWeight: FontWeight.w600,
+                            color: c.text2,
+                          ),
+                        ),
+                      ],
+                    ],
+                  ),
+                ),
+                const SizedBox(width: 10),
+                FilledButton(
+                  key: const ValueKey('ai-save-button'),
+                  onPressed: _saving || rest == 0 || (readOnly != null && !allSkipped) ? null : _save,
+                  child: Text(
+                    _saving ? '保存中…' : allSkipped ? '完成'
+                        : held == 0
+                        ? '保存'
+                        : rest > 0
+                        ? '先存 $rest 笔'
+                        : '先核对金额',
+                    style: const TextStyle(fontWeight: FontWeight.w800),
+                  ),
+                ),
+              ],
             ),
           ],
         ),

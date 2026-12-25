@@ -3,6 +3,7 @@ import 'dart:io';
 
 import 'package:crypto/crypto.dart';
 import 'package:drift/native.dart';
+import 'package:flutter/services.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:image_picker/image_picker.dart';
@@ -16,6 +17,7 @@ import 'package:chengtuan_ledger/ai/ai_providers.dart';
 import 'package:chengtuan_ledger/ai/ai_time.dart';
 import 'package:chengtuan_ledger/app.dart';
 import 'package:chengtuan_ledger/core/router/app_router.dart';
+import 'package:chengtuan_ledger/core/services/gallery_service.dart';
 import 'package:chengtuan_ledger/core/services/image_picker_service.dart';
 import 'package:chengtuan_ledger/core/theme/theme_controller.dart';
 import 'package:chengtuan_ledger/core/widgets/svg_asset_cache.dart';
@@ -31,6 +33,7 @@ import 'package:chengtuan_ledger/data/repositories/refund_repository.dart';
 import 'package:chengtuan_ledger/data/repositories/tag_repository.dart';
 import 'package:chengtuan_ledger/data/seed/seed_data.dart';
 import 'package:chengtuan_ledger/features/add_bill/add_bill_page.dart';
+import 'package:chengtuan_ledger/features/add_bill/widgets/ai_remember_row.dart';
 import 'package:chengtuan_ledger/features/bill_detail/duplicate_bills.dart';
 import 'package:chengtuan_ledger/features/categories/category_grid_picker.dart';
 import 'package:chengtuan_ledger/ai/ai_preferences.dart';
@@ -61,6 +64,32 @@ class _FakePicker implements ImagePickerService {
 
   @override
   Future<XFile?> pickFromCamera() async => null;
+}
+
+/// 选到的图在手机相册里的编号依次是 [ids]；0 表示不知道是哪一张。
+class _FakeGallery extends GalleryService {
+  _FakeGallery(this.ids);
+
+  final List<int> ids;
+  final List<List<int>> trashed = [];
+  Object? error;
+  late List<String> source;
+
+  @override
+  Future<({List<String> paths, int skipped})?> pick({required int limit}) async => (
+    paths: [
+      for (final (i, id) in ids.indexed)
+        File(source[i]).copySync('${File(source[i]).parent.path}/share_1_$i${id == 0 ? '' : '_m$id'}.png').path,
+    ],
+    skipped: 0,
+  );
+
+  @override
+  Future<bool> trash(List<int> ids) async {
+    trashed.add(ids);
+    if (error != null) throw error!;
+    return true;
+  }
 }
 
 class _FakeAiApi implements AiImportApi {
@@ -200,6 +229,7 @@ Future<_Harness> _pumpAiApp(
   AiRecognizeResponse? response,
   Object? error,
   Completer<void>? gate,
+  _FakeGallery? gallery,
 }) async {
   tester.view.physicalSize = const Size(780, 1688);
   tester.view.devicePixelRatio = 2.0;
@@ -243,6 +273,7 @@ Future<_Harness> _pumpAiApp(
       appDatabaseProvider.overrideWithValue(db),
       mediaStoreProvider.overrideWithValue(store),
       imagePickerServiceProvider.overrideWithValue(picker),
+      if (gallery != null) galleryServiceProvider.overrideWithValue(gallery..source = paths),
       aiImportApiFactoryProvider.overrideWithValue(factory),
       syncApiFactoryProvider.overrideWithValue(FakeSyncApiFactory(backend)),
     ],
@@ -1318,6 +1349,101 @@ void main() {
     final refund = (await h.db.select(h.db.refunds).get()).single;
     expect(refund.amount, 5000);
     expect(bills.firstWhere((b) => b.id == refund.billId).title, '退掉的帽子');
+  });
+
+  AiRecognizeResponse shots(List<List<int>> imagesOf) => AiRecognizeResponse(
+        images: [
+          for (var i = 0; i < imagesOf.expand((e) => e).toSet().length; i++)
+            AiOcrImageInfo(index: i, kind: 'order', ocrChars: 30),
+        ],
+        drafts: [
+          for (final (i, images) in imagesOf.indexed)
+            AiRecognizeDraft(
+              type: 'expense',
+              amountCents: 1000 + i,
+              title: '第 $i 笔',
+              category: '餐饮/奶茶',
+              occurredAt: DateTime(2026, 12, 3, 10, i),
+              imageIndexes: images,
+            ),
+        ],
+        unassignedImageIndexes: const [],
+      );
+  final trashCheck = find.byKey(const ValueKey('trash-originals'));
+
+  testWidgets('相册原图：默认不勾就不动；单笔勾了保存后移走，去掉的图和不知道是哪张的不算', (tester) async {
+    final gallery = _FakeGallery([11, 0, 13]);
+    final h = await _pumpAiApp(tester, demoImages: const [1, 2, 3], gallery: gallery, response: shots([[0, 1, 2]]));
+    await tester.tap(find.byKey(const ValueKey('home-ai-button')));
+    await _waitAddBill(tester);
+    await _ensureAiVisible(tester, trashCheck);
+    expect(find.text('保存后把这 2 张截图移到相册回收站'), findsOneWidget);
+    expect(tester.widget<CheckRow>(trashCheck).value, isFalse);
+    await _tapAddBillSave(tester);
+    expect(gallery.trashed, isEmpty);
+    expect(h.picker.pickCalls, 0);
+
+    await _pumpUntil(tester, () => find.byKey(const ValueKey('home-ai-button')).evaluate().isNotEmpty);
+    await tester.pumpAndSettle();
+    h.api.response = shots([[0, 1, 2]]);
+    await tester.tap(find.byKey(const ValueKey('home-ai-button')));
+    await _waitAddBill(tester);
+    await _ensureAiVisible(tester, trashCheck);
+    await tester.tap(trashCheck);
+    await tester.pumpAndSettle();
+    await _tapAddBillSave(tester);
+    await _settle(tester);
+    expect(gallery.trashed, [
+      [11, 13],
+    ]);
+  });
+
+  testWidgets('相册原图：多笔时默认勾好；重复没存的那笔的图留着；没移成会说', (tester) async {
+    final gallery = _FakeGallery([11, 12, 13])..error = PlatformException(code: 'pick_failed');
+    final h = await _pumpAiApp(
+      tester,
+      demoImages: const [1, 2, 3],
+      gallery: gallery,
+      response: shots([[0], [1], [2]]),
+      prepare: (db, _) => _addBill(
+        db,
+        merchant: '',
+        title: '第 2 笔',
+        cents: 1002,
+        categoryName: '奶茶',
+        accountName: '微信支付',
+        occurredAt: DateTime(2026, 12, 3, 10, 2),
+      ),
+    );
+    await TrashOriginals.setByDefault(h.container.read(sharedPreferencesProvider), true);
+    await tester.tap(find.byKey(const ValueKey('home-ai-button')));
+    await _pumpUntil(tester, () => find.byKey(const ValueKey('ai-merge-all')).evaluate().isNotEmpty);
+    await _pumpUntil(tester, () => h.container.read(aiJobsProvider).single.drafts!.last.skip);
+    await tester.pumpAndSettle();
+    expect(h.container.read(aiJobsProvider).single.originals, [11, 12, 13], reason: '存成草稿后文件名变了，编号还在');
+    expect(find.text('保存后把这 2 张截图移到相册回收站'), findsOneWidget);
+    expect(tester.widget<CheckRow>(trashCheck).value, isTrue);
+    await tester.tap(find.byKey(const ValueKey('ai-save-button')));
+    await _pumpUntil(tester, () => find.byType(AiImportPage).evaluate().isEmpty);
+    await _pumpUntil(tester, () => find.textContaining('没能移到回收站').evaluate().isNotEmpty);
+    expect(gallery.trashed, [
+      [11, 12],
+    ]);
+    expect(await h.db.select(h.db.bills).get(), hasLength(3));
+  });
+
+  testWidgets('相册原图：不知道是相册里哪一张时没有这个选项', (tester) async {
+    await _pumpAiApp(tester, demoImages: const [1, 2], gallery: _FakeGallery([0, 0]), response: shots([[0], [1]]));
+    await tester.tap(find.byKey(const ValueKey('home-ai-button')));
+    await _pumpUntil(tester, () => find.byKey(const ValueKey('ai-merge-all')).evaluate().isNotEmpty);
+    await tester.pumpAndSettle();
+    expect(trashCheck, findsNothing);
+  });
+
+  test('相册编号从文件名里读，只认自己写的那种', () {
+    expect(GalleryService.originalOf('/c/share_1_0_m123.png'), 123);
+    expect(GalleryService.originalOf('/c_m9/share_1_0.png'), isNull);
+    expect(GalleryService.originalOf('/c/0.png'), isNull);
   });
 
   test('旧服务端把退款拆成单独草稿：只有一笔消费时并回去，对不上的不动', () {

@@ -8,6 +8,7 @@ import 'package:material_ui/material_ui.dart';
 import 'first_steps.dart';
 import '../../data/cloud_backup/cloud_backup_controller.dart';
 import '../../core/router/app_router.dart';
+import '../../core/services/gallery_service.dart';
 import '../../core/services/image_picker_service.dart';
 import '../../core/services/screenshot_capture_service.dart';
 import '../../core/theme/app_colors.dart';
@@ -596,11 +597,17 @@ class _HomePageState extends ConsumerState<HomePage>
   Future<void> _startAiImport() async {
     if (!await _ensureAiReady() || !mounted) return;
     try {
-      final picked = await ref
-          .read(imagePickerServiceProvider)
-          .pickMultiple(limit: AiImportMode.maxImages);
-      if (!mounted || picked.isEmpty) return;
-      await _launchAiImport([for (final f in picked) f.path]);
+      final picked = await ref.read(galleryServiceProvider).pick(limit: AiImportMode.maxImages);
+      if (!mounted) return;
+      final paths = picked?.paths ?? [
+        for (final f in await ref
+            .read(imagePickerServiceProvider)
+            .pickMultiple(limit: AiImportMode.maxImages))
+          f.path,
+      ];
+      if (!mounted || paths.isEmpty) return;
+      if (picked != null && picked.skipped > 0) showAppSnack(context, '有 ${picked.skipped} 张图片打不开，没有识别');
+      await _launchAiImport(paths);
     } catch (e) {
       if (mounted) showAppSnack(context, '选择图片失败：$e');
     }

@@ -2,6 +2,7 @@ package cn.rexding.tuantuan
 
 import android.app.Activity
 import android.app.Application
+import android.content.ContentUris
 import android.content.ContentValues
 import android.content.Intent
 import android.net.Uri
@@ -32,6 +33,8 @@ class AppChannels(private val app: Application, messenger: BinaryMessenger) {
         private const val REQUEST_PICK_IMPORT = 4301
         private const val REQUEST_SAVE_FILE = 4302
         private const val REQUEST_PICK_BACKUP = 4303
+        private const val REQUEST_PICK_GALLERY = 4304
+        private const val REQUEST_TRASH = 4305
     }
 
     private val main = Handler(Looper.getMainLooper())
@@ -196,6 +199,16 @@ class AppChannels(private val app: Application, messenger: BinaryMessenger) {
             when (call.method) {
                 // 格式太杂（zip / xls / csv / 没有类型的），让用户什么都能选，读的时候再判断。
                 "pickImportFile" -> launchPicker(result, REQUEST_PICK_IMPORT, arrayOf("*/*"))
+                "pickGalleryImages" -> pickGalleryImages(result, (call.arguments as? Number)?.toInt() ?: 1)
+                "canTrashOriginals" -> result.success(GalleryImages.canTrash)
+                "trashOriginals" -> {
+                    val ids = (call.arguments as? List<*>).orEmpty().mapNotNull { (it as? Number)?.toLong() }
+                    if (ids.isEmpty() || Build.VERSION.SDK_INT < Build.VERSION_CODES.R) {
+                        result.success(false)
+                    } else {
+                        trashOriginals(result, ids)
+                    }
+                }
                 "decodeLegacyText" -> {
                     val bytes = call.arguments as? ByteArray
                     result.success(bytes?.let { String(it, java.nio.charset.Charset.forName("GB18030")) })
@@ -283,6 +296,25 @@ class AppChannels(private val app: Application, messenger: BinaryMessenger) {
                 }
                 copyToCache(uri, if (requestCode == REQUEST_PICK_BACKUP) "restores" else "imports", result)
             }
+            REQUEST_PICK_GALLERY -> {
+                val result = pendingFileResult ?: return true
+                pendingFileResult = null
+                val uris = when {
+                    resultCode != Activity.RESULT_OK -> emptyList()
+                    else -> data?.clipData?.let { c -> (0 until c.itemCount).mapNotNull { c.getItemAt(it).uri } }
+                        ?: listOfNotNull(data?.data)
+                }
+                inBackground(result, "读取图片失败") {
+                    val paths = uris.mapIndexedNotNull { i, uri -> GalleryImages.copy(app, uri, i) }
+                    check(uris.isEmpty() || paths.isNotEmpty()) { "图片打不开" }
+                    mapOf("paths" to paths, "skipped" to uris.size - paths.size)
+                }
+            }
+            REQUEST_TRASH -> {
+                val result = pendingFileResult ?: return true
+                pendingFileResult = null
+                result.success(resultCode == Activity.RESULT_OK)
+            }
             REQUEST_SAVE_FILE -> {
                 val result = pendingSaveResult ?: return true
                 val sourcePath = pendingSaveSourcePath
@@ -344,11 +376,46 @@ class AppChannels(private val app: Application, messenger: BinaryMessenger) {
         }
     }
 
+    /** 系统的选图界面，不用相册权限；手机没有的返回 null，由 Flutter 那边换别的办法。 */
+    private fun pickGalleryImages(result: MethodChannel.Result, limit: Int) {
+        val intent = Intent(MediaStore.ACTION_PICK_IMAGES).setType("image/*")
+        if (!GalleryImages.canPick) {
+            result.success(null)
+            return
+        }
+        if (limit > 1) intent.putExtra(MediaStore.EXTRA_PICK_IMAGES_MAX, limit)
+        launch(result, "无法打开相册") {
+            @Suppress("DEPRECATION")
+            it.startActivityForResult(intent, REQUEST_PICK_GALLERY)
+        }
+    }
+
+    /** 系统会弹窗列出这几张图，用户点了允许才移到回收站。 */
+    @androidx.annotation.RequiresApi(Build.VERSION_CODES.R)
+    private fun trashOriginals(result: MethodChannel.Result, ids: List<Long>) =
+        launch(result, "无法移到回收站") { host ->
+            val uris = ids.map { ContentUris.withAppendedId(MediaStore.Images.Media.EXTERNAL_CONTENT_URI, it) }
+            val request = MediaStore.createTrashRequest(app.contentResolver, uris, true)
+            @Suppress("DEPRECATION")
+            host.startIntentSenderForResult(request.intentSender, REQUEST_TRASH, null, 0, 0, 0)
+        }
+
     private fun launchPicker(
         result: MethodChannel.Result,
         requestCode: Int,
         mimeTypes: Array<String>,
-    ) {
+    ) = launch(result, "无法打开文件选择器") { host ->
+        val intent = Intent(Intent.ACTION_OPEN_DOCUMENT).apply {
+            addCategory(Intent.CATEGORY_OPENABLE)
+            type = "*/*"
+            putExtra(Intent.EXTRA_MIME_TYPES, mimeTypes)
+        }
+        @Suppress("DEPRECATION")
+        host.startActivityForResult(intent, requestCode)
+    }
+
+    /** 打开一个系统界面，结果在 [onActivityResult] 里交给 [result]；同时只能有一个。 */
+    private fun launch(result: MethodChannel.Result, failure: String, open: (Activity) -> Unit) {
         if (pendingFileResult != null || pendingSaveResult != null) {
             result.error("busy", "正在处理文件选择", null)
             return
@@ -360,16 +427,10 @@ class AppChannels(private val app: Application, messenger: BinaryMessenger) {
         }
         pendingFileResult = result
         try {
-            val intent = Intent(Intent.ACTION_OPEN_DOCUMENT).apply {
-                addCategory(Intent.CATEGORY_OPENABLE)
-                type = "*/*"
-                putExtra(Intent.EXTRA_MIME_TYPES, mimeTypes)
-            }
-            @Suppress("DEPRECATION")
-            host.startActivityForResult(intent, requestCode)
+            open(host)
         } catch (e: Exception) {
             pendingFileResult = null
-            result.error("pick_failed", e.message ?: "无法打开文件选择器", null)
+            result.error("pick_failed", e.message ?: failure, null)
         }
     }
 

@@ -1,8 +1,11 @@
+import 'dart:async';
+
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:go_router/go_router.dart';
 import 'package:material_ui/material_ui.dart';
 
 import '../../core/router/app_router.dart';
+import '../../core/services/gallery_service.dart';
 import '../../core/services/image_picker_service.dart';
 import '../../core/icons/category_icon.dart';
 import '../../core/theme/app_colors.dart';
@@ -78,6 +81,7 @@ class BillPrefill {
     this.merchant = '',
     this.tagIds = const [],
     this.imagePaths = const [],
+    this.originals = const {},
     this.duplicates = const [],
     this.unreadDrafts = 0,
     this.canSplit = false,
@@ -119,6 +123,9 @@ class BillPrefill {
 
   /// 预先放进来的图片（AI 识别用的截图），保存时作为账单图片。
   final List<String> imagePaths;
+
+  /// [imagePaths] 里哪些知道是手机相册的哪一张（路径 → 编号），保存后可以移到回收站。
+  final Map<String, int> originals;
 
   /// 疑似记重的已有账单。
   final List<AiDuplicateMatch> duplicates;
@@ -205,6 +212,22 @@ class _AddBillPageState extends ConsumerState<AddBillPage> {
   bool _remember = false;
 
   /// 用户点过「金额没错」。
+  late bool _trashOriginals = TrashOriginals.byDefault(ref.read(sharedPreferencesProvider));
+
+  /// 还留在这笔账里的图片，对应手机相册里的哪几张。
+  List<int> get _originals => [
+    for (final d in _images) ?widget.prefill?.originals[d.pickedPath],
+  ];
+
+  /// 存好后关掉页面；勾了的话再请系统把相册原图移到回收站。
+  void _closeSaved() {
+    final navigator = Navigator.of(context);
+    final gallery = ref.read(galleryServiceProvider);
+    final ids = _trashOriginals ? _originals : const <int>[];
+    navigator.pop(true);
+    unawaited(trashOriginals(gallery, navigator, ids));
+  }
+
   late bool _amountConfirmed = widget.prefill?.amountConfirmed ?? false;
 
   /// 金额核对过了：点过确认，或已经改成别的数。
@@ -1390,7 +1413,7 @@ class _AddBillPageState extends ConsumerState<AddBillPage> {
               );
         }
         if (!mounted) return;
-        Navigator.of(context).pop(true);
+        _closeSaved();
         return;
       }
 
@@ -1523,7 +1546,7 @@ class _AddBillPageState extends ConsumerState<AddBillPage> {
           onAction: () => router.push(AppRoutes.billDetailPath(billId)),
         );
         widget.onCreated?.call(billId);
-        Navigator.of(context).pop(true);
+        _closeSaved();
         return;
       }
 
@@ -2958,6 +2981,13 @@ class _AddBillPageState extends ConsumerState<AddBillPage> {
             onRemove: (i) => setState(() => _images.removeAt(i)),
             onAdd: _showAddImageSheet,
           ),
+          if (_originals.length case final n when n > 0)
+            CheckRow(
+              '保存后把这 $n 张截图移到相册回收站',
+              key: const ValueKey('trash-originals'),
+              value: _trashOriginals,
+              onChanged: _saving ? null : (v) => setState(() => _trashOriginals = v),
+            ),
         ],
       ),
     );

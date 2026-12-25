@@ -2,14 +2,9 @@ package cn.rexding.tuantuan
 
 import android.app.Activity
 import android.content.Intent
-import android.graphics.Bitmap
-import android.graphics.BitmapFactory
-import android.graphics.ImageDecoder
 import android.net.Uri
-import android.os.Build
 import android.os.Bundle
 import android.widget.Toast
-import java.io.File
 
 /**
  * 接收从相册或其他应用分享进来的图片：复制到自己的缓存，再打开 App 走截图记账。
@@ -19,10 +14,6 @@ import java.io.File
  */
 class ShareActivity : Activity() {
     companion object {
-        private const val DIR = "shared_images"
-        private const val MAX_BYTES = 40L * 1024 * 1024
-        private const val KEEP_MS = 7L * 24 * 3600 * 1000
-
         /** 只收别的应用给的内容地址：文件路径和我们自己的内容，可能是想让 App 把私有文件交出来。 */
         fun acceptable(scheme: String?, authority: String?, ownPackage: String): Boolean =
             scheme == "content" && !authority.isNullOrEmpty() &&
@@ -34,7 +25,9 @@ class ShareActivity : Activity() {
         val uris = sharedUris().filter { acceptable(it.scheme, it.authority, packageName) }
         if (uris.isEmpty()) return fail()
         Thread {
-            val paths = uris.take(AutoBillAccessibilityService.MAX_CAPTURES).mapIndexedNotNull { i, uri -> copy(uri, i) }
+            val paths = uris.take(AutoBillAccessibilityService.MAX_CAPTURES).mapIndexedNotNull { i, uri ->
+                GalleryImages.copy(this, uri, i)
+            }
             if (paths.isNotEmpty()) AutoBillAccessibilityService.addPendingCapture(this, paths)
             runOnUiThread {
                 if (paths.isEmpty()) return@runOnUiThread fail()
@@ -71,57 +64,5 @@ class ShareActivity : Activity() {
         }
     } catch (_: Exception) {
         emptyList()
-    }
-
-    /** 打不开、太大或不是图片的返回 null。 */
-    private fun copy(uri: Uri, index: Int): String? {
-        val dir = File(cacheDir, DIR).apply { mkdirs() }
-        val old = System.currentTimeMillis() - KEEP_MS
-        dir.listFiles()?.filter { it.lastModified() < old }?.forEach { it.delete() }
-        val file = File(dir, "share_${System.currentTimeMillis()}_$index")
-        return try {
-            val input = contentResolver.openInputStream(uri) ?: return null
-            input.use { from ->
-                file.outputStream().use { to ->
-                    val buffer = ByteArray(256 * 1024)
-                    var total = 0L
-                    while (true) {
-                        val n = from.read(buffer)
-                        if (n < 0) break
-                        total += n
-                        check(total <= MAX_BYTES)
-                        to.write(buffer, 0, n)
-                    }
-                }
-            }
-            val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
-            BitmapFactory.decodeFile(file.path, bounds)
-            val ext = when (bounds.outMimeType) {
-                "image/jpeg" -> "jpg"
-                "image/png" -> "png"
-                "image/webp" -> "webp"
-                else -> null
-            }
-            val out = File(dir, "${file.name}.${ext ?: "jpg"}")
-            if (ext != null) {
-                check(file.renameTo(out))
-            } else {
-                // HEIC 之类换成 JPEG，存进账本后别的手机也能打开。
-                check(bounds.outWidth > 0 && Build.VERSION.SDK_INT >= Build.VERSION_CODES.P)
-                val bitmap = ImageDecoder.decodeBitmap(ImageDecoder.createSource(file)) { decoder, _, _ ->
-                    decoder.allocator = ImageDecoder.ALLOCATOR_SOFTWARE
-                }
-                out.outputStream().use { bitmap.compress(Bitmap.CompressFormat.JPEG, 92, it) }
-                bitmap.recycle()
-                file.delete()
-            }
-            out.absolutePath
-        } catch (_: Exception) {
-            file.delete()
-            null
-        } catch (_: OutOfMemoryError) {
-            file.delete()
-            null
-        }
     }
 }

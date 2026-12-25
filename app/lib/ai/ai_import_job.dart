@@ -9,6 +9,7 @@ import 'package:path/path.dart' as p;
 import '../data/ledgers/ledger_providers.dart';
 import '../data/providers.dart';
 import '../sync/sync_providers.dart';
+import '../core/services/gallery_service.dart';
 import '../core/theme/theme_controller.dart';
 import 'ai_channel.dart';
 import 'ai_context_builder.dart';
@@ -217,12 +218,17 @@ class AiDraftState {
 class AiJob {
   AiJob({required this.id, required this.imagePaths, this.mode = AiImportMode.auto,
     DateTime? createdAt,
+    List<int?>? originals,
   })
-    : createdAt = createdAt ?? DateTime.now();
+    : createdAt = createdAt ?? DateTime.now(),
+      originals = originals ?? [for (final path in imagePaths) GalleryService.originalOf(path)];
 
   final int id;
   AiImportMode mode;
   List<String> imagePaths;
+
+  /// 每张图在手机相册里的编号，和 [imagePaths] 一一对应；不知道的为 null。
+  final List<int?> originals;
   final DateTime createdAt;
 
   AiJobStatus status = AiJobStatus.queued;
@@ -349,6 +355,7 @@ class AiJobsController extends Notifier<List<AiJob>> {
       imagePaths: [for (final n in json['images'] as List) _store!.imagePath(key, '$n')],
       mode: AiImportMode.values.asNameMap()['${json['mode']}'] ?? AiImportMode.auto,
       createdAt: DateTime.fromMicrosecondsSinceEpoch(int.parse(key)),
+      originals: (json['originals'] as List?)?.cast<int?>(),
     );
     final drafts = await resolveAiDrafts(
       ref.read(appDatabaseProvider),
@@ -404,6 +411,7 @@ class AiJobsController extends Notifier<List<AiJob>> {
       _store!.write(job._key, {
         'mode': job.mode.name,
         'images': [for (final path in job.imagePaths) p.basename(path)],
+        'originals': job.originals,
         'zero_amount_drafts': job.zeroAmountDrafts,
         'saved_bill_ids': job.savedBillIds.toList(),
         'unassigned': job.unassigned ?? const [],

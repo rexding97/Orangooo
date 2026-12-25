@@ -2,6 +2,8 @@ import 'package:flutter/services.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:material_ui/material_ui.dart';
+import 'package:shared_preferences/shared_preferences.dart';
+import 'package:chengtuan_ledger/core/theme/theme_controller.dart';
 import 'package:chengtuan_ledger/core/services/screenshot_capture_service.dart';
 import 'package:chengtuan_ledger/core/theme/app_themes.dart';
 import 'package:chengtuan_ledger/features/settings/screenshot_capture_settings_page.dart';
@@ -324,10 +326,13 @@ void main() {
   group('ScreenshotCaptureSettingsPage', () {
     testWidgets('显示状态、跳转无障碍设置并切换开关', (tester) async {
       final fake = _FakeScreenshotCaptureService();
+      SharedPreferences.setMockInitialValues({});
+      final prefs = await SharedPreferences.getInstance();
       await tester.pumpWidget(
         ProviderScope(
           overrides: [
             screenshotCaptureServiceProvider.overrideWithValue(fake),
+            sharedPreferencesProvider.overrideWithValue(prefs),
           ],
           child: MaterialApp(
             theme: buildAppTheme(themeSpecById('cream-strawberry')),
@@ -415,10 +420,13 @@ void main() {
 
     testWidgets('非 Android 平台显示仅支持 Android 的说明', (tester) async {
       final fake = _FakeScreenshotCaptureService(supported: false);
+      SharedPreferences.setMockInitialValues({});
+      final prefs = await SharedPreferences.getInstance();
       await tester.pumpWidget(
         ProviderScope(
           overrides: [
             screenshotCaptureServiceProvider.overrideWithValue(fake),
+            sharedPreferencesProvider.overrideWithValue(prefs),
           ],
           child: MaterialApp(
             theme: buildAppTheme(themeSpecById('cream-strawberry')),
@@ -449,10 +457,13 @@ void main() {
             'inRules': false,
           },
         ];
+      SharedPreferences.setMockInitialValues({});
+      final prefs = await SharedPreferences.getInstance();
       await tester.pumpWidget(
         ProviderScope(
           overrides: [
             screenshotCaptureServiceProvider.overrideWithValue(fake),
+            sharedPreferencesProvider.overrideWithValue(prefs),
           ],
           child: MaterialApp(
             theme: buildAppTheme(themeSpecById('cream-strawberry')),

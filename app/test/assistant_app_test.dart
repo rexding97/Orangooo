@@ -10,6 +10,7 @@ import 'package:chengtuan_ledger/ai/assistant_pages.dart';
 import 'package:chengtuan_ledger/ai/brain/system_prompts.dart';
 import 'package:chengtuan_ledger/core/router/app_router.dart';
 import 'package:chengtuan_ledger/core/services/app_info_service.dart';
+import 'package:chengtuan_ledger/core/services/gallery_service.dart';
 import 'package:chengtuan_ledger/core/services/screenshot_capture_service.dart';
 import 'package:chengtuan_ledger/core/theme/theme_controller.dart';
 import 'package:chengtuan_ledger/data/cloud_backup/cloud_backup_controller.dart';
@@ -101,6 +102,13 @@ class _Capture extends ScreenshotCaptureService {
   Future<int> setAutoHideSeconds(int v) async => hide = v;
 }
 
+class _Gallery extends GalleryService {
+  const _Gallery();
+
+  @override
+  Future<bool> canTrash() async => true;
+}
+
 class _Info extends AppInfoService {
   const _Info();
   @override
@@ -150,6 +158,7 @@ void main() {
         appDatabaseProvider.overrideWithValue(db),
         mediaStoreProvider.overrideWithValue(MediaStore(dir)),
         screenshotCaptureServiceProvider.overrideWithValue(capture),
+        galleryServiceProvider.overrideWithValue(const _Gallery()),
         p2pNodeServiceProvider.overrideWithValue(node),
         p2pLedgerServiceProvider.overrideWithValue(p2p),
         syncBackendProvider.overrideWithValue(backend),
@@ -204,6 +213,7 @@ void main() {
       'theme_follow_system',
       'capture_always_show',
       'capture_auto_hide',
+      'trash_originals',
       'ai_note_level',
       'ai_use_memory',
       'ai_daily_reflect',

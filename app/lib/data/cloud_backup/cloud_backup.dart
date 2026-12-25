@@ -102,6 +102,50 @@ class CloudLedger {
   final int images;
 }
 
+/// 备份或恢复做到哪一步了。
+enum CloudStage { data, thumbs, originals, finishing }
+
+class CloudProgress {
+  const CloudProgress(this.stage, {this.done = 0, this.total = 0, this.before = 0, this.all = 0});
+
+  final CloudStage stage;
+
+  /// 这一步里做完了几个、一共几个。
+  final int done;
+  final int total;
+
+  /// 前面几步已经做完的个数、所有步骤加起来的个数，用来算整体进度。
+  final int before;
+  final int all;
+
+  /// 整体做了多少（0 到 1）；还说不准时为空。
+  double? get fraction => switch (stage) {
+    CloudStage.data => null,
+    CloudStage.finishing => 1,
+    _ => all <= 0 ? null : ((before + done) / all).clamp(0.0, 1.0),
+  };
+
+  /// 给用户看的一句话；[verb] 是「备份」或「下载」。
+  String label(String verb) => switch (stage) {
+    CloudStage.data => '正在$verb账单数据…',
+    CloudStage.thumbs => '正在$verb缩略图 $done / $total',
+    CloudStage.originals => '正在$verb原图 $done / $total',
+    CloudStage.finishing => '正在收尾…',
+  };
+}
+
+/// 已经传过的文件一晃就过，进度变得太快；隔一会儿才往外报一次，换步骤和做完时一定报。
+void Function(CloudProgress) throttledProgress(void Function(CloudProgress) report) {
+  final watch = Stopwatch()..start();
+  CloudStage? last;
+  return (p) {
+    if (p.stage == last && p.done != p.total && watch.elapsedMilliseconds < 100) return;
+    last = p.stage;
+    watch.reset();
+    report(p);
+  };
+}
+
 class CloudImagesResult {
   int restored = 0;
 
@@ -150,7 +194,7 @@ class CloudBackup {
     required MediaStore mediaStore,
     bool withImages = true,
     Future<File?> Function(String sha256)? fetchOriginal,
-    void Function(int done, int total)? onProgress,
+    void Function(CloudProgress progress)? onProgress,
     DateTime? now,
     String? who,
   }) async {
@@ -158,6 +202,7 @@ class CloudBackup {
       ..lastTry = now ?? DateTime.now()
       ..save();
     try {
+      onProgress?.call(const CloudProgress(CloudStage.data));
       await checkKey();
       final ledger = await (db.select(db.ledgers)
             ..where((l) => l.deletedAt.isNull())
@@ -225,11 +270,17 @@ class CloudBackup {
       Future<File?> local(File? f) async => f != null && await f.exists() ? f : null;
 
       // 缩略图小，先传完：就算原图还没传完，恢复出来也看得到图。
-      for (final image in images) {
-        if (image.thumb != null) await upload('t', image.sha, () => local(image.thumb));
+      final thumbs = [for (final image in images) if (image.thumb != null) image];
+      final all = thumbs.length + images.length;
+      void report(CloudStage stage, int done, int total, int before) => onProgress?.call(
+        CloudProgress(stage, done: done, total: total, before: before, all: all),
+      );
+      for (final (i, image) in thumbs.indexed) {
+        report(CloudStage.thumbs, i, thumbs.length, 0);
+        await upload('t', image.sha, () => local(image.thumb));
       }
       for (final (i, image) in images.indexed) {
-        onProgress?.call(i, images.length);
+        report(CloudStage.originals, i, images.length, thumbs.length);
         if (image.isIcon) {
           if (!await upload('i', image.sha, () => local(image.file))) pending++;
           continue;
@@ -244,7 +295,8 @@ class CloudBackup {
         if (ok) continue;
         withImages ? thumbOnly++ : pending++;
       }
-      onProgress?.call(images.length, images.length);
+      report(CloudStage.originals, images.length, images.length, thumbs.length);
+      onProgress?.call(const CloudProgress(CloudStage.finishing));
 
       final bills = records.where((r) => r['table'] == 'bills' && r['deleted_at'] == null).length;
       await dav.ensureDir(dir);
@@ -372,7 +424,7 @@ class CloudBackup {
   Future<CloudImagesResult> restoreImages({
     required AppDatabase db,
     required MediaStore mediaStore,
-    void Function(int done, int total)? onProgress,
+    void Function(CloudProgress progress)? onProgress,
   }) async {
     final result = CloudImagesResult();
     final images = await LedgerBackupService(db: db, mediaStore: mediaStore).images();
@@ -402,18 +454,24 @@ class CloudBackup {
       return true;
     }
 
-    for (final image in images) {
-      if (image.thumb != null) await fetch('t', image.sha, image.thumb!);
+    final thumbs = [for (final image in images) if (image.thumb != null) image];
+    final all = thumbs.length + images.length;
+    void report(CloudStage stage, int done, int total, int before) => onProgress?.call(
+      CloudProgress(stage, done: done, total: total, before: before, all: all),
+    );
+    for (final (i, image) in thumbs.indexed) {
+      report(CloudStage.thumbs, i, thumbs.length, 0);
+      await fetch('t', image.sha, image.thumb!);
     }
     mediaStore.forgetVerifiedThumbs();
     for (final (i, image) in images.indexed) {
-      onProgress?.call(i, images.length);
+      report(CloudStage.originals, i, images.length, thumbs.length);
       final ok = image.isIcon
           ? await fetch('i', image.sha, image.file, verify: true)
           : await fetch('o', image.sha, image.file, verify: true);
       if (!ok) result.missing++;
     }
-    onProgress?.call(images.length, images.length);
+    report(CloudStage.originals, images.length, images.length, thumbs.length);
     return result;
   }
 }

@@ -92,8 +92,7 @@ class CloudBackupStatus {
     this.config,
     this.state,
     this.running = false,
-    this.done = 0,
-    this.total = 0,
+    this.progress,
   });
 
   /// 没设置过网盘时为空。
@@ -102,8 +101,9 @@ class CloudBackupStatus {
   /// 当前这本账的备份进度。
   final CloudBackupState? state;
   final bool running;
-  final int done;
-  final int total;
+
+  /// 正在备份时做到哪一步了。
+  final CloudProgress? progress;
 
   bool get on => config != null && (state?.enabled ?? false);
 
@@ -145,8 +145,7 @@ class CloudBackupController extends Notifier<CloudBackupStatus> {
       config: config,
       state: _state(),
       running: state.running,
-      done: state.done,
-      total: state.total,
+      progress: state.progress,
     );
   }
 
@@ -203,17 +202,14 @@ class CloudBackupController extends Notifier<CloudBackupStatus> {
             fetchOriginal: devices == null
                 ? remote.fetch
                 : (String sha) => devices.fetchOriginal(sha, dir),
-            onProgress: (done, total) {
-              if (done % 5 == 0 || done == total) {
-                state = CloudBackupStatus(
-                  config: config,
-                  state: state.state,
-                  running: true,
-                  done: done,
-                  total: total,
-                );
-              }
-            },
+            onProgress: throttledProgress(
+              (p) => state = CloudBackupStatus(
+                config: config,
+                state: state.state,
+                running: true,
+                progress: p,
+              ),
+            ),
           );
     } finally {
       remote.close();

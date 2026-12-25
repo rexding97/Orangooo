@@ -39,6 +39,9 @@ class _CloudBackupPageState extends ConsumerState<CloudBackupPage> {
   bool _busy = false;
   String _note = '';
 
+  /// 正在做的事做了多少（0 到 1）；说不准时为空，进度条来回动。
+  double? _fraction;
+
   /// 最近一条出错的说明；页面上的说明和它一样时按出错的样子显示。
   String _failed = '';
 
@@ -79,6 +82,7 @@ class _CloudBackupPageState extends ConsumerState<CloudBackupPage> {
     setState(() {
       _busy = true;
       _note = doing;
+      _fraction = null;
     });
     try {
       await work();
@@ -280,11 +284,13 @@ class _CloudBackupPageState extends ConsumerState<CloudBackupPage> {
           images = await cloud.restoreImages(
             db: runtime.db,
             mediaStore: runtime.mediaStore,
-            onProgress: (done, total) {
-              if (mounted && (done % 5 == 0 || done == total)) {
-                setState(() => _note = '账单已恢复，正在补图片 $done / $total');
-              }
-            },
+            onProgress: throttledProgress((p) {
+              if (!mounted) return;
+              setState(() {
+                _note = '账单已恢复，${p.label('下载')}';
+                _fraction = p.fraction;
+              });
+            }),
           );
         } catch (e) {
           imageError = _why(e);
@@ -333,11 +339,13 @@ class _CloudBackupPageState extends ConsumerState<CloudBackupPage> {
           .restoreImages(
             db: runtime.db,
             mediaStore: runtime.mediaStore,
-            onProgress: (done, total) {
-              if (mounted && (done % 5 == 0 || done == total)) {
-                setState(() => _note = '正在补图片 $done / $total');
-              }
-            },
+            onProgress: throttledProgress((p) {
+              if (!mounted) return;
+              setState(() {
+                _note = p.label('下载');
+                _fraction = p.fraction;
+              });
+            }),
           );
       if (mounted) {
         setState(
@@ -391,6 +399,30 @@ class _CloudBackupPageState extends ConsumerState<CloudBackupPage> {
     ];
   }
 
+  Widget _bar(AppColors c, double? fraction, Key key) => Row(
+    children: [
+      Expanded(
+        child: ClipRRect(
+          borderRadius: BorderRadius.circular(99),
+          child: LinearProgressIndicator(
+            key: key,
+            minHeight: 6,
+            value: fraction,
+            color: c.primary,
+            backgroundColor: c.surface2,
+          ),
+        ),
+      ),
+      if (fraction != null) ...[
+        const SizedBox(width: 10),
+        Text(
+          '${(fraction * 100).floor()}%',
+          style: TextStyle(fontSize: 12, fontWeight: FontWeight.w800, color: c.text2),
+        ),
+      ],
+    ],
+  );
+
   /// 进度和出错原因都放在页首，不用往下翻就能看到。
   Widget _noteBar(AppColors c) {
     final bad = _note == _failed;
@@ -414,15 +446,25 @@ class _CloudBackupPageState extends ConsumerState<CloudBackupPage> {
             ),
           ),
           Expanded(
-            child: Text(
-              _note,
-              key: const ValueKey('cloud-note'),
-              style: TextStyle(
-                fontSize: 12.5,
-                fontWeight: FontWeight.w700,
-                color: bad ? c.danger : c.text2,
-                height: 1.5,
-              ),
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                Text(
+                  _note,
+                  key: const ValueKey('cloud-note'),
+                  style: TextStyle(
+                    fontSize: 12.5,
+                    fontWeight: FontWeight.w700,
+                    color: bad ? c.danger : c.text2,
+                    height: 1.5,
+                  ),
+                ),
+                if (_busy && !bad)
+                  Padding(
+                    padding: const EdgeInsets.only(top: 8, bottom: 2),
+                    child: _bar(c, _fraction, const ValueKey('cloud-note-progress')),
+                  ),
+              ],
             ),
           ),
         ],
@@ -538,7 +580,7 @@ class _CloudBackupPageState extends ConsumerState<CloudBackupPage> {
     final s = status.state;
     final lines = [
       if (status.running)
-        status.total > 0 ? '正在备份图片 ${status.done} / ${status.total}' : '正在备份…'
+        status.progress?.label('备份') ?? '正在备份…'
       else if (s?.lastOk case final ok?)
         '上次备份：${_when(ok)}'
       else if (status.on)
@@ -574,6 +616,10 @@ class _CloudBackupPageState extends ConsumerState<CloudBackupPage> {
               l,
               style: TextStyle(fontSize: 12.5, fontWeight: FontWeight.w700, color: c.text, height: 1.5),
             ),
+        ],
+        if (status.running) ...[
+          const SizedBox(height: 8),
+          _bar(c, status.progress?.fraction, const ValueKey('cloud-progress')),
         ],
         if (!status.running && status.on && (s?.lastError ?? '').isNotEmpty)
           Padding(

@@ -16,6 +16,9 @@ class FakeWebDav {
   /// 返回非空就直接回这个状态码（模拟限速、空间满）。
   int? Function(String method, String path)? fail;
 
+  /// 返回非空就等它完成再处理（模拟传得慢）。
+  Future<void>? Function(String method, String path)? wait;
+
   String get url => 'http://127.0.0.1:${_server.port}/dav/';
   int count(String method, [String contains = '']) =>
       log.where((l) => l.startsWith('$method ') && l.contains(contains)).length;
@@ -45,6 +48,7 @@ class FakeWebDav {
 
     final expected = 'Basic ${base64Encode(utf8.encode('$user:$password'))}';
     if (q.headers.value('authorization') != expected) return done(401);
+    if (wait?.call(q.method, path) case final gate?) await gate;
     if (fail?.call(q.method, path) case final status?) return done(status);
     final parent = path.contains('/') ? path.substring(0, path.lastIndexOf('/')) : '';
     switch (q.method) {

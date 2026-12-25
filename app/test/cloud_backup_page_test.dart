@@ -1,9 +1,11 @@
 // 网盘自动备份的设置页：连接、抄恢复码、备份、再次连接要原来的恢复码。
+import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
 
 import 'package:drift/drift.dart' show Value;
 
+import 'package:crypto/crypto.dart';
 import 'package:drift/native.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_test/flutter_test.dart';
@@ -18,9 +20,13 @@ import 'package:chengtuan_ledger/data/cloud_backup/backup_crypto.dart';
 import 'package:chengtuan_ledger/data/cloud_backup/cloud_backup.dart';
 import 'package:chengtuan_ledger/data/cloud_backup/cloud_backup_controller.dart';
 import 'package:chengtuan_ledger/data/database/app_database.dart';
+import 'package:chengtuan_ledger/data/database/tables.dart';
 import 'package:chengtuan_ledger/data/media/media_store.dart';
+import 'package:chengtuan_ledger/data/repositories/attachment_repository.dart';
+import 'package:chengtuan_ledger/data/repositories/bill_repository.dart';
 import 'package:chengtuan_ledger/data/providers.dart';
 import 'package:chengtuan_ledger/data/seed/seed_data.dart';
+import 'package:chengtuan_ledger/features/ledgers/ledger_widgets.dart';
 
 import 'fake_webdav.dart';
 import 'test_fonts.dart';
@@ -62,6 +68,32 @@ void main() {
       await media.ensureDirectories();
       db = AppDatabase(NativeDatabase.memory(), deviceId: 'cloud-page');
       await seedIfNeeded(db, now: DateTime(2026, 12, 1));
+      // 三笔带图的账。
+      final ledger = (await db.select(db.ledgers).get()).first;
+      for (final (i, title) in ['早饭', '午饭', '晚饭'].indexed) {
+        final id = await BillRepository(db).createBill(
+          ledgerId: ledger.id,
+          type: BillType.expense,
+          amountCents: 1000 + i,
+          occurredAt: DateTime(2026, 12, 18, 12),
+          title: title,
+          account: '微信支付',
+        );
+        final image = utf8.encode('原图：$title' * 50);
+        final sha = sha256.convert(image).toString();
+        final orig = 'media/originals/${sha.substring(0, 2)}/$sha.png';
+        await media.originalFile(orig).parent.create(recursive: true);
+        await media.originalFile(orig).writeAsBytes(image);
+        await media.thumbFile('media/thumbs/$sha.jpg').writeAsBytes(utf8.encode('缩略图：$title'));
+        await AttachmentRepository(db).addAttachment(
+          ownerType: AttachmentOwnerType.bill,
+          ownerId: id,
+          sha256: sha,
+          originalPath: orig,
+          thumbPath: 'media/thumbs/$sha.jpg',
+          kind: 'bill',
+        );
+      }
     });
     addTearDown(() async {
       await server.close();
@@ -160,8 +192,27 @@ void main() {
     expect(server.files.keys.where((k) => k.contains('/snapshots/')), isEmpty);
     expect(server.files.keys.where((k) => k.endsWith('key.check')), hasLength(1));
     expect(_key('cloud-backup-now'), findsNothing);
+    // 备份时看得到做到哪一步、做了多少。这里把第二张原图卡住，好看清中间的样子。
+    final gate = Completer<void>();
+    var originals = 0;
+    server.wait = (m, path) =>
+        m == 'PUT' && path.contains('blobs/o/') && ++originals == 2 ? gate.future : null;
     await tester.tap(_key('cloud-enabled'));
+    for (var i = 0; i < 300 && find.text('正在备份原图 1 / 3').evaluate().isEmpty; i++) {
+      await tester.runAsync(() => Future<void>.delayed(const Duration(milliseconds: 20)));
+      await tester.pump(const Duration(milliseconds: 20));
+    }
+    expect(find.text('正在备份原图 1 / 3'), findsOneWidget);
+    // 3 张缩略图加 1 张原图，一共 6 步。
+    expect(tester.widget<LinearProgressIndicator>(_key('cloud-progress')).value, closeTo(4 / 6, 0.001));
+    expect(find.text('66%'), findsOneWidget);
+    expect(_key('cloud-backup-now'), findsOneWidget);
+    expect(tester.widget<PageButton>(_key('cloud-backup-now')).onTap, isNull, reason: '备份中不能再点');
+    server.wait = null;
+    gate.complete();
     await until(() => find.textContaining('上次备份：').evaluate().isNotEmpty);
+    expect(_key('cloud-progress'), findsNothing);
+    expect(find.text('3 张图片'), findsOneWidget);
     expect(tester.widget<Switch>(_key('cloud-enabled')).value, isTrue);
     expect(server.files.keys.where((k) => k.contains('/snapshots/')), hasLength(1));
     expect(CloudBackupConfig.parse(vault.value)!.code, BackupKey.parse(shown)!.code);

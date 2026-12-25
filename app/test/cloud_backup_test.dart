@@ -135,15 +135,22 @@ void main() {
     final a = await _Phone.create(tmp, 'a');
     final shas = [await a.bill('手冲咖啡', 1990), await a.bill('三明治', 1500)];
     final away = await a.bill('对方拍的', 800, keepOriginal: false);
-    final progress = <(int, int)>[];
+    final progress = <CloudProgress>[];
     final state = await cloud().backup(
       db: a.db,
       mediaStore: a.store,
-      onProgress: (d, t) => progress.add((d, t)),
+      onProgress: progress.add,
     );
     expect(state.lastOk, isNotNull);
     expect((state.images, state.pending, state.thumbOnly), (3, 0, 1));
-    expect(progress.last, (3, 3));
+    // 进度：账单数据 → 缩略图 → 原图 → 收尾，整体只增不减。
+    expect(progress.map((x) => x.stage).toSet().toList(), CloudStage.values);
+    expect(progress.first.fraction, isNull);
+    expect(progress.where((x) => x.stage == CloudStage.thumbs).first.label('备份'), '正在备份缩略图 0 / 3');
+    expect(progress.where((x) => x.stage == CloudStage.originals).last.label('备份'), '正在备份原图 3 / 3');
+    final fractions = [for (final x in progress) if (x.fraction != null) x.fraction!];
+    expect(fractions, orderedEquals([...fractions]..sort()));
+    expect((fractions.first, fractions[3], fractions.last), (0, 0.5, 1));
     // 网盘上：名字和内容里都没有明文。
     final all = server.files.entries.map((e) => '${e.key}\n${latin1.decode(e.value)}').join('\n');
     for (final secret in ['手冲咖啡', 'backup.json', ...shas, '原图']) {

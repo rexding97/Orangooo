@@ -8,6 +8,7 @@ import 'package:shared_preferences/shared_preferences.dart';
 import '../core/theme/theme_controller.dart';
 import 'ai_import_models.dart';
 import 'brain/ai_model.dart';
+import 'brain/connect_retry.dart';
 
 /// AI 渠道设置：
 /// - server：走账号所在的服务器，手机把脱敏后的文字发给服务器，服务器带上 AI 密钥转发（/v1/ai/complete）。
@@ -137,9 +138,7 @@ class DirectAiClient implements AiModel {
         'stream': false,
         if (withJsonFormat) 'response_format': {'type': 'json_object'},
       };
-      final req = await _client
-          .postUrl(uri)
-          .timeout(const Duration(seconds: 10));
+      final req = await connectWithRetry(() => _client.postUrl(uri));
       req.headers.set(HttpHeaders.acceptHeader, 'application/json');
       req.headers.set(HttpHeaders.authorizationHeader, 'Bearer ${settings.apiKey}');
       req.headers.contentType = ContentType.json;

@@ -5,6 +5,7 @@ import 'dart:typed_data';
 
 import '../ai_import_models.dart';
 import '../ai_trial.dart';
+import 'connect_retry.dart';
 
 /// 能回答问题的模型：说明书和检查都在 App 里，这里只管把两段话送过去、把回答拿回来。
 abstract class AiModel {
@@ -112,9 +113,7 @@ class ServerAiModel implements AiModel {
     final int status;
     final String text;
     try {
-      final req = await _client
-          .postUrl(Uri.parse('$baseUrl$path'))
-          .timeout(const Duration(seconds: 10));
+      final req = await connectWithRetry(() => _client.postUrl(Uri.parse('$baseUrl$path')));
       req.headers.set(HttpHeaders.acceptHeader, 'application/json');
       if (_trial) {
         req.headers.set(AiTrial.deviceHeader, AiTrial.deviceOf(token));

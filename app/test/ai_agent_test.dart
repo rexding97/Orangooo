@@ -402,12 +402,6 @@ void main() {
     expect((await BillRepository(s.db).getBill(b1))!.categoryId, s.milkTea.id);
 
     // 删除 → 恢复。
-    final del = await executor.prepare(AgentAction(
-      id: 'd1',
-      name: 'bill.delete',
-      risk: 'L2',
-      arguments: {'bill_ids': [b1]},
-    ));
     Future<Set<String>> tagsOf(int id) async =>
         {for (final t in (await BillRepository(s.db).getBillDetail(id))!.tags) t.name};
     await BillRepository(s.db).batchAddTags([b1], [
@@ -416,6 +410,12 @@ void main() {
     ]);
     final before = await tagsOf(b1);
     expect(before, isNotEmpty);
+    final del = await executor.prepare(AgentAction(
+      id: 'd1',
+      name: 'bill.delete',
+      risk: 'L2',
+      arguments: {'bill_ids': [b1]},
+    ));
     final delExec = await executor.execute(del);
     expect(await BillRepository(s.db).getBill(b1), isNull);
     await executor.undo(delExec.undo);

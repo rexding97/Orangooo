@@ -193,7 +193,7 @@ void main() {
     for (final s in assistantSettings) {
       if (const ['cloud_backup', 'ai_channel', 'device_name'].contains(s.key)) continue;
       final old = (await app.value(s))!;
-      final Object next = s.choices == null ? !(old as bool) : s.choices!.firstWhere((c) => c != old);
+      final Object next = app.optionsOf(s)?.firstWhere((c) => c != old) ?? !(old as bool);
       final prep = await prepare({s.key: next});
       expect(await app.value(s), old, reason: '${s.key} 准备时不能改');
       expect(prep.direct, s.direct, reason: s.key);
@@ -269,6 +269,74 @@ void main() {
     await expectLater(executor.execute(await prepare({'cloud_backup': true})), fails('网盘自动备份'));
     await expectLater(executor.execute(await prepare({'ai_channel': '自己的 AI'})), fails('AI 渠道'));
     expect(AiChannelSettings.load(prefs).isCustom, isFalse);
+  });
+
+  ThemeState theme() => container.read(themeControllerProvider);
+  Future<AgentExecution> look(Map<String, dynamic> args) async {
+    final prep = await executor.prepare(action('app.run', args));
+    expect(prep.direct, isTrue, reason: '改样子不用确认');
+    return executor.execute(prep);
+  }
+
+  test('助手配颜色：配好就换上，能接着调、能撤销，重开还在', () async {
+    const colors = {
+      'primary': '#5CC8B4',
+      'background': '#F3FBF9',
+      'accents': ['#FFD98E', '#9EE6CF', '#9CCBFF', '#C9B6FF'],
+    };
+    final before = theme().themeId;
+    final made = await look({'do': 'theme.create', 'name': '海盐薄荷', 'colors': colors});
+    expect(theme().spec.name, '海盐薄荷');
+    final tuned = await look({
+      'do': 'theme.update',
+      'name': '海盐薄荷',
+      'colors': {'primary': '#8FDCCD'},
+    });
+    expect(theme().mine.single.toJson()['primary'], '#8FDCCD');
+    expect(theme().mine.single.toJson()['background'], '#F3FBF9', reason: '没说要改的不动');
+
+    final data = (await executor.runRead(action('app.get', {'about': ['look', 'settings']}))).data;
+    final seen = data['look'] as Map;
+    expect(seen['theme'], '海盐薄荷');
+    expect((seen['my_themes'] as List).single, containsPair('primary', '#8FDCCD'));
+    final choices = (data['settings'] as List).cast<Map<String, dynamic>>().singleWhere((s) => s['key'] == 'theme')['choices'];
+    expect(choices, contains('海盐薄荷'));
+
+    final again = ProviderContainer(overrides: [sharedPreferencesProvider.overrideWithValue(prefs)]);
+    addTearDown(again.dispose);
+    expect(again.read(themeControllerProvider), theme());
+
+    await executor.undo(tuned.undo);
+    expect(theme().mine.single.toJson()['primary'], '#5CC8B4');
+    await executor.undo(made.undo);
+    expect(theme().mine, isEmpty);
+    expect(theme().themeId, before);
+  });
+
+  test('删自己配的颜色：正在用的换回默认，撤销后原样回来', () async {
+    await look({'do': 'theme.create', 'name': '夜航', 'dark': true, 'colors': {'primary': '#7FA8FF', 'background': '#14181F'}});
+    final id = theme().themeId;
+    final gone = await look({'do': 'theme.delete', 'name': '夜航'});
+    expect(theme().themeId, 'cream-strawberry');
+    await executor.undo(gone.undo);
+    expect(theme().themeId, id);
+    expect(theme().spec.isDark, isTrue);
+
+    // 后来自己换了别的，撤销旧操作不能把正在用的换掉。
+    final another = await look({'do': 'theme.create', 'name': '橘子', 'colors': {'primary': '#FF9A3C', 'background': '#FFF9F0'}});
+    await container.read(themeControllerProvider.notifier).setTheme('taro-milk-tea');
+    await executor.undo(another.undo);
+    expect(theme().themeId, 'taro-milk-tea');
+  });
+
+  test('配颜色写错了，告诉 AI 怎么改', () async {
+    Future<void> bad(Map<String, dynamic> args, String why) =>
+        expectLater(executor.prepare(action('app.run', args)), fails(why));
+    await bad({'do': 'theme.create', 'name': '抹茶牛奶', 'colors': {'primary': '#112233', 'background': '#FFFFFF'}}, '换个名字');
+    await bad({'do': 'theme.create', 'name': '红', 'colors': {'primary': 'red', 'background': '#FFFFFF'}}, '#RRGGBB');
+    await bad({'do': 'theme.create', 'name': '红', 'colors': {'primary': '#FF0000'}}, 'background');
+    await bad({'do': 'theme.update', 'name': '抹茶牛奶', 'colors': {'primary': '#112233'}}, '自带的');
+    await bad({'do': 'theme.delete', 'name': '没有的'}, '还没有');
   });
 
   test('发现服务原来是自己填的：改之前说清楚，不给撤销', () async {

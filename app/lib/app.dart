@@ -64,7 +64,7 @@ class _ChengtuanAppState extends ConsumerState<ChengtuanApp>
   Widget build(BuildContext context) {
     final router = ref.watch(appRouterProvider);
     final themeState = ref.watch(themeControllerProvider);
-    final selected = themeSpecById(themeState.themeId);
+    final selected = themeState.spec;
     final darkSpec = appThemeSpecs[darkThemeId]!;
 
     return MaterialApp.router(

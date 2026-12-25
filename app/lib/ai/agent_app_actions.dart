@@ -5,6 +5,7 @@ import '../data/database/app_database.dart';
 import 'agent_actions.dart';
 import 'agent_config_actions.dart';
 import 'agent_ledger_actions.dart';
+import 'agent_look_actions.dart';
 import 'assistant_api.dart';
 import 'assistant_app.dart';
 import 'assistant_pages.dart';
@@ -25,7 +26,8 @@ extension AgentAppActions on AgentActionExecutor {
         'capture' => await _app.capture(),
         'backup' => await _app.backup(),
         'account' => await _app.account(),
-        _ => throw AgentActionException('没有「$a」，about 只能是 settings、sync、capture、backup、account'),
+        'look' => _app.look(),
+        _ => throw AgentActionException('没有「$a」，about 只能是 settings、look、sync、capture、backup、account'),
       };
     }
     return AgentObservation(action: action.name, summary: 'App 现在的情况', data: data);
@@ -43,7 +45,7 @@ extension AgentAppActions on AgentActionExecutor {
       if (item is! Map) throw const AgentActionException('每一项要写成 {"key","value"}');
       final setting = assistantSetting(item['key']);
       if (setting.unavailable?.call(_app.ref) case final why?) throw AgentActionException(why);
-      final value = setting.parse(item['value']);
+      final value = setting.parse(item['value'], _app.ref);
       final now = await setting.read(_app.ref);
       if (now == value) throw AgentActionException('「${setting.name}」已经是「${AssistantSetting.show(value)}」了');
       if (!setting.direct) {
@@ -51,7 +53,7 @@ extension AgentAppActions on AgentActionExecutor {
         if (setting.note.isNotEmpty) notes.add('${setting.name}：${setting.note}');
       }
       // 自己填的地址这类改掉就回不来，先说清楚，不给「撤销」。
-      if (setting.choices case final list? when !list.contains(now)) {
+      if (setting.options(_app.ref) case final list? when !list.contains(now)) {
         canUndo = false;
         notes.add('「${setting.name}」原来是「$now」，改了以后要在设置里重新填');
       }
@@ -95,7 +97,7 @@ extension AgentAppActions on AgentActionExecutor {
       final old = c['old'];
       // 原来是「自己填的」之类选不回去的值，跳过。
       final setting = assistantSetting(c['key']);
-      if (old == null || (setting.choices != null && !setting.choices!.contains(old))) continue;
+      if (old == null || (setting.options(_app.ref)?.contains(old) == false)) continue;
       await setting.write(_app.ref, old as Object);
     }
   }
@@ -115,8 +117,9 @@ extension AgentAppActions on AgentActionExecutor {
   Future<AgentPreparedAction> prepareTask(AgentAction action) async {
     final task = '${action.arguments['do'] ?? ''}'.trim();
     if (assistantSteps.contains(task)) return _app.prepareStep(action, task);
+    if (assistantLooks.contains(task)) return _app.prepareLook(action, task);
     final name = assistantTasks[task];
-    if (name == null) throw AgentActionException('do 只能是 ${[...assistantTasks.keys, ...assistantSteps].join('、')}');
+    if (name == null) throw AgentActionException('do 只能是 ${[...assistantTasks.keys, ...assistantSteps, ...assistantLooks].join('、')}');
     return AgentPreparedAction(
       action: action,
       summary: name,
@@ -130,11 +133,13 @@ extension AgentAppActions on AgentActionExecutor {
 
   Future<AgentExecution> executeTask(AgentPreparedAction prep) async {
     if (assistantSteps.contains(prep.normalized['do'])) return _app.executeStep(prep.normalized);
+    if (assistantLooks.contains(prep.normalized['do'])) return _app.executeLook(prep.normalized);
     final result = await _app.run(prep.normalized['do'] as String);
     return AgentExecution(cardSummary: result, observationSummary: result, undo: const {});
   }
 
-  Future<String> undoTask(Map<String, dynamic> undo) => _app.undoStep(undo);
+  Future<String> undoTask(Map<String, dynamic> undo) =>
+      undo['look'] == null ? _app.undoStep(undo) : _app.undoLook(undo);
 
   /// 把页面名和条件变成地址；名字对不上就让 AI 重说。
   Future<AgentPreparedAction> preparePage(AgentAction action) async {

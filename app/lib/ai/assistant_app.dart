@@ -31,6 +31,7 @@ class AssistantSetting {
     required this.read,
     required this.write,
     this.choices,
+    this.choicesNow,
     this.maxLength = 0,
     this.direct = false,
     this.note = '',
@@ -42,6 +43,9 @@ class AssistantSetting {
 
   /// 能选的值，写给人看的那种说法；空表示是开关（[maxLength] 大于 0 时是文字）。
   final List<String>? choices;
+
+  /// 能选的值会变时用它，例如自己配的主题。
+  final List<String> Function(Ref ref)? choicesNow;
   final int maxLength;
 
   /// true：改错了点一下就能改回，不用先确认。
@@ -57,10 +61,12 @@ class AssistantSetting {
   /// 返回的话会接在结果后面，例如还差哪一步。
   final Future<String?> Function(Ref ref, Object value) write;
 
+  List<String>? options(Ref ref) => choicesNow?.call(ref) ?? choices;
+
   /// 把 AI 给的值变成 true / false、[choices] 里的一个或一段文字。
-  Object parse(Object? raw) {
+  Object parse(Object? raw, Ref ref) {
     final text = '${raw ?? ''}'.trim();
-    if (choices case final list?) {
+    if (options(ref) case final list?) {
       for (final c in list) {
         if (c == text) return c;
       }
@@ -122,12 +128,17 @@ final List<AssistantSetting> assistantSettings = [
     'theme',
     '主题',
     direct: true,
-    choices: [for (final t in appThemes) t.name],
-    read: (ref) async => themeSpecById(ref.read(themeControllerProvider).themeId).name,
+    choicesNow: (ref) => [
+      for (final t in appThemes) t.name,
+      for (final t in ref.read(themeControllerProvider).mine) t.name,
+    ],
+    note: '想要这里没有的颜色，看 app.get 的 look，可以配一套新的',
+    read: (ref) async => ref.read(themeControllerProvider).spec.name,
     write: (ref, v) async {
-      await ref
-          .read(themeControllerProvider.notifier)
-          .setTheme(appThemes.firstWhere((t) => t.name == v).id);
+      final id =
+          appThemes.where((t) => t.name == v).firstOrNull?.id ??
+          ref.read(themeControllerProvider).mine.firstWhere((t) => t.name == v).id;
+      await ref.read(themeControllerProvider.notifier).setTheme(id);
       return ref.read(themeControllerProvider).followSystem ? '现在跟随系统深色，系统是深色时看不出变化' : null;
     },
   ),
@@ -347,6 +358,8 @@ class AssistantApp {
     return '${t.year}-${two(t.month)}-${two(t.day)} ${two(t.hour)}:${two(t.minute)}';
   }
 
+  List<String>? optionsOf(AssistantSetting s) => s.options(ref);
+
   Future<Object?> value(AssistantSetting s) async =>
       s.unavailable?.call(ref) == null ? await s.read(ref) : null;
 
@@ -357,7 +370,7 @@ class AssistantApp {
           'key': s.key,
           'name': s.name,
           'value': now,
-          if (s.choices != null) 'choices': s.choices,
+          'choices': ?s.options(ref),
           if (s.note.isNotEmpty) 'about': s.note,
           if (!s.direct) 'confirm': true,
         },

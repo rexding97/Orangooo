@@ -2,6 +2,7 @@ import 'dart:io';
 
 import 'package:chengtuan_ledger/ai/agent_actions.dart';
 import 'package:chengtuan_ledger/ai/agent_ledger_actions.dart';
+import 'package:chengtuan_ledger/ai/agent_look_actions.dart';
 import 'package:chengtuan_ledger/ai/assistant_api.dart';
 import 'package:chengtuan_ledger/ai/assistant_app.dart';
 import 'package:chengtuan_ledger/ai/assistant_pages.dart';
@@ -79,6 +80,8 @@ const _byAssistant = {
   // 设置
   'setTheme': 'setting:theme',
   'setFollowSystem': 'setting:theme_follow_system',
+  'saveMine': 'app.run:theme.create',
+  'deleteMine': 'app.run:theme.delete',
   'setCaptureEnabled': 'setting:capture_enabled',
   'setOcrOnly': 'setting:capture_ocr_only',
   'setAlwaysShow': 'setting:capture_always_show',
@@ -236,7 +239,7 @@ void main() {
     bool exists(String how) => switch (how.split(':')) {
       ['config', final what] => configDos.contains("case '$what':"),
       ['setting', final key] => assistantSettings.any((s) => s.key == key),
-      ['app.run', final what] => assistantTasks.containsKey(what) || assistantSteps.contains(what),
+      ['app.run', final what] => assistantTasks.containsKey(what) || assistantSteps.contains(what) || assistantLooks.contains(what),
       ['page', final name] => assistantPages.containsKey(name),
       [final name] => isAllowedAgentAction(name),
       _ => false,
@@ -248,6 +251,10 @@ void main() {
       for (final v in _byHuman.values) 'page:${v.$1}',
     ];
     expect([for (final h in hows) if (!exists(h)) h], isEmpty);
+  });
+
+  test('改样子的每一种写法，都跟着 app.get 告诉了 AI', () {
+    expect([for (final d in assistantLooks) if (!assistantLookHow.contains('"do":"$d"')) d], isEmpty);
   });
 
   test('config.update 支持的每一种改动，都在提示词或写法说明里告诉了 AI', () async {

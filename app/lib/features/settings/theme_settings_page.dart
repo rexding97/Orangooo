@@ -2,16 +2,18 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:go_router/go_router.dart';
 import 'package:material_ui/material_ui.dart';
 
+import '../../ai/assistant_controller.dart';
 import '../../core/icons/category_icon.dart';
 import '../../core/router/app_router.dart';
 import '../../core/theme/app_colors.dart';
 import '../../core/theme/app_themes.dart';
 import '../../core/theme/app_tints.dart';
+import '../../core/theme/custom_theme.dart';
 import '../../core/theme/theme_controller.dart';
 import '../../core/widgets/candy_widgets.dart';
 import '../../core/widgets/themed_svg.dart';
 
-/// 设置 → 主题与外观：6 套主题预览卡、跟随系统深色模式开关。
+/// 设置 → 主题与外观：自带的和自己配的主题、跟随系统深色模式开关。
 class ThemeSettingsPage extends ConsumerWidget {
   const ThemeSettingsPage({super.key});
 
@@ -22,6 +24,61 @@ class ThemeSettingsPage extends ConsumerWidget {
     final controller = ref.read(themeControllerProvider.notifier);
     final systemDark = MediaQuery.platformBrightnessOf(context) == Brightness.dark;
     final effectiveId = (state.followSystem && systemDark) ? darkThemeId : state.themeId;
+
+    void choose(AppThemeSpec spec) {
+      controller.setTheme(spec.id);
+      if (state.followSystem && systemDark && spec.id != darkThemeId) {
+        showAppSnack(context, '已选「${spec.name}」；系统现在是深色模式，关掉「跟随系统深色模式」或系统切回浅色后生效');
+      }
+    }
+
+    Future<void> drop(CustomTheme theme) async {
+      final wearing = state.themeId == theme.id;
+      await controller.deleteMine(theme.id);
+      if (!context.mounted) return;
+      showAppSnack(
+        context,
+        '已删除「${theme.name}」',
+        actionLabel: '撤销',
+        onAction: () async {
+          await controller.saveMine(theme);
+          if (wearing) await controller.setTheme(theme.id);
+        },
+      );
+    }
+
+    // 两列手排：卡片高度随字号自适应，不用固定宽高比（大字号下会溢出）。
+    Widget grid(List<AppThemeSpec> specs) => Padding(
+      padding: const EdgeInsets.symmetric(horizontal: 16),
+      child: Column(
+        children: [
+          for (var i = 0; i < specs.length; i += 2) ...[
+            if (i > 0) const SizedBox(height: 10),
+            Row(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                for (var j = i; j < i + 2; j++) ...[
+                  if (j > i) const SizedBox(width: 10),
+                  Expanded(
+                    child: j >= specs.length
+                        ? const SizedBox.shrink()
+                        : _ThemePreviewCard(
+                            spec: specs[j],
+                            selected: specs[j].id == effectiveId,
+                            onTap: () => choose(specs[j]),
+                            onDelete: switch (state.mine.where((t) => t.id == specs[j].id).firstOrNull) {
+                              final mine? => () => drop(mine),
+                              null => null,
+                            },
+                          ),
+                  ),
+                ],
+              ],
+            ),
+          ],
+        ],
+      ),
+    );
 
     return Scaffold(
       backgroundColor: c.bg,
@@ -90,43 +147,28 @@ class ThemeSettingsPage extends ConsumerWidget {
                       ],
                     ),
                   ),
+                  grid(appThemes),
+                  Padding(
+                    padding: const EdgeInsets.fromLTRB(18, 16, 18, 8),
+                    child: Text(
+                      '自己配的',
+                      style: TextStyle(fontSize: 13.5, fontWeight: FontWeight.w800, color: c.text),
+                    ),
+                  ),
+                  if (state.mine.isNotEmpty) ...[
+                    grid([for (final t in state.mine) t.toSpec()]),
+                    const SizedBox(height: 10),
+                  ],
                   Padding(
                     padding: const EdgeInsets.symmetric(horizontal: 16),
-                    child: Column(
-                      children: [
-                        // 两列手排：卡片高度随字号自适应，不再用固定宽高比（大字号下会溢出）。
-                        for (var i = 0; i < appThemes.length; i += 2) ...[
-                          if (i > 0) const SizedBox(height: 10),
-                          Row(
-                            crossAxisAlignment: CrossAxisAlignment.start,
-                            children: [
-                              for (var j = i; j < i + 2; j++) ...[
-                                if (j > i) const SizedBox(width: 10),
-                                Expanded(
-                                  child: j < appThemes.length
-                                      ? _ThemePreviewCard(
-                                          spec: appThemes[j],
-                                          selected: appThemes[j].id == effectiveId,
-                                          onTap: () {
-                                            controller.setTheme(appThemes[j].id);
-                                            if (state.followSystem &&
-                                                systemDark &&
-                                                appThemes[j].id != darkThemeId) {
-                                              showAppSnack(
-                                                context,
-                                                '已选「${appThemes[j].name}」；系统现在是深色模式，'
-                                                '关掉「跟随系统深色模式」或系统切回浅色后生效',
-                                              );
-                                            }
-                                          },
-                                        )
-                                      : const SizedBox.shrink(),
-                                ),
-                              ],
-                            ],
-                          ),
-                        ],
-                      ],
+                    child: _AskAssistant(
+                      title: '让助手配一套颜色',
+                      hint: '说说想要的感觉，比如「海边的早晨」「再淡一点」，也能照着一张照片配',
+                      onTap: () {
+                        final chat = ref.read(assistantProvider.notifier);
+                        if (chat.inputDraft.trim().isEmpty) chat.inputDraft = '帮我配一套颜色：';
+                        context.push(AppRoutes.assistant);
+                      },
                     ),
                   ),
                   Container(
@@ -230,11 +272,15 @@ class _ThemePreviewCard extends StatelessWidget {
     required this.spec,
     required this.selected,
     required this.onTap,
+    this.onDelete,
   });
 
   final AppThemeSpec spec;
   final bool selected;
   final VoidCallback onTap;
+
+  /// 自己配的才能删。
+  final VoidCallback? onDelete;
 
   @override
   Widget build(BuildContext context) {
@@ -304,9 +350,71 @@ class _ThemePreviewCard extends StatelessWidget {
                     child: Icon(Icons.check_rounded, size: 11, color: c.onPrimary),
                   ),
                 ],
+                if (onDelete != null)
+                  Semantics(
+                    button: true,
+                    label: '删除「${spec.name}」',
+                    child: GestureDetector(
+                      key: ValueKey('theme-delete-${spec.id}'),
+                      behavior: HitTestBehavior.opaque,
+                      onTap: onDelete,
+                      child: SizedBox(
+                        width: 32,
+                        height: 32,
+                        child: Icon(Icons.delete_outline_rounded, size: 17, color: c.text2),
+                      ),
+                    ),
+                  ),
               ],
             ),
           ],
+        ),
+      ),
+    );
+  }
+}
+
+/// 点一下带着开头的话去找助手。
+class _AskAssistant extends StatelessWidget {
+  const _AskAssistant({required this.title, required this.hint, required this.onTap});
+
+  final String title;
+  final String hint;
+  final VoidCallback onTap;
+
+  @override
+  Widget build(BuildContext context) {
+    final c = context.colors;
+    return Semantics(
+      button: true,
+      child: GestureDetector(
+        key: const ValueKey('theme-ask-assistant'),
+        behavior: HitTestBehavior.opaque,
+        onTap: onTap,
+        child: Container(
+          padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 12),
+          decoration: BoxDecoration(
+            color: c.pTint,
+            borderRadius: BorderRadius.circular(16),
+            border: Border.all(color: c.pLine),
+          ),
+          child: Row(
+            children: [
+              Icon(Icons.auto_awesome_rounded, size: 20, color: c.pInk),
+              const SizedBox(width: 10),
+              Expanded(
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    Text(title, style: TextStyle(fontSize: 12.5, fontWeight: FontWeight.w800, color: c.text)),
+                    const SizedBox(height: 2),
+                    Text(hint, style: TextStyle(fontSize: 10.5, fontWeight: FontWeight.w600, color: c.text2)),
+                  ],
+                ),
+              ),
+              Icon(Icons.chevron_right_rounded, size: 18, color: c.text2),
+            ],
+          ),
         ),
       ),
     );

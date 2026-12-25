@@ -15,6 +15,7 @@ import 'package:chengtuan_ledger/core/services/image_picker_service.dart';
 import 'package:chengtuan_ledger/core/widgets/candy_widgets.dart';
 import 'package:chengtuan_ledger/core/widgets/svg_asset_cache.dart';
 import 'package:chengtuan_ledger/core/theme/app_colors.dart';
+import 'package:chengtuan_ledger/core/theme/custom_theme.dart';
 import 'package:chengtuan_ledger/core/theme/theme_controller.dart';
 import 'package:chengtuan_ledger/data/database/app_database.dart';
 import 'package:chengtuan_ledger/data/database/tables.dart';
@@ -630,6 +631,35 @@ void main() {
     await tester.pumpAndSettle();
     expect(h.container.read(themeControllerProvider).followSystem, isTrue);
     expect(prefs.getBool('appearance.followSystem'), isTrue);
+  });
+
+  testWidgets('主题页：自己配的颜色能选、能删、能撤销；一点就去找助手', (tester) async {
+    final h = await _pumpApp(tester);
+    final themes = h.container.read(themeControllerProvider.notifier);
+    const mine = CustomTheme(id: 'my-1', name: '海盐薄荷', primary: Color(0xFF5CC8B4), background: Color(0xFFF3FBF9));
+    await tester.runAsync(() => themes.saveMine(mine));
+    h.container.read(appRouterProvider).push(AppRoutes.settingsTheme);
+    await tester.pumpAndSettle();
+    final card = find.byKey(const ValueKey('theme-card-my-1'));
+    await tester.scrollUntilVisible(card, 200, scrollable: find.byType(Scrollable).first);
+    await tester.tap(card);
+    await tester.pumpAndSettle();
+    expect(h.container.read(themeControllerProvider).spec.name, '海盐薄荷');
+    await tester.ensureVisible(find.byKey(const ValueKey('theme-delete-my-1')));
+    await tester.tap(find.byKey(const ValueKey('theme-delete-my-1')));
+    await tester.pumpAndSettle();
+    expect(h.container.read(themeControllerProvider).themeId, 'cream-strawberry');
+    await tester.tap(find.text('撤销'));
+    await tester.pumpAndSettle();
+    expect(h.container.read(themeControllerProvider).themeId, 'my-1');
+
+    final ask = find.byKey(const ValueKey('theme-ask-assistant'));
+    await tester.scrollUntilVisible(ask, 200, scrollable: find.byType(Scrollable).first);
+    await tester.ensureVisible(ask);
+    await tester.pumpAndSettle();
+    await tester.tap(ask);
+    await tester.pumpAndSettle();
+    expect(find.text('帮我配一套颜色：'), findsOneWidget);
   });
 
   testWidgets('性能烟测：主页 106 条账单（额外 100 条各 5 图）可渲染并可快速滚动', (tester) async {

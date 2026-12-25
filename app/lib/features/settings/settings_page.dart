@@ -6,7 +6,6 @@ import '../../core/router/app_router.dart';
 import '../../core/services/app_info_service.dart';
 import '../../core/theme/app_colors.dart';
 import '../../core/theme/app_tints.dart';
-import '../../core/theme/app_themes.dart';
 import '../../core/theme/theme_controller.dart';
 import '../../core/widgets/candy_widgets.dart';
 import '../../core/widgets/themed_svg.dart';
@@ -38,7 +37,7 @@ class _SettingsPageState extends ConsumerState<SettingsPage> {
   Widget build(BuildContext context) {
     final c = context.colors;
     final themeState = ref.watch(themeControllerProvider);
-    final themeName = themeSpecById(themeState.themeId).name;
+    final themeName = themeState.spec.name;
 
     return Scaffold(
       backgroundColor: c.bg,

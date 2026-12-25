@@ -1,6 +1,7 @@
 import 'package:material_ui/material_ui.dart';
 
 import '../theme/app_colors.dart';
+import '../theme/custom_theme.dart' show contrast;
 import 'tag_color.dart';
 
 /// 一级标签（分组）的专属表情。
@@ -132,12 +133,27 @@ Color _baseTagColor(AppColors c, String name, String? color) {
 
 Color tagBackground(AppColors c, String name, {bool selected = false, String? color}) {
   final base = _baseTagColor(c, name, color);
-  return Color.lerp(c.surface, base, selected ? 0.58 : 0.24)!;
+  // 选中时颜色浓一些；但不能浓到压住上面的字（比如深色主题里的白标签）。
+  final (start, ratio) = selected ? (0.58, 3.0) : (0.24, 4.5);
+  for (var mix = start; mix > 0.08; mix -= 0.04) {
+    final ground = Color.lerp(c.surface, base, mix)!;
+    if (contrast(c.text, ground) >= ratio) return ground;
+  }
+  return Color.lerp(c.surface, base, 0.08)!;
 }
 
 Color tagForeground(AppColors c, String name, {String? color}) {
   final base = _baseTagColor(c, name, color);
-  return Color.lerp(c.text, base, 0.55)!;
+  // 尽量带上标签自己的颜色，浅色的标签少混一点，保证看得清。
+  final grounds = [
+    tagBackground(c, name, color: color),
+    tagBackground(c, name, color: color, selected: true),
+  ];
+  for (var mix = 0.55; mix > 0; mix -= 0.05) {
+    final ink = Color.lerp(c.text, base, mix)!;
+    if (contrast(ink, grounds[0]) >= 4.5 && contrast(ink, grounds[1]) >= 3) return ink;
+  }
+  return c.text;
 }
 
 Color tagBorderColor(AppColors c, String name, {bool selected = false, String? color}) {

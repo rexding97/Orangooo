@@ -17,6 +17,7 @@ import '../../core/utils/account_kind_ui.dart';
 import '../../core/widgets/account_picker_sheet.dart';
 import '../../core/widgets/candy_widgets.dart';
 import '../../ai/agent_actions.dart';
+import '../../ai/ai_import_job.dart';
 import '../../ai/ai_preferences.dart';
 import '../../data/database/app_database.dart';
 import '../../data/database/tables.dart';
@@ -25,13 +26,17 @@ import '../../data/providers.dart';
 import '../../data/recurring/recurring_schedule.dart';
 import '../../data/repositories/models.dart';
 import '../../sync/member_label.dart';
+import '../bill_detail/duplicate_bills.dart';
 import '../categories/category_grid_picker.dart';
+import '../ai_import/ai_sent_sheet.dart';
 import '../home/widgets/bill_card.dart' show CategoryIconBox;
+import '../image_viewer/fullscreen_image_viewer.dart';
 import '../ledgers/ledger_widgets.dart';
 import '../ledgers/ledger_writable.dart';
 import '../reimburse/reimburse_editor.dart';
 import 'draft_images.dart';
 import 'widgets/ai_remember_row.dart';
+import 'widgets/amount_review_card.dart';
 import 'widgets/image_order_grid.dart';
 import 'widgets/refunded_chip.dart';
 
@@ -70,13 +75,20 @@ class BillPrefill {
     this.merchant = '',
     this.tagIds = const [],
     this.imagePaths = const [],
-    this.notice = '',
-    this.noticeWarning = false,
+    this.duplicates = const [],
+    this.unreadDrafts = 0,
     this.canSplit = false,
+    this.canKeep = false,
+    this.amountReview,
+    this.amountConfirmed = false,
+    this.sentToAi = const [],
   });
 
   /// 用户点了「拆成多笔」时页面关闭并返回这个值，由 AI 确认流程重新识别。
   static const splitResult = 'ai-split';
+
+  /// 用户点了「先留着」时返回这个值，识别结果留在主页「待核对」。
+  static const keepResult = 'ai-keep';
 
   final bool isIncome;
   final int amountCents;
@@ -101,12 +113,24 @@ class BillPrefill {
   /// 预先放进来的图片（AI 识别用的截图），保存时作为账单图片。
   final List<String> imagePaths;
 
-  /// 顶部提示，例如「AI 已经帮你填好了」或「这笔可能已经记过」。
-  final String notice;
-  final bool noticeWarning;
+  /// 疑似记重的已有账单。
+  final List<AiDuplicateMatch> duplicates;
+
+  /// 同一批里认出了账单、但没认出金额的笔数。
+  final int unreadDrafts;
 
   /// 多张截图被 AI 合成了一笔：提示里给一个「拆成多笔」的改判入口。
   final bool canSplit;
+
+  /// 不保存就离开时，可以选「先留着」。
+  final bool canKeep;
+
+  /// 金额核对结果；要核对的，点过「金额没错」或改过金额才能保存。
+  final AmountReview? amountReview;
+  final bool amountConfirmed;
+
+  /// 实际发给 AI 的截图文字；为空就不给查看入口。
+  final List<String> sentToAi;
 }
 
 /// 记一笔 / 编辑账单。也承担「记一笔 · 退款」：选择一个原账单后新增一条退款。
@@ -165,6 +189,15 @@ class _AddBillPageState extends ConsumerState<AddBillPage> {
   /// 「记住这家店」：默认不勾，用户想记才点；「AI 记忆」关掉时不显示。
   bool _memoryOn = false;
   bool _remember = false;
+
+  /// 用户点过「金额没错」。
+  late bool _amountConfirmed = widget.prefill?.amountConfirmed ?? false;
+
+  /// 金额核对过了：点过确认，或已经改成别的数。
+  bool get _amountSettled =>
+      _amountConfirmed || parseYuanToCents(_amount) != widget.prefill?.amountCents;
+
+  bool get _needsAmountCheck => (widget.prefill?.amountReview?.blocks ?? false) && !_amountSettled;
 
   /// AI 没认出分类，需要用户自己选。
   bool _categoryMissing = false;
@@ -405,8 +438,10 @@ class _AddBillPageState extends ConsumerState<AddBillPage> {
         _refundBill != null;
   }
 
+  /// 返回要不要离开；选「先留着」时直接带着结果关掉页面。
   Future<bool> _confirmDiscard() async {
-    final discard = await showDialog<bool>(
+    final canKeep = widget.prefill?.canKeep ?? false;
+    final discard = await showDialog<Object>(
       context: context,
       builder: (ctx) {
         final c = ctx.colors;
@@ -414,11 +449,11 @@ class _AddBillPageState extends ConsumerState<AddBillPage> {
           backgroundColor: c.surface,
           shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(20)),
           title: Text(
-            _isEdit ? '放弃这次修改？' : '放弃这笔记账？',
+            _isEdit ? '放弃这次修改？' : (canKeep ? '先不记？' : '放弃这笔记账？'),
             style: TextStyle(fontSize: 15, fontWeight: FontWeight.w800, color: c.text),
           ),
           content: Text(
-            '还没有保存，退出后刚才填的内容不会保留。',
+            canKeep ? '留着就放到首页「待核对」，这一页的改动不保留。' : '还没有保存，退出后刚才填的内容不会保留。',
             style: TextStyle(fontSize: 12, color: c.text2),
           ),
           actions: [
@@ -430,12 +465,25 @@ class _AddBillPageState extends ConsumerState<AddBillPage> {
             TextButton(
               key: const ValueKey('add-bill-discard'),
               onPressed: () => Navigator.of(ctx).pop(true),
-              child: Text('放弃', style: TextStyle(color: c.dangerInk, fontWeight: FontWeight.w800)),
+              child: Text('放弃', style: TextStyle(color: c.dangerInk, fontWeight: FontWeight.w800),
+              ),
+            ),
+            if (canKeep)
+              TextButton(
+                key: const ValueKey('add-bill-keep'),
+                onPressed: () => Navigator.of(ctx).pop(BillPrefill.keepResult),
+                child: Text(
+                  '先留着',
+                  style: TextStyle(color: c.pInk, fontWeight: FontWeight.w800)),
             ),
           ],
         );
       },
     );
+    if (discard == BillPrefill.keepResult) {
+      if (mounted) Navigator.of(context).pop(BillPrefill.keepResult);
+      return false;
+    }
     return discard == true;
   }
 
@@ -1212,6 +1260,10 @@ class _AddBillPageState extends ConsumerState<AddBillPage> {
       showAppSnack(context, _amount.isEmpty ? '先输入金额' : '请输入正确的金额');
       return;
     }
+    if (_needsAmountCheck) {
+      showAppSnack(context, '先核对一下金额');
+      return;
+    }
     if (_needsCategory) {
       showAppSnack(context, '先选一个分类');
       return;
@@ -1464,60 +1516,61 @@ class _AddBillPageState extends ConsumerState<AddBillPage> {
     return null;
   }
 
-  Widget _buildPrefillNotice(AppColors c, BillPrefill p) {
-    final warn = p.noticeWarning;
-    return Container(
-      key: const ValueKey('add-bill-prefill-notice'),
-      width: double.infinity,
-      margin: const EdgeInsets.fromLTRB(16, 8, 16, 0),
-      padding: const EdgeInsets.fromLTRB(10, 8, 10, 8),
-      decoration: BoxDecoration(
-        color: warn ? c.dangerTint : c.c3Tint,
-        borderRadius: BorderRadius.circular(12),
-      ),
-      child: Row(
-        crossAxisAlignment: CrossAxisAlignment.start,
-        children: [
-          Icon(
-            warn ? Icons.content_copy_rounded : Icons.auto_awesome_rounded,
-            size: 16,
-            color: warn ? c.dangerInk : c.warningInk,
-          ),
-          const SizedBox(width: 7),
-          Expanded(
-            child: Text(
-              p.notice,
+  /// 疑似记重的已有账单；看过以后删掉的就不再列。
+  late List<AiDuplicateMatch> _duplicates = widget.prefill?.duplicates ?? const [];
+
+  Future<void> _recheckDuplicates() async {
+    final repo = ref.read(billRepositoryProvider);
+    final left = [
+      for (final m in _duplicates)
+        if (await repo.getBillDetail(m.billId) != null) m,
+    ];
+    if (mounted) setState(() => _duplicates = left);
+  }
+
+  Widget _textLink(AppColors c, String key, String label, VoidCallback? onTap) => InkWell(
+    key: ValueKey(key),
+        borderRadius: BorderRadius.circular(8),
+    onTap: onTap,
+      child: Padding(
+      padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 8),
+      child: Text(
+        label,
               style: TextStyle(
-                fontSize: 12,
-                fontWeight: FontWeight.w600,
-                color: warn ? c.dangerInk : c.text2,
-                height: 1.35,
-              ),
-            ),
+                fontSize: 11.5,
+                fontWeight: FontWeight.w800,
+                color: c.pInk),
+      ),
+    ),
+  );
+
+  /// 有异常才提示：疑似重复、少认了几笔、可能该拆开。
+  Widget _buildPrefillTop(AppColors c, BillPrefill p) => Padding(
+    padding: const EdgeInsets.symmetric(horizontal: 16),
+    child: Column(
+      children: [
+        if (_duplicates.isNotEmpty)
+          Padding(
+            padding: const EdgeInsets.only(top: 8),
+            child: DuplicateBills(matches: _duplicates, onClosed: _recheckDuplicates),
           ),
-          if (p.canSplit) ...[
-            const SizedBox(width: 8),
-            GestureDetector(
-              key: const ValueKey('add-bill-split'),
-              behavior: HitTestBehavior.opaque,
-              onTap: _saving
+          if (p.unreadDrafts > 0)
+          Padding(
+            padding: const EdgeInsets.only(top: 8),
+            child: NoticeBox('还有 ${p.unreadDrafts} 笔没认出金额', tone: NoticeTone.warning),
+          ),
+        if (p.canSplit)
+          _textLink(
+            c,
+            'add-bill-split',
+            '拆成多笔',
+            _saving
                   ? null
                   : () => Navigator.of(context).pop(BillPrefill.splitResult),
-              child: Text(
-                '拆成多笔',
-                style: TextStyle(
-                  fontSize: 12,
-                  fontWeight: FontWeight.w800,
-                  color: c.pInk,
-                  height: 1.35,
-                ),
-              ),
-            ),
-          ],
+          ),
         ],
       ),
     );
-  }
 
   Member? _defaultMember(List<Member> members) {
     for (final m in members) {
@@ -1629,11 +1682,15 @@ class _AddBillPageState extends ConsumerState<AddBillPage> {
                         ),
                       ),
                     ),
-                    CandyPillButton(
+                    // 底部有大的保存按钮时，这里就不重复放了。
+                    if (_keypadOpen || _typingText)
+                      CandyPillButton(
                       label: _saving ? '保存中…' : '保存',
                       height: 30,
                       onTap: _saving || readOnly != null ? null : _save,
-                    ),
+                    )
+                    else
+                      const SizedBox(width: 36),
                   ],
                 ),
               ),
@@ -1656,9 +1713,23 @@ class _AddBillPageState extends ConsumerState<AddBillPage> {
                         onChanged: _onTypeChanged,
                       ),
                     ),
-                    if (!_isEdit && (widget.prefill?.notice ?? '').isNotEmpty)
-                      _buildPrefillNotice(c, widget.prefill!),
+                    if (widget.prefill case final p?) _buildPrefillTop(c, p),
                     _buildAmountRow(c),
+                    if (widget.prefill?.amountReview case final review? when !_isRefund)
+                      Padding(
+                        padding: const EdgeInsets.symmetric(horizontal: 16),
+                        child: AmountReviewCard(
+                          review: review,
+                          confirmed: _amountSettled,
+                          onConfirm: () => setState(() => _amountConfirmed = true),
+                          onEdit: _editAmount,
+                          onOpenImage: (i) => openViewerImages(
+                            context,
+                            images: [ViewerImage.file(review.imagePaths[i])],
+                            mediaStore: ref.read(mediaStoreProvider),
+                          ),
+                        ),
+                      ),
                     if (!_isRefund &&
                         _type == _EntryMode.expense &&
                         (!_compact || _discountCents > 0))
@@ -1690,23 +1761,23 @@ class _AddBillPageState extends ConsumerState<AddBillPage> {
                 ),
               ),
             ),
-            if (!_typingText)
-              if (_keypadOpen)
-                _CandyKeypad(
+            if (_keypadOpen && !_typingText)
+              _CandyKeypad(
                   onKey: _onKey,
-                  onCollapse: () => setState(() => _keypadOpen = false),
-                )
-              else
-                _buildConfirmBar(
+                  onCollapse: () => setState(() => _keypadOpen = false)),
+          ],
+        ),
+                ),
+      // 放在这里，弹出的提示会显示在它上面，不会挡住保存按钮。
+      bottomNavigationBar: _keypadOpen || _typingText
+          ? null
+          : _buildConfirmBar(
                   c,
                   [
                     if (currentCategoryName.isNotEmpty) currentCategoryName,
                     if (accountLabel.isNotEmpty) accountLabel,
                   ].join(' · '),
                 ),
-          ],
-        ),
-      ),
     );
     return PopScope<Object?>(
       // 系统返回键 / 返回手势也走「未保存提醒」；保存成功用 Navigator.pop 直接关闭，不受影响。
@@ -1716,6 +1787,11 @@ class _AddBillPageState extends ConsumerState<AddBillPage> {
       },
       child: page,
     );
+  }
+
+  void _editAmount() {
+    FocusScope.of(context).unfocus();
+    if (!_keypadOpen) setState(() => _keypadOpen = true);
   }
 
   Widget _buildAmountRow(AppColors c) {
@@ -1738,7 +1814,7 @@ class _AddBillPageState extends ConsumerState<AddBillPage> {
             style: TextStyle(
               fontSize: 40,
               fontWeight: FontWeight.w800,
-              color: c.text,
+              color: _needsAmountCheck ? c.dangerInk : c.text,
               height: 1.25,
               letterSpacing: -0.5,
             ),
@@ -1755,10 +1831,7 @@ class _AddBillPageState extends ConsumerState<AddBillPage> {
     return GestureDetector(
       key: const ValueKey('add-bill-amount'),
       behavior: HitTestBehavior.opaque,
-      onTap: () {
-        FocusScope.of(context).unfocus();
-        if (!_keypadOpen) setState(() => _keypadOpen = true);
-      },
+      onTap: _editAmount,
       child: row,
     );
   }
@@ -2013,11 +2086,15 @@ class _AddBillPageState extends ConsumerState<AddBillPage> {
               height: 46,
               child: FilledButton(
                 key: const ValueKey('add-bill-confirm'),
-                onPressed: _saving || _needsCategory || ref.watch(ledgerReadOnlyReasonProvider) != null
+                onPressed: _saving ||
+                        _needsAmountCheck ||
+                        _needsCategory || ref.watch(ledgerReadOnlyReasonProvider) != null
                     ? null
                     : _save,
                 child: Text(
-                  _saving ? '保存中…' : (_needsCategory ? '先选一个分类' : (_compact ? '没问题，记下这笔' : '保存')),
+                  _saving ? '保存中…' : _needsAmountCheck
+                      ? '先核对金额'
+                      : (_needsCategory ? '先选一个分类' : (_compact ? '记下这笔' : '保存')),
                   style: const TextStyle(fontSize: 15, fontWeight: FontWeight.w800),
                 ),
               ),
@@ -2754,6 +2831,13 @@ class _AddBillPageState extends ConsumerState<AddBillPage> {
                   overflow: TextOverflow.ellipsis,
                   style: TextStyle(fontSize: 9.5, fontWeight: FontWeight.w700, color: c.text2),
                 ),
+              ),
+              if (widget.prefill case final p? when p.sentToAi.isNotEmpty)
+                _textLink(
+                  c,
+                  'add-bill-view-sent',
+                  '识别文字',
+                  () => showAiSentSheet(context, p.sentToAi),
               ),
               if (_images.length > 1)
                 OrderLink(

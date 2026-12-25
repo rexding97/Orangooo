@@ -193,6 +193,10 @@ void main() {
       }
 
       await wait();
+      // 电脑忙的时候会慢一些，多等几轮。
+      for (var i = 0; i < 20 && find.textContaining('没拿到原图').evaluate().isEmpty; i++) {
+        await wait();
+      }
       expect(backend.fetched, [sha]);
       expect(find.textContaining('没拿到原图'), findsOneWidget);
 

@@ -539,7 +539,7 @@ void main() {
     await tester.tap(find.byKey(ValueKey('assistant-save-edit-${reply.id}-0')));
     await _settle(tester);
     await tester.enterText(find.byKey(const ValueKey('add-bill-title-field')), '烤鱼（微辣）');
-    await tester.tap(find.text('保存'));
+    await tester.tap(find.byKey(const ValueKey('add-bill-confirm')));
     await _pumpUntil(tester, () => find.byType(AddBillPage).evaluate().isEmpty);
     await _settle(tester);
     final bills = (await tester.runAsync(() => h.db.select(h.db.bills).get()))!;

@@ -5,13 +5,14 @@ Their licenses remain with their respective copyright holders.
 
 ## Android / Flutter notes
 
-- **Google ML Kit** (`com.google.mlkit:text-recognition-chinese`) is used for on-device OCR.
-  It is subject to Google's ML Kit terms and is not an open-source component. Check its terms
-  before redistributing or publishing a fully FOSS build (e.g. F-Droid); an alternative OCR
-  backend may be added later.
+- **PP-OCRv6** tiny detection and recognition models (PaddlePaddle / PaddleOCR, Apache-2.0), in the ONNX
+  format published by RapidOCR (Apache-2.0), are bundled in `app/android/app/src/main/assets/ocr/` and
+  used for on-device OCR. SHA-256: det `f42c0fbd…b7894bd3d5`, rec `e16e242d…49bad251b`.
+- **ONNX Runtime** (`com.microsoft.onnxruntime:onnxruntime-android`, MIT) runs these models on the CPU.
 - **WebRTC** (via `flutter_webrtc`, BSD/MIT) provides the direct device-to-device connection.
 - **Google ML Kit barcode scanning** (via `mobile_scanner`) is used to scan pairing QR codes on device,
-  under the same Google ML Kit terms as above.
+  It is subject to Google's ML Kit terms and is not an open-source component. Check its terms before
+  redistributing or publishing a fully FOSS build (e.g. F-Droid).
 - Flutter plugins (image_picker, shared_preferences, drift, etc.) follow their respective
   package licenses.
 

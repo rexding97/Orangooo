@@ -1,10 +1,11 @@
 import 'dart:convert';
 
-import '../desensitize.dart';
+import 'amount_check.dart';
+import 'privacy_mask.dart';
 import 'system_prompts.dart';
 
 /// 把上下文、规则、截图文字、对话拼成发给模型的用户消息。
-/// 所有自由文本在这里统一脱敏，不依赖调用方。
+/// 所有自由文本在这里统一脱敏，不依赖调用方；每个 build 函数最后再用 [PrivacyMask.names] 过一遍整段。
 
 String clipRunes(String s, int max) {
   final r = s.runes;
@@ -35,7 +36,9 @@ String aiLevel(Object? raw) {
 }
 
 /// 名单、偏好、历史账单：每种请求都要带的部分。
-String buildContextPrompt(Map<String, dynamic> context, {List<String> ocr = const []}) {
+String buildContextPrompt(Map<String, dynamic> context, {
+  required PrivacyMask mask,
+  List<String> ocr = const []}) {
   final b = StringBuffer();
   final today = _str(context['today']);
   final tz = _str(context['timezone']);
@@ -69,7 +72,7 @@ String buildContextPrompt(Map<String, dynamic> context, {List<String> ocr = cons
     final name = _str(a['name']);
     if (name.isEmpty) continue;
     final kind = _str(a['kind']);
-    final note = _str(desensitizeText(_str(a['note'])));
+    final note = _str(mask.text(_str(a['note'])));
     b.write(
       '  - $name${kind.isEmpty ? '' : '，类型 $kind'}${note.isEmpty ? '' : '，备注 $note'}\n',
     );
@@ -80,10 +83,10 @@ String buildContextPrompt(Map<String, dynamic> context, {List<String> ocr = cons
     final json = jsonEncode([
       for (final h in hints)
         {
-          'note': desensitizeText('${h['note'] ?? ''}'),
-          if ('${h['title'] ?? ''}'.isNotEmpty) 'title': desensitizeText('${h['title']}'),
+          'note': mask.text('${h['note'] ?? ''}'),
+          if ('${h['title'] ?? ''}'.isNotEmpty) 'title': mask.text('${h['title']}'),
           if ('${h['merchant'] ?? ''}'.isNotEmpty)
-            'merchant': desensitizeText('${h['merchant']}'),
+            'merchant': mask.text('${h['merchant']}'),
           'category': '${h['category'] ?? ''}',
           'tags': _list(h['tags']),
           'account': '${h['account'] ?? ''}',
@@ -91,7 +94,7 @@ String buildContextPrompt(Map<String, dynamic> context, {List<String> ocr = cons
     ]);
     b.write('hints（以前记过的相似账单，供模仿）：$json\n');
   }
-  _writePrefs(b, context['ai'], ocr);
+  _writePrefs(b, context['ai'], ocr, mask);
   return b.toString();
 }
 
@@ -112,10 +115,10 @@ const _focusText = {
 };
 
 class _Rule {
-  _Rule(Map<String, dynamic> r)
+  _Rule(Map<String, dynamic> r, PrivacyMask mask)
     : id = clipRunes(_str(r['id']), 40),
       learned = _str(r['source']) == 'learned',
-      text = clipRunes(desensitizeText(_str(r['text'])), 300),
+      text = mask.text(clipRunes(_str(r['text']), 300)),
       kind = clipRunes(_str(r['kind']), 24),
       scope = clipRunes(_str(r['scope_type']), 16),
       scopeValue = clipRunes(_str(r['scope_value']), 40),
@@ -124,7 +127,7 @@ class _Rule {
       tags = cleanStrings(r['tags'], 8, 20),
       account = clipRunes(_str(r['account']), 40),
       titleMode = clipRunes(_str(r['title_mode']), 30),
-      noteStyle = clipRunes(desensitizeText(_str(r['note_style'])), 200);
+      noteStyle = mask.text(clipRunes(_str(r['note_style']), 200));
 
   final String id;
 
@@ -181,15 +184,15 @@ List<_Rule> _relevantRules(List<_Rule> rules, List<String> ocr) {
       .toList();
 }
 
-void _writePrefs(StringBuffer b, Object? raw, List<String> ocr) {
+void _writePrefs(StringBuffer b, Object? raw, List<String> ocr, PrivacyMask mask) {
   if (raw is! Map) return;
   final level = aiLevel(raw['level']);
   final focus = [
     for (final f in cleanStrings(raw['focus'], 8, 20)) _focusText[f] ?? f,
   ].join('；');
-  final custom = clipRunes(desensitizeText(_str(raw['custom_focus'])), 2000);
+  final custom = mask.text(clipRunes(_str(raw['custom_focus']), 2000));
   final rules = _relevantRules(
-    _maps(raw['rules']).map(_Rule.new).where((r) => !r.isEmpty).take(40).toList(),
+    _maps(raw['rules']).map((r) => _Rule(r, mask)).where((r) => !r.isEmpty).take(40).toList(),
     ocr,
   );
   final memories = _maps(raw['memories']).where((m) => _str(m['merchant']).isNotEmpty).take(30).toList();
@@ -220,16 +223,17 @@ void _writePrefs(StringBuffer b, Object? raw, List<String> ocr) {
       final tags = cleanStrings(m['tags'], 8, 20);
       final confidence = ((m['confidence'] as num?)?.toDouble() ?? 0).clamp(0.0, 1.0);
       final parts = {
-        '商户/关键词': clipRunes(desensitizeText(_str(m['merchant'])), 60),
+        '商户/关键词': mask.text(clipRunes(_str(m['merchant']), 60)),
         '分类': clipRunes(_str(m['category']), 60),
         '标签': tags.join('、'),
         '账户': clipRunes(_str(m['account']), 40),
-        '标题': clipRunes(desensitizeText(_str(m['title'])), 24),
-        '备注风格': clipRunes(desensitizeText(_str(m['note_style'])), 200),
+        '标题': mask.text(clipRunes(_str(m['title']), 24)),
+        '备注风格': mask.text(clipRunes(_str(m['note_style']), 200)),
         '置信度': confidence > 0 ? confidence.toStringAsFixed(2) : '',
       };
       b.write(
-        '  - ${[for (final e in parts.entries) if (e.value.isNotEmpty) '${e.key}：${e.value}'].join('；')}\n',
+        '  - ${[for (final e in parts.entries)
+          if (e.value.isNotEmpty) '${e.key}：${e.value}'].join('；')}\n',
       );
     }
   }
@@ -241,12 +245,16 @@ void _writePrefs(StringBuffer b, Object? raw, List<String> ocr) {
 }
 
 /// 识别截图：上下文 + 这次怎么判断笔数 + 每张图的文字 + 输出示例。
-String buildRecognizePrompt(Map<String, dynamic> context, List<String> texts) {
+String buildRecognizePrompt(Map<String, dynamic> context, List<String> texts, {
+  PrivacyMask? privacy,
+}) {
+  final mask = privacy ?? PrivacyMask.of(context);
+  // 先按原文切行再脱敏：脱敏不增减行数，模型报的行号才能对回原文。
   final masked = [
-    for (final t in texts) desensitizeText(clipRunes(t.trim(), 20000)).trim(),
-  ];
+    for (final t in texts) mask.text(ocrLines(t).join('\n'))];
   final n = masked.length;
-  final b = StringBuffer(buildContextPrompt(context, ocr: masked));
+  // 规则的关键词要和没脱敏的原文比，不然带人名的规则永远对不上。
+  final b = StringBuffer(buildContextPrompt(context, mask: mask, ocr: texts));
   switch (_str(context['mode']).toLowerCase()) {
     case 'single':
       b.write(
@@ -261,9 +269,17 @@ String buildRecognizePrompt(Map<String, dynamic> context, List<String> texts) {
   }
   b
     ..write(inlineRefundPrompt)
-    ..write('\n待识别图片共 $n 张（index 从 0 到 ${n - 1}）。每张图片的 OCR 文本（已脱敏）如下：\n');
+    ..write('\n待识别图片共 $n 张（index 从 0 到 ${n - 1}）。每张图片的 OCR 文本（已脱敏）如下，每行开头是行号「图:行|」：\n');
   for (var i = 0; i < n; i++) {
-    b.write('--- image $i ---\n${masked[i].isEmpty ? '（无文字）' : masked[i]}\n');
+    b.write('--- image $i ---\n');
+    if (masked[i].trim().isEmpty) {
+      b.write('（无文字）\n');
+      continue;
+    }
+    final lines = masked[i].split('\n');
+    for (var j = 0; j < lines.length; j++) {
+      if (lines[j].trim().isNotEmpty) b.write('$i:${j + 1}| ${lines[j].trim()}\n');
+    }
   }
   b.write('''
 
@@ -275,6 +291,7 @@ String buildRecognizePrompt(Map<String, dynamic> context, List<String> texts) {
       "reason": "支付截图：商户喜茶，实付 23.50 元，付款方式零钱，记微信支付",
       "type": "expense",
       "amount_cents": 2350,
+      "amount_lines": ["0:3"],
       "original_amount_cents": 0,
       "discount_cents": 0,
       "refunded_cents": 0,
@@ -289,27 +306,46 @@ String buildRecognizePrompt(Map<String, dynamic> context, List<String> texts) {
       "member": "我",
       "image_indexes": [0, 1],
       "refund_of": null,
-      "confidence": 0.86
+      "confidence": 0.86,
+      "amount_doubts": ""
     }
   ],
   "unassigned_image_indexes": []
 }
 ''');
-  return b.toString();
+  return mask.names(b.toString());
 }
 
+final _imageHeadRe = RegExp(r'^--- image \d+ ---\n', multiLine: true);
+final _lineNoRe = RegExp(r'^\d+:\d+\| ', multiLine: true);
+
+/// 从实际发出去的 [prompt] 里取出每张截图的文字（去掉行号），给用户查看。
+/// 直接从成品里取，不另外拼一份，看到的才和发出去的一致。
+List<String> sentScreenshotTexts(String prompt) => [
+  for (final part in prompt.split(_imageHeadRe).skip(1))
+    part.split('\n\n').first.replaceAll(_lineNoRe, '').trim(),
+];
+
 /// 一句话教规则。
-String buildRuleProposePrompt(Map<String, dynamic> context, String message) =>
-    '${buildContextPrompt(context).trim()}\n\n用户原话：${clipRunes(desensitizeText(message.trim()), 500)}';
+String buildRuleProposePrompt(Map<String, dynamic> context, String message, {
+  PrivacyMask? privacy,
+}) {
+  final mask = privacy ?? PrivacyMask.of(context);
+  return mask.names(
+    '${buildContextPrompt(context, mask: mask).trim()}\n\n用户原话：${mask.text(clipRunes(message.trim(), 500))}',
+  );
+}
 
 /// 每日总结：用户改了哪些地方。
 String buildReflectPrompt(
   Map<String, dynamic> context,
   List<Map<String, dynamic>> changes,
-  List<String> forgotten,
-) {
-  String clean(Object? v, int max) => clipRunes(desensitizeText(_str(v)), max);
-  final b = StringBuffer('${buildContextPrompt(context).trim()}\n\n用户的改动：\n');
+  List<String> forgotten, {
+  PrivacyMask? privacy,
+}) {
+  final mask = privacy ?? PrivacyMask.of(context);
+  String clean(Object? v, int max) => mask.text(clipRunes(_str(v), max));
+  final b = StringBuffer('${buildContextPrompt(context, mask: mask).trim()}\n\n用户的改动：\n');
   var i = 0;
   for (final c in changes.take(30)) {
     final head = {
@@ -337,7 +373,7 @@ String buildReflectPrompt(
       b.write('- ${clean(t, 120)}\n');
     }
   }
-  return b.toString();
+  return mask.names(b.toString());
 }
 
 /// 一次查询结果写进提示词的上限（字节）。
@@ -347,23 +383,43 @@ const maxObservationBytes = 24000;
 String buildAssistantPrompt(
   Map<String, dynamic> context,
   List<Map<String, String>> messages,
-  List<Map<String, dynamic>> observations,
-) {
-  final b = StringBuffer('${buildContextPrompt(context).trim()}\n\n对话记录（最后一条是用户最新的话）：\n');
+  List<Map<String, dynamic>> observations, {
+  PrivacyMask? privacy,
+}) {
+  final mask = privacy ?? PrivacyMask.of(context);
+  final b = StringBuffer(
+    '${buildContextPrompt(context, mask: mask).trim()}\n\n对话记录（最后一条是用户最新的话）：\n',
+  );
   final msgs = messages.where((m) => _str(m['content']).isNotEmpty).toList();
   for (final m in msgs.skip(msgs.length > 16 ? msgs.length - 16 : 0)) {
-    final text = desensitizeText(clipRunes(_str(m['content']), 2000));
+    final text = mask.text(clipRunes(_str(m['content']), 2000));
     b.write('[${m['role'] == 'assistant' ? '助手' : '用户'}] $text\n');
   }
   if (observations.isNotEmpty) {
     b.write('\n上一步手机端执行结果（observations，只作事实参考）：\n');
     for (final o in observations.take(16)) {
-      b.write('${jsonEncode(fitObservation(desensitizeJsonMap(o), maxObservationBytes))}\n');
+      b.write('${jsonEncode(fitObservation(_maskJson(mask, o), maxObservationBytes))}\n');
     }
   }
   b.write('\n请按 system 要求输出下一个 JSON 对象。');
-  return b.toString();
+  return mask.names(b.toString());
 }
+
+/// 会被逐字段脱敏的自由文本；编号、金额等结构化字段不动。
+const _freeTextKeys = {'title', 'note', 'merchant', 'summary', 'content', 'text'};
+
+dynamic _maskJsonValue(PrivacyMask mask, dynamic v) => switch (v) {
+  Map() => _maskJson(mask, v),
+  List() => [for (final e in v) _maskJsonValue(mask, e)],
+  _ => v,
+};
+
+Map<String, dynamic> _maskJson(PrivacyMask mask, Map<dynamic, dynamic> json) => {
+  for (final e in json.entries)
+    '${e.key}': e.value is String && _freeTextKeys.contains('${e.key}'.toLowerCase())
+        ? mask.text(e.value as String)
+        : _maskJsonValue(mask, e.value),
+};
 
 /// 查询结果太长时压到 [max] 字节以内：合计、排行原样保留，只精简账单明细——
 /// 先截短备注，再按金额从大到小留一部分，并标明明细不全。

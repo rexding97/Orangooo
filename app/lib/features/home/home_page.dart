@@ -613,10 +613,15 @@ class _HomePageState extends ConsumerState<HomePage>
     final dupNote = result.skippedDuplicates > 0
         ? '，${result.skippedDuplicates} 条重复未保存'
         : '';
+    final note = '$dupNote${result.held > 0 ? '，还有 ${result.held} 笔待核对' : ''}';
     if (result.count == 0) {
       showAppSnack(
         context,
-        result.skippedDuplicates > 0 ? '都是已经记过的账单，没有重复保存' : '没有保存账单',
+        result.held > 0
+            ? '还有 ${result.held} 笔待核对'
+            : result.skippedDuplicates > 0
+            ? '都是已经记过的账单，没有重复保存'
+            : '没有保存账单',
       );
       return;
     }
@@ -632,7 +637,7 @@ class _HomePageState extends ConsumerState<HomePage>
     if (outside.isEmpty) {
       showAppSnack(
         context,
-        '已导入 ${result.count} 条账单$dupNote',
+        '已导入 ${result.count} 条账单$note',
         actionLabel: '跳转',
         onAction: savedBillId == null ? null : () => _jumpToBill(savedBillId),
       );
@@ -641,7 +646,7 @@ class _HomePageState extends ConsumerState<HomePage>
       _setMonth(target);
       showAppSnack(
         context,
-        '已导入 ${result.count} 条账单，日期在 ${target.month}月${target.day}日，已切到${_monthLabel(target)}$dupNote',
+        '已导入 ${result.count} 条账单，日期在 ${target.month}月${target.day}日，已切到${_monthLabel(target)}$note',
         actionLabel: '跳转',
         onAction: savedBillId == null ? null : () => _jumpToBill(savedBillId),
       );

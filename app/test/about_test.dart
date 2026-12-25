@@ -97,6 +97,8 @@ void main() {
       ('about-issues', ProjectLinks.issues),
       ('about-license', ProjectLinks.license),
     ]) {
+      await tester.ensureVisible(find.byKey(ValueKey(key)));
+      await tester.pumpAndSettle();
       await tester.tap(find.byKey(ValueKey(key)));
       expect(fake.opened.last, url);
     }
@@ -110,6 +112,8 @@ void main() {
       () => tester.binding.defaultBinaryMessenger.setMockMethodCallHandler(SystemChannels.platform, null),
     );
     fake.canOpen = false;
+    await tester.ensureVisible(find.byKey(const ValueKey('about-repo')));
+    await tester.pumpAndSettle();
     await tester.tap(find.byKey(const ValueKey('about-repo')));
     await tester.pumpAndSettle();
     expect(copied, ProjectLinks.repo);
@@ -150,6 +154,7 @@ void main() {
     ]) {
       fake.canSave = ok;
       await tester.ensureVisible(find.byKey(ValueKey(key)));
+      await tester.pumpAndSettle();
       await tester.tap(find.byKey(ValueKey(key)));
       await tester.pumpAndSettle();
       expect(
@@ -177,6 +182,6 @@ void main() {
     await tester.pump();
     await tester.pump(const Duration(seconds: 1));
     expect(find.byType(LicensePage), findsOneWidget);
-    expect(find.textContaining('Google ML Kit'), findsWidgets);
+    expect(find.textContaining('PP-OCRv6'), findsWidgets);
   });
 }

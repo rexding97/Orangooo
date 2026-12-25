@@ -1,0 +1,84 @@
+package cn.rexding.tuantuan.ocr
+
+import android.content.Context
+import android.graphics.Bitmap
+import android.graphics.BitmapFactory
+import android.graphics.Matrix
+import android.media.ExifInterface
+import android.os.Handler
+import android.os.Looper
+import java.util.concurrent.Executors
+import java.util.concurrent.TimeUnit
+
+/** 全 App 共用的本机认字：排队在一条后台线程上跑，闲下来就释放内存。 */
+object LocalOcr {
+    private const val IDLE_SECONDS = 60L
+
+    private val main = Handler(Looper.getMainLooper())
+    private val worker = Executors.newSingleThreadScheduledExecutor { r ->
+        Thread(r, "local-ocr").apply { isDaemon = true }
+    }
+    private var engine: OcrEngine? = null
+    private var lastUsed = 0L
+
+    /** 认一个图片文件；[done] 在主线程回调。 */
+    fun recognizeFile(context: Context, path: String, done: (Result<List<OcrBox>>) -> Unit) =
+        submit(context, done) { decode(path) }
+
+    /** 认一张内存里的图；认完由这里回收。 */
+    fun recognizeBitmap(context: Context, bitmap: Bitmap, done: (Result<List<OcrBox>>) -> Unit) =
+        submit(context, done) { bitmap }
+
+    private fun submit(context: Context, done: (Result<List<OcrBox>>) -> Unit, load: () -> Bitmap) {
+        val app = context.applicationContext
+        worker.execute {
+            // 图太大内存不够时抛的是 Error，也要告诉调用方，不能让 App 退出。
+            val result = runCatching {
+                val bitmap = load()
+                try {
+                    val e = engine ?: OcrEngine(asset(app, "det"), asset(app, "rec"), threads()).also { engine = it }
+                    e.recognize(BitmapPixels(bitmap))
+                } finally {
+                    bitmap.recycle()
+                }
+            }
+            lastUsed = System.nanoTime()
+            worker.schedule(::releaseIfIdle, IDLE_SECONDS, TimeUnit.SECONDS)
+            main.post { done(result) }
+        }
+    }
+
+    private fun releaseIfIdle() {
+        if (System.nanoTime() - lastUsed < TimeUnit.SECONDS.toNanos(IDLE_SECONDS)) return
+        engine?.close()
+        engine = null
+    }
+
+    private fun asset(context: Context, name: String) =
+        context.assets.open("ocr/$name.onnx").use { it.readBytes() }
+
+    /** 用一半的核，最多 4 个：再多会用到省电小核，反而拖慢。 */
+    private fun threads() = (Runtime.getRuntime().availableProcessors() / 2).coerceIn(1, 4)
+
+    private fun decode(path: String): Bitmap {
+        val bitmap = BitmapFactory.decodeFile(path) ?: error("无法读取图片")
+        // 相机照片常常是横着存的，靠方向标记转正；截图没有这个标记。
+        val degrees = when (
+            runCatching { ExifInterface(path).getAttributeInt(ExifInterface.TAG_ORIENTATION, 0) }.getOrDefault(0)
+        ) {
+            ExifInterface.ORIENTATION_ROTATE_90 -> 90f
+            ExifInterface.ORIENTATION_ROTATE_180 -> 180f
+            ExifInterface.ORIENTATION_ROTATE_270 -> 270f
+            else -> return bitmap
+        }
+        val turned = Bitmap.createBitmap(bitmap, 0, 0, bitmap.width, bitmap.height, Matrix().apply { postRotate(degrees) }, true)
+        if (turned !== bitmap) bitmap.recycle()
+        return turned
+    }
+
+    private class BitmapPixels(private val bitmap: Bitmap) : OcrPixels {
+        override val width get() = bitmap.width
+        override val height get() = bitmap.height
+        override fun read(x: Int, y: Int, w: Int, h: Int, out: IntArray) = bitmap.getPixels(out, 0, w, x, y, w, h)
+    }
+}

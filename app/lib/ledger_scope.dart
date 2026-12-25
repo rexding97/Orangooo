@@ -151,8 +151,8 @@ class _LedgerScopeState extends State<LedgerScope> with WidgetsBindingObserver {
     final existing = {for (final l in widget.manager.ledgers) l.localId};
     for (final id in _containers.keys.toList()) {
       if (id == _activeId || id == _currentId) continue;
-      // 还有识别中或没确认的 AI 账单，留着，切回来时还在。
-      if (existing.contains(id) && _containers[id]!.read(aiJobsProvider).isNotEmpty) continue;
+      // 还有识别中的，或没能存到本机的 AI 账单，留着，切回来时还在。
+      if (existing.contains(id) && _containers[id]!.read(aiJobsProvider).any((j) => j.active || !j.stored)) continue;
       _containers.remove(id)!.dispose();
     }
   }

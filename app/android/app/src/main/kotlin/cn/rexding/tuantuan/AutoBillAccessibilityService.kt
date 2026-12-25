@@ -28,10 +28,7 @@ import android.widget.ImageView
 import android.widget.LinearLayout
 import android.widget.TextView
 import android.widget.Toast
-import com.google.mlkit.vision.common.InputImage
-import com.google.mlkit.vision.text.TextRecognition
-import com.google.mlkit.vision.text.TextRecognizer
-import com.google.mlkit.vision.text.chinese.ChineseTextRecognizerOptions
+import cn.rexding.tuantuan.ocr.LocalOcr
 import org.json.JSONArray
 import org.json.JSONObject
 import java.io.File
@@ -532,7 +529,7 @@ open class AutoBillAccessibilityService : AccessibilityService() {
          * 是否「仅用本地 OCR」识别页面：默认关闭，即文字优先、OCR 兜底
          * （页面文字能读到时更快，WebView 读不到时自动用本机 OCR）。
          * 开启后不读取页面节点文字，只接收支持应用的窗口事件，
-         * 用无障碍截屏 + 本机 ML Kit OCR 判断账单页面。
+         * 用无障碍截屏 + 本机 OCR 判断账单页面。
          */
         fun isOcrOnly(context: Context): Boolean {
             val prefs = context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
@@ -639,7 +636,6 @@ open class AutoBillAccessibilityService : AccessibilityService() {
     private var lastCollectMaxDepth = 0
     private var lastWindowCount = 0
     private var lastWindowTitles = ""
-    private var ocrRecognizer: TextRecognizer? = null
     private var ocrInFlight = false
     private var lastOcrRequestAt = 0L
     private var ocrScheduleRunnable: Runnable? = null
@@ -734,11 +730,6 @@ open class AutoBillAccessibilityService : AccessibilityService() {
         sampleRunnable = null
         ocrScheduleRunnable?.let { mainHandler.removeCallbacks(it) }
         ocrScheduleRunnable = null
-        try {
-            ocrRecognizer?.close()
-        } catch (_: Exception) {
-        }
-        ocrRecognizer = null
         ocrInFlight = false
         hideOverlay()
         instance = null
@@ -1112,34 +1103,11 @@ open class AutoBillAccessibilityService : AccessibilityService() {
                             src
                         }
                         val prepAt = android.os.SystemClock.uptimeMillis()
-                        try {
-                            val recognizer = ocrRecognizer ?: TextRecognition.getClient(
-                                ChineseTextRecognizerOptions.Builder().build(),
-                            ).also { ocrRecognizer = it }
-                            val image = InputImage.fromBitmap(scaled, 0)
-                            recognizer.process(image)
-                                .addOnSuccessListener { result ->
-                                    val doneAt = android.os.SystemClock.uptimeMillis()
-                                    try {
-                                        scaled.recycle()
-                                    } catch (_: Exception) {
-                                    }
-                                    finishOcrFallback(pkg, activity, baseText, result.text ?: "", requestAt, shotAt, prepAt, doneAt, evalStartedAt, "")
-                                }
-                                .addOnFailureListener { e ->
-                                    val doneAt = android.os.SystemClock.uptimeMillis()
-                                    try {
-                                        scaled.recycle()
-                                    } catch (_: Exception) {
-                                    }
-                                    finishOcrFallback(pkg, activity, baseText, "", requestAt, shotAt, prepAt, doneAt, evalStartedAt, "OCR 异常：${e.javaClass.simpleName}")
-                                }
-                        } catch (e: Exception) {
-                            try {
-                                scaled.recycle()
-                            } catch (_: Exception) {
-                            }
-                            finishOcrFallback(pkg, activity, baseText, "", requestAt, shotAt, prepAt, android.os.SystemClock.uptimeMillis(), evalStartedAt, "OCR 启动异常：${e.javaClass.simpleName}")
+                        LocalOcr.recognizeBitmap(this@AutoBillAccessibilityService, scaled) { r ->
+                            val doneAt = android.os.SystemClock.uptimeMillis()
+                            val text = r.getOrNull()?.joinToString("\n") { it.text } ?: ""
+                            val error = r.exceptionOrNull()?.let { "OCR 异常：${it.javaClass.simpleName}" } ?: ""
+                            finishOcrFallback(pkg, activity, baseText, text, requestAt, shotAt, prepAt, doneAt, evalStartedAt, error)
                         }
                     }
 

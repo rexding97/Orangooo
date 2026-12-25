@@ -58,7 +58,7 @@ void main() {
     expect(s.requests.single.headers.value(HttpHeaders.authorizationHeader), 'Bearer tok');
     final body = jsonDecode(utf8.decode(latin1.encode(s.bodies.single))) as Map;
     expect(body['system'], contains('账单整理助手'));
-    expect(body['user'], allOf(contains('实付 9.9'), contains('138****5678'), isNot(contains('13812345678'))));
+    expect(body['user'], allOf(contains('实付 9.9'), contains('〔手机号 尾号5678〕'), isNot(contains('13812345678'))));
     expect(resp.model, 'deepseek-chat');
     expect(resp.drafts.single.title, '生椰拿铁', reason: '标题不能是店名');
     expect(resp.drafts.single.category, isNull, reason: '名单里没有的分类不要');

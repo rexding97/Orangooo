@@ -7,6 +7,7 @@ import '../../ai/ai_context_builder.dart';
 import '../../ai/ai_draft_resolver.dart';
 import '../../ai/ai_import_api.dart';
 import '../../ai/ai_import_models.dart';
+import '../../ai/ai_private_words.dart';
 import '../../ai/brain/ai_brain.dart';
 import '../../ai/ai_providers.dart';
 import '../../core/theme/app_colors.dart';
@@ -45,6 +46,8 @@ class _AiAdvancedSettingsPageState extends ConsumerState<AiAdvancedSettingsPage>
   final _apiKey = TextEditingController();
   final _model = TextEditingController();
   final _testText = TextEditingController();
+  final _word = TextEditingController();
+  late List<String> _words = AiPrivateWords.load(ref.read(sharedPreferencesProvider));
 
   bool _loading = true;
   String _owner = '';
@@ -66,6 +69,7 @@ class _AiAdvancedSettingsPageState extends ConsumerState<AiAdvancedSettingsPage>
     _apiKey.dispose();
     _model.dispose();
     _testText.dispose();
+    _word.dispose();
     super.dispose();
   }
 
@@ -93,6 +97,40 @@ class _AiAdvancedSettingsPageState extends ConsumerState<AiAdvancedSettingsPage>
     ScaffoldMessenger.of(context)
       ..hideCurrentSnackBar()
       ..showSnackBar(SnackBar(content: Text(text)));
+  }
+
+  Future<void> _addWords() async {
+    // 一次可以粘贴好几个。
+    final added = [
+      for (final w in _word.text.split(RegExp(r'[,，、;；\n]')))
+        if (w.trim().isNotEmpty) w.trim(),
+    ];
+    if (added.isEmpty) return;
+    final saved = await AiPrivateWords.save(ref.read(sharedPreferencesProvider), [
+      ..._words,
+      ...added,
+    ]);
+    if (!mounted) return;
+    final rejected = added.where((w) => !saved.contains(w)).toList();
+    setState(() {
+      _words = saved;
+      _word.text = rejected.join('、');
+    });
+    if (rejected.isNotEmpty) {
+      _snack(
+        saved.length >= AiPrivateWords.maxCount
+            ? '最多 ${AiPrivateWords.maxCount} 个'
+            : '每个词 2～${AiPrivateWords.maxLength} 个字',
+      );
+  }
+  }
+
+  Future<void> _removeWord(String word) async {
+    final saved = await AiPrivateWords.save(
+      ref.read(sharedPreferencesProvider),
+      _words.where((w) => w != word),
+    );
+    if (mounted) setState(() => _words = saved);
   }
 
   AiChannelSettings _channelFromFields() => AiChannelSettings(
@@ -172,6 +210,7 @@ class _AiAdvancedSettingsPageState extends ConsumerState<AiAdvancedSettingsPage>
       if (!channel.isCustom && server == null) return;
       final context = await buildAiImportContext(
         db,
+              privateWords: AiPrivateWords.load(ref.read(sharedPreferencesProvider)),
         myMemberUuid: myMemberUuid,
         ownerUsername: _owner,
         relevantTo: text,
@@ -302,6 +341,45 @@ class _AiAdvancedSettingsPageState extends ConsumerState<AiAdvancedSettingsPage>
                     ],
                   ),
                 ]),
+                aiSettingsSection(c, '遮挡词', [
+                  Text('发给 AI 前换成代号，只存本机。', style: TextStyle(fontSize: 12, color: c.text2)),
+                  if (_words.isNotEmpty) ...[
+                    const SizedBox(height: 8),
+                    Wrap(
+                      spacing: 6,
+                      runSpacing: 2,
+                      children: [
+                        for (final w in _words)
+                          InputChip(
+                            key: ValueKey('ai-private-word-$w'),
+                            label: Text(w),
+                            deleteButtonTooltipMessage: '删除',
+                            onDeleted: () => _removeWord(w),
+                          ),
+                      ],
+                    ),
+                  ],
+                  const SizedBox(height: 4),
+                  Row(
+                    crossAxisAlignment: CrossAxisAlignment.end,
+                    children: [
+                      Expanded(
+                        child: TextField(
+                          key: const ValueKey('ai-private-word-field'),
+                          controller: _word,
+                          decoration: const InputDecoration(hintText: '小区名、公司名'),
+                          onSubmitted: (_) => _addWords(),
+                        ),
+                      ),
+                      const SizedBox(width: 8),
+                      FilledButton(
+                        key: const ValueKey('ai-private-word-add'),
+                        onPressed: _addWords,
+                        child: const Text('添加'),
+                      ),
+                    ],
+                  ),
+                ]),
                 aiSettingsSection(c, '测试一下', [
                   TextField(
                     key: const ValueKey('ai-test-text'),
@@ -365,7 +443,13 @@ class _AiAdvancedSettingsPageState extends ConsumerState<AiAdvancedSettingsPage>
                               crossAxisAlignment: CrossAxisAlignment.start,
                               children: [
                                 Text(
-                                  '${_actionLabels[log.name] ?? log.name} · ${switch (log.status) { 'done' => '已执行', 'undone' => '已撤销', 'failed' => '失败', 'pending' => '待确认', _ => log.status }}',
+                                  '${_actionLabels[log.name] ?? log.name} · ${switch (log.status) {
+                                    'done' => '已执行',
+                                    'undone' => '已撤销',
+                                    'failed' => '失败',
+                                    'pending' => '待确认',
+                                    _ => log.status,
+                                  }}',
                                   style: TextStyle(fontSize: 12, fontWeight: FontWeight.w700, color: c.text),
                                 ),
                                 Text(

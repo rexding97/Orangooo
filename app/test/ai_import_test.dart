@@ -31,6 +31,7 @@ import 'package:chengtuan_ledger/data/repositories/refund_repository.dart';
 import 'package:chengtuan_ledger/data/repositories/tag_repository.dart';
 import 'package:chengtuan_ledger/data/seed/seed_data.dart';
 import 'package:chengtuan_ledger/features/add_bill/add_bill_page.dart';
+import 'package:chengtuan_ledger/features/bill_detail/duplicate_bills.dart';
 import 'package:chengtuan_ledger/features/categories/category_grid_picker.dart';
 import 'package:chengtuan_ledger/ai/ai_preferences.dart';
 import 'package:chengtuan_ledger/features/bill_detail/bill_detail_page.dart';
@@ -328,7 +329,7 @@ Future<int> _addBill(
 Future<void> _waitAddBill(WidgetTester tester) async {
   await _pumpUntil(
     tester,
-    () => find.byKey(const ValueKey('add-bill-prefill-notice')).evaluate().isNotEmpty,
+    () => find.byType(AddBillPage).evaluate().isNotEmpty,
   );
   await tester.pump(const Duration(milliseconds: 400));
   await tester.runAsync(() => Future<void>.delayed(const Duration(milliseconds: 50)));
@@ -336,7 +337,10 @@ Future<void> _waitAddBill(WidgetTester tester) async {
 }
 
 Future<void> _tapAddBillSave(WidgetTester tester) async {
-  await tester.tap(find.text('保存'));
+  final bottom = find.byKey(const ValueKey('add-bill-confirm'));
+  // 键盘收起时只有底部的保存按钮，打开时只有右上角的。
+  expect(find.text('保存'), bottom.evaluate().isEmpty ? findsOneWidget : findsNothing);
+  await tester.tap(bottom.evaluate().isEmpty ? find.text('保存') : bottom);
   await _pumpUntil(tester, () => find.byType(AddBillPage).evaluate().isEmpty);
 }
 
@@ -981,8 +985,7 @@ void main() {
     expect(h.api.lastContext!['mode'], 'auto');
     expect(h.picker.lastLimit, 30);
     // 识别好后直接打开「记一笔」：金额、标题、备注、图片都填好，核对后点保存。
-    expect(find.byKey(const ValueKey('add-bill-prefill-notice')), findsOneWidget);
-    expect(find.textContaining('AI 已经帮你填好了'), findsOneWidget);
+    expect(find.byType(DuplicateBills), findsNothing, reason: '没有异常就不提示');
     expect(find.textContaining('59.9'), findsWidgets);
     expect(tester.widget<TextField>(find.byKey(const ValueKey('add-bill-title-field'))).controller!.text, '加厚连帽卫衣');
     final noteText = tester.widget<TextField>(find.byKey(const ValueKey('add-bill-note-field'))).controller!.text;
@@ -1105,6 +1108,10 @@ void main() {
       prepare: (db, paths) async {
         await _addBill(db, merchant: '示例茶叶铺', title: '茉莉花茶', cents: 2680, categoryName: '奶茶', accountName: '微信支付', occurredAt: DateTime(2026, 11, 24, 16, 40));
         await _addBill(db, merchant: '食堂', cents: 1800, categoryName: '奶茶', accountName: '微信支付', occurredAt: DateTime(2026, 11, 24, 19, 0));
+        // 同一天还有三笔金额一样的：相似账单可以有好几笔。
+        for (final hour in [9, 20, 15]) {
+          await _addBill(db, merchant: '茶摊', title: '$hour 点的茶', cents: 2680, categoryName: '奶茶', accountName: '微信支付', occurredAt: DateTime(2026, 11, 24, hour));
+        }
       },
     );
     await tester.tap(find.byKey(const ValueKey('home-ai-button')));
@@ -1113,8 +1120,20 @@ void main() {
 
     // 第 0 条：金额和时间都一样 → 强重复，默认不保存。
     expect(find.byKey(const ValueKey('ai-dup-0')), findsOneWidget);
-    expect(tester.widget<Text>(find.byKey(const ValueKey('ai-dup-text-0'))).data, contains('茉莉花茶'));
+    expect(find.descendant(of: find.byKey(const ValueKey('ai-dup-0')), matching: find.text('茉莉花茶')), findsOneWidget);
     expect(tester.widget<Switch>(find.byKey(const ValueKey('ai-dup-skip-0'))).value, isTrue);
+    // 一共 4 笔相似：最像的两笔直接列出（时间近的在前），其余点开看。
+    expect(find.descendant(of: find.byKey(const ValueKey('ai-dup-0')), matching: find.text('15 点的茶')), findsOneWidget);
+    expect(find.text('20 点的茶'), findsNothing);
+    expect(find.text('还有 2 笔'), findsOneWidget);
+    await _ensureAiVisible(tester, find.byKey(const ValueKey('duplicate-bills-all')));
+    await tester.tap(find.byKey(const ValueKey('duplicate-bills-all')));
+    await _pumpUntil(tester, () => find.text('20 点的茶').evaluate().isNotEmpty);
+    await tester.pumpAndSettle();
+    expect(find.text('相似的 4 笔'), findsOneWidget);
+    await tester.tapAt(const Offset(195, 30));
+    await tester.pumpAndSettle();
+    expect(find.byKey(const ValueKey('bill-peek')), findsNothing);
     // 第 1 条：同一天同金额 → 只提醒，默认保存。
     await tester.tap(find.byKey(const ValueKey('ai-draft-tab-1')));
     await tester.pumpAndSettle();
@@ -1124,13 +1143,13 @@ void main() {
     await tester.tap(find.byKey(const ValueKey('ai-draft-tab-2')));
     await tester.pumpAndSettle();
     expect(find.byKey(const ValueKey('ai-dup-2')), findsNothing);
-    expect(find.textContaining('1 条疑似重复的不会保存'), findsOneWidget);
+    expect(find.textContaining('1 笔重复，不保存'), findsOneWidget);
 
     await tester.tap(find.byKey(const ValueKey('ai-save-button')));
     await _pumpUntil(tester, () => find.textContaining('已导入 2 条账单').evaluate().isNotEmpty);
     expect(find.textContaining('1 条重复未保存'), findsOneWidget);
     var bills = await tester.runAsync(() => h.db.select(h.db.bills).get());
-    expect(bills!.where((b) => b.amount == 2680).length, 1, reason: '重复的那笔没有再存一次');
+    expect(bills!.where((b) => b.amount == 2680).length, 4, reason: '重复的那笔没有再存一次');
     expect(bills.where((b) => b.amount == 1800).length, 2);
 
     // 再导入同一张豆浆截图（金额 AI 认错了、时间也没认出）→ 按图片识别为重复。
@@ -1149,8 +1168,17 @@ void main() {
     await tester.tap(find.byKey(const ValueKey('home-ai-button')));
     await _waitAddBill(tester);
     // 单笔：记一笔页面顶部醒目提示可能重复；选「放弃」就不保存，任务也移除。
-    expect(find.textContaining('这笔可能已经记过了'), findsOneWidget);
-    expect(find.textContaining('同一张截图已经记过'), findsOneWidget);
+    expect(find.textContaining('同一张截图', findRichText: true), findsOneWidget);
+    // 不离开这一页就能看到已经记过的那笔。
+    final soyBill = bills.firstWhere((b) => b.amount == 700).id;
+    await tester.tap(find.byKey(ValueKey('duplicate-bill-$soyBill')));
+    await _pumpUntil(tester, () => find.byKey(ValueKey('bill-peek-$soyBill')).evaluate().isNotEmpty);
+    await tester.pumpAndSettle();
+    expect(find.byKey(ValueKey('bill-peek-image-$soyBill-0')), findsOneWidget);
+    expect(find.byType(AddBillPage), findsOneWidget);
+    await tester.tapAt(const Offset(195, 60));
+    await tester.pumpAndSettle();
+    expect(find.byKey(const ValueKey('bill-peek')), findsNothing);
     await tester.tap(find.byTooltip('关闭'));
     await tester.pumpAndSettle();
     await tester.tap(find.byKey(const ValueKey('add-bill-discard')));
@@ -1405,7 +1433,7 @@ void main() {
         unassignedImageIndexes: const [],
       );
 
-  testWidgets('AI 误拆成两笔：点「其实是同一笔」重新识别，直接进确认页', (tester) async {
+  testWidgets('AI 误拆成两笔：点「合成一笔」重新识别，直接进确认页', (tester) async {
     final h = await _pumpAiApp(
       tester,
       demoImages: const [1, 2],
@@ -1516,7 +1544,7 @@ void main() {
     final traffic = cats.firstWhere((c) => c.name == '交通' && c.parentId == null);
     await tester.tap(find.text('交通'));
     await tester.pumpAndSettle();
-    expect(find.text('没问题，记下这笔'), findsOneWidget);
+    expect(find.text('记下这笔'), findsOneWidget);
     await tester.tap(find.byKey(const ValueKey('add-bill-confirm')));
     await _pumpUntil(tester, () => find.byType(AddBillPage).evaluate().isEmpty);
     expect((await h.db.select(h.db.bills).get()).single.categoryId, traffic.id);

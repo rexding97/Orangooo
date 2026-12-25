@@ -2,10 +2,10 @@ import 'package:drift/drift.dart';
 
 import '../data/database/app_database.dart';
 import '../data/database/tables.dart';
-import 'desensitize.dart';
 import 'ai_preferences.dart';
 import 'ai_relevance.dart';
 import 'ai_time.dart';
+import 'brain/privacy_mask.dart';
 
 /// 每次最多带几条以前的相似账单。
 const _maxHints = 8;
@@ -16,8 +16,11 @@ const _maxHints = 8;
 /// 未停用的账户（含类型和备注）、用户的要求和规则，以及和 [relevantTo]
 /// （截图 OCR 文字 / 用户的话）相似的几条历史账单 hints。
 /// 「AI 记忆」关掉、或 [relevantTo] 为空时不带任何历史账单。
+///
+/// 这里都是原文，由 `ai_brain.dart` 发送前统一遮挡；[privateWords] 只给遮挡用，不会写进提示词。
 Future<Map<String, dynamic>> buildAiImportContext(
   AppDatabase db, {
+  required List<String> privateWords,
   DateTime? now,
   String? myMemberUuid,
   String? ownerUsername,
@@ -110,8 +113,7 @@ Future<Map<String, dynamic>> buildAiImportContext(
       {
         'name': a.name,
         'kind': a.kind.name,
-        if (a.note.trim().isNotEmpty) 'note': desensitizeText(a.note.trim()),
-      },
+        if (a.note.trim().isNotEmpty) 'note': a.note.trim()},
   ];
 
   final ledgerRows = await (db.select(db.ledgers)
@@ -187,12 +189,12 @@ Future<Map<String, dynamic>> buildAiImportContext(
   final hints = [
     for (final bill in hintBills)
       {
-        'title': desensitizeText(bill.title.trim()),
+        'title': bill.title.trim(),
         'note': _clip(
-          desensitizeText([
+          [
             if (bill.merchant.trim().isNotEmpty) bill.merchant.trim(),
             if (bill.note.trim().isNotEmpty) bill.note.trim(),
-          ].join(' ')),
+          ].join(' '),
           200,
         ),
         'category': categoryPath(bill.categoryId),
@@ -213,6 +215,7 @@ Future<Map<String, dynamic>> buildAiImportContext(
     'tags': tagTree,
     'accounts': accountsJson,
     'hints': hints,
+    if (privateWords.isNotEmpty) PrivacyMask.privateWordsKey: privateWords,
   };
   if (ledgerRows.isNotEmpty) {
     final ai = await prefs.buildAiContext(

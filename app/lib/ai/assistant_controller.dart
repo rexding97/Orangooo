@@ -19,12 +19,12 @@ import 'ai_draft_resolver.dart';
 import 'ai_duplicate_checker.dart';
 import 'ai_import_job.dart';
 import 'ai_import_models.dart';
+import 'ai_private_words.dart';
 import 'ai_server.dart';
 import 'ai_reflection.dart';
 import 'assistant_api.dart';
 import 'assistant_bill_set.dart';
 import 'assistant_messages.dart';
-import 'desensitize.dart';
 import 'import/import_file.dart';
 import 'import/import_file_picker.dart';
 import 'import/import_workspace.dart';
@@ -395,6 +395,7 @@ class AssistantController extends Notifier<List<AssistantMessage>> {
       final identity = ref.read(ledgerIdentityProvider);
       final context = await buildAiImportContext(
         db,
+        privateWords: AiPrivateWords.load(ref.read(sharedPreferencesProvider)),
         myMemberUuid: identity.memberUuid,
         ownerUsername: identity.ownerKey,
         relevantTo: _recentUserText(reply, userText),
@@ -634,7 +635,7 @@ class AssistantController extends Notifier<List<AssistantMessage>> {
           }
           try {
             final obs = await executor.runRead(action);
-            observations.add(desensitizeJsonMap(obs.toJson()));
+            observations.add(obs.toJson());
           } on AgentActionException catch (e) {
             observations.add({
               'action': action.name,
@@ -744,7 +745,7 @@ class AssistantController extends Notifier<List<AssistantMessage>> {
   }
 
   Future<void> _checkDuplicate(AiDraftState d) async {
-    d.duplicate = await findDuplicateBill(
+    d.duplicates = await findDuplicateBills(
       _db,
       type: d.type == 'income' ? BillType.income : BillType.expense,
       amountCents: d.amountCents,

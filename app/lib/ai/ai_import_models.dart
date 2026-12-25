@@ -1,6 +1,7 @@
 import 'dart:typed_data';
 
 import 'ai_time.dart';
+import 'brain/amount_check.dart';
 
 /// 规整 AI 识别出的优惠：保证 原价 = 实付 + 优惠，且只有支出才有优惠。
 ({int originalCents, int discountCents}) normalizeAiDiscount({
@@ -81,6 +82,7 @@ class AiRecognizeDraft {
     this.refundOf,
     this.confidence,
     this.reason = '',
+    this.amountCheck,
   });
 
   final String type;
@@ -107,6 +109,9 @@ class AiRecognizeDraft {
   final int? refundOf;
   final double? confidence;
   final String reason;
+
+  /// 金额核对结果；没有截图文字可核对时为 null。
+  final AmountCheck? amountCheck;
 
   factory AiRecognizeDraft.fromJson(Map<String, dynamic> json) {
     final rawType = (json['type'] ?? 'expense').toString();
@@ -149,6 +154,7 @@ class AiRecognizeDraft {
       refundOf: (json['refund_of'] as num?)?.toInt(),
       confidence: (json['confidence'] as num?)?.toDouble(),
       reason: (json['reason'] ?? '').toString(),
+      amountCheck: AmountCheck.fromJson(json['amount_check']),
     );
   }
 }
@@ -182,6 +188,7 @@ List<AiRecognizeDraft> foldSameOrderRefunds(List<AiRecognizeDraft> drafts) {
       imageIndexes: {...d.imageIndexes, for (final r in refunds) ...r.imageIndexes}.toList(),
       confidence: d.confidence,
       reason: d.reason,
+      amountCheck: d.amountCheck,
     ),
   ];
 }
@@ -193,10 +200,18 @@ class AiRecognizeResponse {
     required this.unassignedImageIndexes,
     this.model = '',
     this.elapsedMs = 0,
+    this.zeroAmountDrafts = 0,
+    this.sent = const [],
   });
 
   final List<AiOcrImageInfo> images;
   final List<AiRecognizeDraft> drafts;
+
+  /// AI 认出了账单但没认出金额、因此没有生成草稿的笔数，要告诉用户。
+  final int zeroAmountDrafts;
+
+  /// 实际发给 AI 的截图文字（已遮挡），一张图一段，给用户查看用；不写日志、不上传。
+  final List<String> sent;
   final List<int> unassignedImageIndexes;
   final String model;
   final int elapsedMs;
@@ -218,6 +233,8 @@ class AiRecognizeResponse {
       ],
       model: (json['model'] ?? '').toString(),
       elapsedMs: (json['elapsed_ms'] as num?)?.toInt() ?? 0,
+      zeroAmountDrafts: (json['zero_amount_drafts'] as num?)?.toInt() ?? 0,
+      sent: [for (final t in json['sent'] as List? ?? const []) '$t'],
     );
   }
 }

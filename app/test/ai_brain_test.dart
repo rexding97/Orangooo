@@ -35,14 +35,15 @@ class _FlakyModel extends FakeModel {
   Future<String> complete(String systemPrompt, String userPrompt) async => answers.removeAt(0);
 }
 
-/// `ai_brain_golden.json` 由搬家前的服务端代码生成：App 拼出的提示词和检查结果要和它一致。
+/// `ai_brain_golden.json` 最初由搬家前的服务端代码生成，加了行号、代号后按 App 的输出更新过：
+/// 改动提示词时它会报不一致，确认差异是有意的再更新。
 void main() {
   final golden =
       jsonDecode(File('test/fixtures/ai_brain_golden.json').readAsStringSync()) as Map<String, dynamic>;
   final context = golden['context'] as Map<String, dynamic>;
   final texts = (golden['texts'] as List).cast<String>();
 
-  test('识别提示词和原来服务端的一致', () {
+  test('识别提示词和样本一致', () {
     final want = golden['recognize'] as Map<String, dynamic>;
     for (final mode in ['single', 'auto', 'batch']) {
       expect(buildRecognizePrompt({...context, 'mode': mode}, texts), want[mode], reason: mode);
@@ -50,7 +51,7 @@ void main() {
     expect(buildRecognizePrompt({'today': '2026-12-19', 'me': '我'}, ['a']), want['plain']);
   });
 
-  test('教规则、每日总结提示词和原来服务端的一致', () {
+  test('教规则、每日总结提示词和样本一致', () {
     expect(buildRuleProposePrompt(context, '以后奶茶归饮品 13812345678'), golden['rule']);
     expect(
       buildReflectPrompt(context, (golden['changes'] as List).cast<Map<String, dynamic>>(), ['旧经验']),
@@ -58,7 +59,7 @@ void main() {
     );
   });
 
-  test('助手提示词和原来服务端的一致，太长的查询结果同样精简', () {
+  test('助手提示词和样本一致，太长的查询结果同样精简', () {
     final got = buildAssistantPrompt(
       context,
       [for (final m in golden['messages'] as List) Map<String, String>.from(m as Map)],
@@ -75,13 +76,18 @@ void main() {
     }
   });
 
-  test('识别结果的检查和原来服务端的一致', () {
+  test('识别结果的检查和样本一致', () {
     for (final c in (golden['validate'] as List).cast<Map<String, dynamic>>()) {
       final got = validateRecognizeOutput(
         decodeModelJson(c['Output'] as String),
         {...context, 'mode': c['Mode'], 'ai': {...context['ai'] as Map, 'level': c['Level']}},
         texts,
       );
+      // 金额核对是后加的，另有测试。
+      got.remove('zero_amount_drafts');
+      for (final d in got['drafts'] as List) {
+        (d as Map).remove('amount_check');
+      }
       expect(
         jsonDecode(jsonEncode(got)),
         c['Want'],

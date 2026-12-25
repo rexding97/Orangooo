@@ -1151,7 +1151,10 @@ class JsRuntime {
   /// 打印用：Map / Set 也看得到内容。
   String _show(Object? v) => switch (v) {
     String() => v,
-    JsMap() => 'Map(${v.map.length}) ${_json([for (final e in v.map.entries) <Object?>[e.key, e.value]])}',
+    JsMap() =>
+      'Map(${v.map.length}) ${_json([
+        for (final e in v.map.entries) <Object?>[e.key, e.value],
+      ])}',
     JsSet() => 'Set(${v.set.length}) ${_json(v.set.toList())}',
     List<Object?>() || Map<String, Object?>() => _json(v),
     _ => text(v),

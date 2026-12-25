@@ -63,5 +63,10 @@ flutter {
 }
 
 dependencies {
-    implementation("com.google.mlkit:text-recognition-chinese:16.0.1")
+    // 不要升到 1.29 及以后：从那版起它会在 App 启动时收集设备信息发给微软（TelemetryInitializer）。
+    implementation("com.microsoft.onnxruntime:onnxruntime-android:1.28.0")
+
+    testImplementation("junit:junit:4.13.2")
+    // 电脑上跑识别测试用的本机库，不进安装包。
+    testImplementation("com.microsoft.onnxruntime:onnxruntime:1.28.0")
 }

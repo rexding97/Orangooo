@@ -1,6 +1,7 @@
 import 'dart:convert';
 
 import '../ai_import_models.dart';
+import 'amount_check.dart';
 import 'user_prompts.dart';
 
 /// 检查并修正模型的输出：编出来的名称、不合理的金额、越界的图片都在这里挡掉。
@@ -156,16 +157,28 @@ Map<String, dynamic> validateRecognizeOutput(
   final drafts = <Map<String, dynamic>>[];
   final refundOf = <int?>[];
   final newIndex = <int, int>{};
+  var zeroAmount = 0;
   final raw = _list(model['drafts']);
   for (var i = 0; i < raw.length; i++) {
     final d = raw[i];
     if (d is! Map) continue;
     final type = _str(d['type']).toLowerCase();
     final amount = _cents(d['amount_cents']);
-    if (!const {'expense', 'income', 'refund'}.contains(type) || amount <= 0) continue;
+    if (!const {'expense', 'income', 'refund'}.contains(type)) continue;
+    if (amount <= 0) {
+      zeroAmount++;
+      continue;
+    }
     final expense = type == 'expense';
     var original = expense ? _cents(d['original_amount_cents']) : 0;
     var discount = expense ? _cents(d['discount_cents']) : 0;
+    // 核对要用模型原样报的数，下面一凑平就看不出对不对得上了。
+    final reported = _Reported(
+      original: original,
+      discount: discount,
+      lines: parseLineRefs(d['amount_lines']),
+      doubts: clipRunes(_str(d['amount_doubts']), 60),
+    );
     if (original > amount) {
       discount = original - amount;
     } else if (discount > 0 && original <= 0) {
@@ -200,6 +213,7 @@ Map<String, dynamic> validateRecognizeOutput(
       'refund_of': null,
       'confidence': confidence.isFinite ? confidence.clamp(0.0, 1.0) : 0.0,
       'reason': _str(d['reason']),
+      _reportedKey: reported,
     });
   }
   for (var i = 0; i < drafts.length; i++) {
@@ -224,7 +238,27 @@ Map<String, dynamic> validateRecognizeOutput(
         ..['note'] = clipRunes((d['note'] as String).split(RegExp(r'[\r\n]')).first.trim(), 40);
     }
   }
+  final checker = texts.any((t) => t.trim().isNotEmpty) ? AmountChecker(texts) : null;
+  for (final d in out) {
+    final reported = d.remove(_reportedKey) as _Reported;
+    if (checker == null) continue;
+    final simple = context['ai'] is Map && aiLevel((context['ai'] as Map)['level']) == 'simple';
+    d['amount_check'] = checker
+        .check(
+          amount: d['amount_cents'] as int,
+          // 极简档不记优惠，也就不提醒优惠对不上。
+          original: simple ? 0 : reported.original,
+          discount: simple ? 0 : reported.discount,
+          amountLines: reported.lines,
+          images: d['image_indexes'] as List<int>,
+          onlyDraft: out.length == 1,
+          mergedAmounts: reported.merged,
+          doubts: reported.doubts,
+        )
+        .toJson();
+  }
   return {
+    if (zeroAmount > 0) 'zero_amount_drafts': zeroAmount,
     'images': [
       for (var i = 0; i < count; i++)
         {
@@ -236,6 +270,33 @@ Map<String, dynamic> validateRecognizeOutput(
     'drafts': out,
     'unassigned_image_indexes': unassigned,
   };
+}
+
+const _reportedKey = '_reported';
+
+/// 模型原样报的数，只在核对金额时用。
+class _Reported {
+  const _Reported({
+    required this.original,
+    required this.discount,
+    required this.lines,
+    required this.doubts,
+    this.merged = const [],
+  });
+
+  final int original;
+  final int discount;
+  final List<LineRef> lines;
+  final String doubts;
+  final List<int> merged;
+
+  _Reported withMerged(List<int> amounts) => _Reported(
+    original: original,
+    discount: discount,
+    lines: lines,
+    doubts: doubts,
+    merged: amounts,
+  );
 }
 
 /// 用户说了是同一笔，模型还是拆成几条：以第一条非退款的为主合并。
@@ -254,6 +315,10 @@ Map<String, dynamic> _mergeIntoOne(List<Map<String, dynamic>> drafts, List<int> 
     for (final d in [out, ...others]) ...d['image_indexes'] as List<int>,
     ...unassigned,
   }.toList();
+  out[_reportedKey] = (out[_reportedKey] as _Reported).withMerged([
+    for (final d in others)
+      if (d['type'] != 'refund') d['amount_cents'] as int,
+  ]);
   out['note'] = lines.values.join('\n');
   out['tags'] = {for (final d in [out, ...others]) ...d['tags'] as List<String>}.toList();
   for (final d in others) {

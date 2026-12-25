@@ -2,10 +2,24 @@ import '../ai_import_models.dart';
 import '../assistant_api.dart';
 import 'ai_model.dart';
 import 'model_output.dart';
+import 'privacy_mask.dart';
 import 'system_prompts.dart';
 import 'user_prompts.dart';
 
 /// 所有 AI 能力的入口。用家里的服务器还是自己的渠道，只是换一个 [AiModel]。
+
+/// 所有发给 AI 的内容都从这里出去：遮住身份信息，回答一到手就换回原文，后面的代码只见到真名。
+Future<({Map<String, dynamic> out, String sent})> _ask(
+  AiModel model,
+  Map<String, dynamic> context,
+  String system,
+  String Function(PrivacyMask mask) buildPrompt,
+) async {
+  final mask = PrivacyMask.of(context);
+  final user = buildPrompt(mask);
+  final raw = await model.complete(mask.used ? '$system$privacyPromptNote' : system, user);
+  return (out: mask.restore(decodeModelJson(raw)) as Map<String, dynamic>, sent: user);
+}
 
 /// 识别截图文字。模型答不好时把文字带在错误里，用户可以查看原文。
 Future<AiRecognizeResponse> recognizeTexts(
@@ -15,10 +29,15 @@ Future<AiRecognizeResponse> recognizeTexts(
 }) async {
   if (texts.isEmpty) throw const AiImportException('没有可识别的文字', code: 'no_text');
   try {
-    final raw = await model.complete(recognizeSystemPrompt, buildRecognizePrompt(context, texts));
+    final (:out, :sent) = await _ask(
+      model,
+      context,
+      recognizeSystemPrompt,
+      (mask) => buildRecognizePrompt(context, texts, privacy: mask));
     return AiRecognizeResponse.fromJson({
-      ...validateRecognizeOutput(decodeModelJson(raw), context, texts),
+      ...validateRecognizeOutput(out, context, texts),
       'model': model.name,
+      'sent': sentScreenshotTexts(sent),
     });
   } on AiImportException catch (e) {
     if (e.code != 'llm_failed') rethrow;
@@ -44,9 +63,13 @@ Future<Map<String, dynamic>> proposeRules(
   AiModel model, {
   required Map<String, dynamic> context,
   required String message,
-}) async => decodeModelJson(
-  await model.complete(ruleProposeSystemPrompt, buildRuleProposePrompt(context, message)),
-);
+}) async => (
+  await _ask(
+  model,
+  context,
+  ruleProposeSystemPrompt,
+  (mask) => buildRuleProposePrompt(context, message, privacy: mask),
+)).out;
 
 /// 每日总结；输出还要经 `sanitizeAiRules` 清洗。
 Future<Map<String, dynamic>> reflectOnChanges(
@@ -55,8 +78,11 @@ Future<Map<String, dynamic>> reflectOnChanges(
   required List<Map<String, dynamic>> changes,
   required List<String> forgotten,
 }) async {
-  final out = decodeModelJson(
-    await model.complete(reflectSystemPrompt, buildReflectPrompt(context, changes, forgotten)),
+  final (:out, sent: _) = await _ask(
+    model,
+    context,
+    reflectSystemPrompt,
+    (mask) => buildReflectPrompt(context, changes, forgotten, privacy: mask),
   );
   // 只允许删自动总结的经验，用户自己教的规则不能动。
   final ai = context['ai'];
@@ -81,8 +107,11 @@ Future<AgentTurn> assistantTurn(
   bool withFile = false,
 }) async {
   final system = withFile ? '$assistantSystemPrompt$importSystemPrompt' : assistantSystemPrompt;
-  final user = buildAssistantPrompt(context, messages, observations);
-  Future<Map<String, dynamic>> ask() async => decodeModelJson(await model.complete(system, user));
+  Future<Map<String, dynamic>> ask() async => (await _ask(
+    model,
+    context,
+    system,
+    (mask) => buildAssistantPrompt(context, messages, observations, privacy: mask))).out;
   Map<String, dynamic> out;
   try {
     out = await ask();

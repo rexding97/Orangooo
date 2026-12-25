@@ -215,7 +215,7 @@ class _AboutPageState extends ConsumerState<AboutPage> {
                           applicationName: '橙团记账',
                           applicationVersion: info.fullLabel,
                           applicationIcon: const Padding(padding: EdgeInsets.all(8), child: ChengtuanLogo(size: 56)),
-                          applicationLegalese: '文字识别使用 Google ML Kit，它不是开源组件，适用 Google 的条款。',
+                          applicationLegalese: '文字识别使用百度 PP-OCRv6 模型（Apache-2.0）和 ONNX Runtime（MIT）。配对扫码使用 Google ML Kit，它不是开源组件，适用 Google 的条款。',
                         ),
                       ),
                     ],
@@ -449,8 +449,8 @@ class _DataFacts extends StatelessWidget {
   static const _facts = [
     (Icons.smartphone_rounded, '账本存在这台手机上。用服务器同步后，才会传到你登录的那台服务器。'),
     (Icons.image_search_rounded, '截图先在手机上认成文字。认不出来时，可能会传到你登录的服务器再认一次，图片不会发给 AI。'),
-    (Icons.visibility_off_outlined, '发给 AI 之前，会遮住手机号、卡号、订单号和详细地址。这是按规则识别的，可能有遗漏。'),
-    (Icons.bar_chart_rounded, '橙团没有广告，也不收集你的使用数据。文字识别用的 Google ML Kit 会向 Google 发送设备型号、用时这类统计，不含图片和认出的文字。'),
+    (Icons.visibility_off_outlined, '发给 AI 之前，会遮住手机号、订单号、收货信息这些记账用不到的内容，家人名字和打车地点换成代号。这是按规则识别的，可能有遗漏；买了什么、花了多少会照常发送。'),
+    (Icons.bar_chart_rounded, '橙团没有广告，也不收集你的使用数据。截图认字全在手机上完成，不联网。只有配对扫码用的 Google ML Kit 会向 Google 发送设备型号、用时这类统计，不含画面内容。'),
   ];
 
   @override

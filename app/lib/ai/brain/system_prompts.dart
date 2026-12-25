@@ -10,7 +10,9 @@ const recognizeSystemPrompt = r'''
 规则：
 1. images：为每张图片给出 kind，只能是 payment（支付/账单截图）、order（订单详情）、refund（退款截图）、product_photo（晒图/实物）、receipt（小票照片）、other。必须覆盖 0 到 N-1 的每个 index。
 2. drafts：每笔交易一条。type 只能是 expense、income、refund。amount_cents 是「实付/实际支付」金额（优惠后），单位是分，必须是大于 0 的整数（例如 23.50 元写 2350）。
-   如果截图里出现了优惠信息（例如商品总价/原价、店铺优惠/官方立减/单品直降/平台优惠/优惠券/红包等合计优惠、实付款/实付价），必须同时识别并填写 original_amount_cents（优惠前原价，分）和 discount_cents（优惠金额，分）；没有优惠信息时两个都填 0。必须满足 original_amount_cents = amount_cents + discount_cents：只看到原价和实付时 discount_cents = 原价 − 实付；只看到原价和优惠时 amount_cents = 原价 − 优惠。refund 和 income 没有优惠时两个都填 0。
+   如果截图里出现了优惠信息（例如商品总价/原价、店铺优惠/官方立减/单品直降/平台优惠/优惠券/红包等合计优惠、实付款/实付价），必须同时识别并填写 original_amount_cents（优惠前原价，分）和 discount_cents（优惠金额，分）；没有优惠信息时两个都填 0。三个数各照截图原样抄，对不上也不许改成对得上（手机会核对）；截图没写的那个填 0，只有没写实付时才用 原价 − 优惠 算出 amount_cents。refund 和 income 没有优惠时两个都填 0。
+   amount_lines 写 amount_cents 的依据在哪一行，照抄行首的行号，例如 ["0:14"]；几张图或几行加起来才是这笔的总额时，把参与相加的每一行都写上；用 原价 − 优惠 算出来的，写这两行。找不到依据就填空数组，不要编。
+   amount_doubts：觉得金额可能认错或取错时，用一句不超过 40 字的话说明疑点（例如「小计 58.00，实付却是 5.80」），没有就填空字符串。几笔相加、合并成一笔不算疑点。只提出疑点，不要自己改数字。
 3. 同一笔交易的支付截图、订单详情、商品晒图应归入同一个 draft；image_indexes 按建议展示顺序排列：支付/退款截图在前、订单详情其次、商品图/晒图在后。一张截图里有多笔交易就拆成多条 draft。
 4. category、tags、account、member 只能从用户消息给出的列表中选择：category 必须是给定的一级分类名或「一级/二级」，否则用 null；tags 只能取已有标签名，可以是空数组；account 只能取给定账户名，否则用 null；member 只能取给定成员名，识别不出用 null；不要发明新名称。付款方式写「零钱/零钱通」就是微信账户，写「花呗/余额宝」就是支付宝账户。
 5. occurred_at：从截图识别日期时间，用带时区的 ISO-8601（例如 2026-12-18T19:42:00+08:00）；识别不到就填 null。截图里没有年份时按「今天」推断。

@@ -2,20 +2,39 @@ import 'dart:io';
 
 import 'package:flutter/services.dart';
 
-/// 本地中文 OCR（Android ML Kit；复用已安装的 text-recognition-chinese）。
-/// 其他平台或初始化失败时返回 null，调用方回退到服务端 OCR / 提示不可用。
+/// 截图上的一行字，和它在原图里的位置（像素）。
+class OcrRow {
+  const OcrRow(this.text, this.box);
+
+  final String text;
+  final Rect box;
+}
+
+/// 本机中文认字（Android，PP-OCRv6，图片不出手机）。
+/// 其他平台或初始化失败时返回 null，调用方回退到服务端认字 / 提示不可用。
 class LocalOcrService {
   const LocalOcrService._();
 
   static const MethodChannel _channel = MethodChannel('cn.rexding.chengtuan/ocr');
 
-  static Future<String?> recognizeText(String path) async {
+  /// 从上到下一行一个；第 n 个就是发给 AI 时的第 n 行。
+  static Future<List<OcrRow>?> recognize(String path) async {
     if (!Platform.isAndroid) return null;
     try {
-      final text = await _channel.invokeMethod<String>('recognizeText', path);
-      return text ?? '';
+      return parseRows(await _channel.invokeListMethod<Object?>('recognizeText', path));
     } catch (_) {
       return null;
     }
   }
+
+  static List<OcrRow> parseRows(List<Object?>? raw) => [
+    for (final r in raw ?? const [])
+      if (r case {
+        'text': final String text,
+        'box': [final int l, final int t, final int r, final int b],
+      })
+        // 文字里混进换行或空行会让行号错位。
+        if (text.replaceAll('\n', ' ').trim() case final line when line.isNotEmpty)
+          OcrRow(line, Rect.fromLTRB(l.toDouble(), t.toDouble(), r.toDouble(), b.toDouble())),
+  ];
 }

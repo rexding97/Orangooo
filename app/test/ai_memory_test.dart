@@ -14,6 +14,7 @@ import 'package:chengtuan_ledger/ai/ai_import_models.dart';
 import 'package:chengtuan_ledger/ai/ai_preferences.dart';
 import 'package:chengtuan_ledger/ai/ai_reflection.dart';
 import 'package:chengtuan_ledger/ai/assistant_api.dart';
+import 'package:chengtuan_ledger/ai/brain/user_prompts.dart';
 import 'package:chengtuan_ledger/core/theme/theme_controller.dart';
 import 'package:chengtuan_ledger/data/database/app_database.dart';
 import 'package:chengtuan_ledger/data/database/tables.dart';
@@ -268,7 +269,7 @@ void main() {
       owner: '',
       data: const AiRuleData(text: '小岛CAFE都用支付宝', keywords: ['小岛CAFE'], account: '支付宝'),
     );
-    final ctx = await buildAiImportContext(e.db, relevantTo: '小岛 CAFE手冲·甜品（一号店） 付款方式 零钱');
+    final ctx = await buildAiImportContext(e.db, privateWords: const [], relevantTo: '小岛 CAFE手冲·甜品（一号店） 付款方式 零钱');
     expect(((ctx['ai'] as Map)['rules'] as List).single['account'], '支付宝');
     // AI 看到截图写着零钱，按微信填，就以 AI 的为准。
     final d = (await resolveAiDrafts(e.db, const [
@@ -298,12 +299,16 @@ void main() {
       categoryPath: '餐饮/奶茶',
     );
     Future<Map<String, dynamic>> ai(String text, {bool assistant = false}) async =>
-        (await buildAiImportContext(e.db, relevantTo: text, forAssistant: assistant))['ai']
+        (await buildAiImportContext(e.db, privateWords: const [], relevantTo: text, forAssistant: assistant))['ai']
             as Map<String, dynamic>;
     final tea = await ai('喜 茶 实付 19');
     expect(tea['custom_focus'], '标题带上口味');
     expect(tea['rules'], isNull);
-    expect((tea['memories'] as List).single['note_style'], '电话 138****8000');
+    expect((tea['memories'] as List).single['note_style'], '电话 13800138000');
+    // 上下文里是原文，出口统一遮。
+    final sent = buildRecognizePrompt({'ai': tea}, ['喜 茶 实付 19']);
+    expect(sent, contains('〔手机号 尾号8000〕'));
+    expect(sent, isNot(contains('13800138000')));
     final taxi = await ai('滴滴出行');
     expect((taxi['rules'] as List).single['text'], '打车归交通');
     expect(taxi['memories'], isNull);

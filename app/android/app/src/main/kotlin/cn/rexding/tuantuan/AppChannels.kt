@@ -4,7 +4,6 @@ import android.app.Activity
 import android.app.Application
 import android.content.ContentValues
 import android.content.Intent
-import android.graphics.BitmapFactory
 import android.net.Uri
 import android.os.Build
 import android.os.Handler
@@ -12,9 +11,7 @@ import android.os.Looper
 import android.provider.MediaStore
 import android.provider.OpenableColumns
 import android.provider.Settings
-import com.google.mlkit.vision.common.InputImage
-import com.google.mlkit.vision.text.TextRecognition
-import com.google.mlkit.vision.text.chinese.ChineseTextRecognizerOptions
+import cn.rexding.tuantuan.ocr.LocalOcr
 import io.flutter.plugin.common.BinaryMessenger
 import io.flutter.plugin.common.MethodChannel
 import java.io.File
@@ -43,9 +40,6 @@ class AppChannels(private val app: Application, messenger: BinaryMessenger) {
     private var pendingFileResult: MethodChannel.Result? = null
     private var pendingSaveResult: MethodChannel.Result? = null
     private var pendingSaveSourcePath: String? = null
-    private val ocrRecognizer by lazy {
-        TextRecognition.getClient(ChineseTextRecognizerOptions.Builder().build())
-    }
 
     init {
         channel.setMethodCallHandler { call, result ->
@@ -136,7 +130,7 @@ class AppChannels(private val app: Application, messenger: BinaryMessenger) {
                 else -> result.notImplemented()
             }
         }
-        // 本地 OCR：供 AI 识图先用 ML Kit 做中文文字识别，图片不出手机。
+        // 本地 OCR：供 AI 识图先认出文字，图片不出手机。每行带上在图里的位置。
         val ocrChannel = MethodChannel(messenger, OCR_CHANNEL)
         ocrChannel.setMethodCallHandler { call, result ->
             when (call.method) {
@@ -146,21 +140,13 @@ class AppChannels(private val app: Application, messenger: BinaryMessenger) {
                         result.error("bad_path", "图片路径为空", null)
                         return@setMethodCallHandler
                     }
-                    val bitmap = try {
-                        BitmapFactory.decodeFile(path)
-                    } catch (e: Exception) {
-                        null
+                    LocalOcr.recognizeFile(app, path) { r ->
+                        r.onSuccess { rows ->
+                            result.success(
+                                rows.map { mapOf("text" to it.text, "box" to listOf(it.left, it.top, it.right, it.bottom)) },
+                            )
+                        }.onFailure { e -> result.error("ocr_failed", e.message ?: "OCR 失败", null) }
                     }
-                    if (bitmap == null) {
-                        result.error("decode_failed", "无法读取图片", null)
-                        return@setMethodCallHandler
-                    }
-                    val image = InputImage.fromBitmap(bitmap, 0)
-                    ocrRecognizer.process(image)
-                        .addOnSuccessListener { text -> result.success(text.text) }
-                        .addOnFailureListener { e ->
-                            result.error("ocr_failed", e.message ?: "OCR 失败", null)
-                        }
                 }
                 else -> result.notImplemented()
             }

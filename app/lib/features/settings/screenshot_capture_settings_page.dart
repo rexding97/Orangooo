@@ -1259,7 +1259,7 @@ class _ScreenshotCaptureSettingsPageState
               padding: const EdgeInsets.only(left: 4, top: 4),
               child: Text(
                 _ocrOnly
-                    ? '不读取其他应用的页面节点文字，只接收窗口变化事件，用本机无障碍截屏 + 本地 ML Kit OCR 判断是否账单页面。更保护隐私，审核风险更低。'
+                    ? '不读取其他应用的页面节点文字，只接收窗口变化事件，用本机无障碍截屏 + 本机文字识别判断是否账单页面。更保护隐私，审核风险更低。'
                     : '默认：文字优先，读取支持应用的页面文字来加快触发；页面文字读不到时自动用本机 OCR 兜底。',
                 style: TextStyle(
                   fontSize: 10,

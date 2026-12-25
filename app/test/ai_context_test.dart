@@ -4,6 +4,7 @@ import 'package:chengtuan_ledger/ai/ai_context_builder.dart';
 import 'package:chengtuan_ledger/ai/ai_preferences.dart';
 import 'package:chengtuan_ledger/ai/ai_image_preparer.dart';
 import 'package:chengtuan_ledger/ai/ai_time.dart';
+import 'package:chengtuan_ledger/ai/brain/user_prompts.dart';
 import 'package:chengtuan_ledger/data/database/app_database.dart';
 import 'package:chengtuan_ledger/data/database/tables.dart';
 import 'package:chengtuan_ledger/data/repositories/account_repository.dart';
@@ -84,6 +85,7 @@ void main() {
 
     final ctx = await buildAiImportContext(
       db,
+      privateWords: const [],
       now: DateTime(2026, 12, 19, 10, 30),
       myMemberUuid: me.uuid,
     );
@@ -114,7 +116,7 @@ void main() {
     expect(ctx['hints'], isEmpty, reason: '不知道这次的内容就不带历史账单');
 
     Future<List<Map<String, dynamic>>> hintsFor(String text) async =>
-        ((await buildAiImportContext(db, myMemberUuid: me.uuid, relevantTo: text))['hints'] as List)
+        ((await buildAiImportContext(db, privateWords: const [], myMemberUuid: me.uuid, relevantTo: text))['hints'] as List)
             .cast<Map<String, dynamic>>();
     // OCR 把店名断开也能对上；不相干的账单一条都不带。
     final one = (await hintsFor('付款给 商户 42\n实付 23.50')).where((h) => h['title'] == '标题42').single;
@@ -136,7 +138,10 @@ void main() {
     }
     final same = await hintsFor('小岛CAFE手冲甜品');
     expect(same.length, 8, reason: '同一家店也最多带 8 条');
-    expect(same.first['note'], isNot(contains('13800138000')));
+    // 上下文里是原文，出口统一遮。
+    final sent = buildRecognizePrompt({'hints': same}, ['小岛CAFE手冲甜品']);
+    expect(sent, contains('〔手机号 尾号8000〕'));
+    expect(sent, isNot(contains('13800138000')));
     expect((same.first['note'] as String).length, lessThanOrEqualTo(201));
 
     // 关掉「参考以前的账」后完全不带。

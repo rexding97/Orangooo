@@ -5,7 +5,6 @@ import 'package:uuid/uuid.dart';
 
 import '../data/database/app_database.dart';
 import 'ai_relevance.dart';
-import 'desensitize.dart';
 
 /// 备注详细程度：简单 / 标准 / 详细。
 const aiLevels = ['simple', 'standard', 'detailed'];
@@ -134,7 +133,7 @@ class AiRuleData {
   Map<String, dynamic> toContextJson({bool withId = false}) => {
         if (withId) 'id': shortId,
         if (learned) 'source': source,
-        'text': desensitizeText(text),
+        'text': text,
         'kind': kind,
         'scope_type': shared ? 'ledger' : 'personal',
         if (scopeValue.isNotEmpty) 'scope_value': scopeValue,
@@ -143,7 +142,7 @@ class AiRuleData {
         if (tags.isNotEmpty) 'tags': tags,
         if (account.isNotEmpty) 'account': account,
         if (titleMode.isNotEmpty) 'title_mode': titleMode,
-        if (noteStyle.isNotEmpty) 'note_style': desensitizeText(noteStyle),
+        if (noteStyle.isNotEmpty) 'note_style': noteStyle,
       };
 
   AiRuleData copyWith({
@@ -241,13 +240,13 @@ class AiMemoryData {
   bool get active => state == 'active';
 
   Map<String, dynamic> toContextJson() => {
-        'merchant': desensitizeText(merchantKey),
+        'merchant': merchantKey,
         'kind': 'merchant',
         if (category.isNotEmpty) 'category': category,
         if (tags.isNotEmpty) 'tags': tags,
         if (account.isNotEmpty) 'account': account,
-        if (title.isNotEmpty) 'title': desensitizeText(title),
-        if (noteStyle.isNotEmpty) 'note_style': desensitizeText(noteStyle),
+        if (title.isNotEmpty) 'title': title,
+        if (noteStyle.isNotEmpty) 'note_style': noteStyle,
         'confidence': confidence,
       };
 }
@@ -1023,7 +1022,7 @@ class AiPreferencesRepository {
     }
     return {
       'level': profile.level,
-      if (profile.customPrompt.isNotEmpty) 'custom_focus': desensitizeText(profile.customPrompt),
+      if (profile.customPrompt.isNotEmpty) 'custom_focus': profile.customPrompt,
       if (rules.isNotEmpty)
         'rules': [for (final r in rules.take(40)) r.toContextJson(withId: forAssistant)],
       if (memories.isNotEmpty)

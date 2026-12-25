@@ -65,12 +65,17 @@ Future<void> deleteDatabaseFiles(Directory dir, String name) async {
 /// 转化、并入前的自动备份放在账本图片目录的上一级；删除账本时要一起删掉。
 const String autoBackupFolder = 'auto-backups';
 
+/// 还没确认的识别草稿和截图，同样放在账本图片目录的上一级。
+const String aiDraftsFolder = 'ai_drafts';
+
 Future<void> deleteMediaFiles(Directory support, String mediaRoot) async {
   final dir = mediaDirectory(support, mediaRoot);
   if (await dir.exists()) await dir.delete(recursive: true);
-  // 其他账本的备份在自己的目录里，上面已经删了；第一本的单独在外面。
+  // 其他账本的备份和草稿在自己的目录里，上面已经删了；第一本的单独在外面。
   if (mediaRoot.isEmpty) {
-    final backups = Directory(p.join(support.path, autoBackupFolder));
-    if (await backups.exists()) await backups.delete(recursive: true);
+    for (final folder in [autoBackupFolder, aiDraftsFolder]) {
+      final outside = Directory(p.join(support.path, folder));
+      if (await outside.exists()) await outside.delete(recursive: true);
+    }
   }
 }

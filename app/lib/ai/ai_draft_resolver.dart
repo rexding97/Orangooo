@@ -6,14 +6,15 @@ import 'ai_reflection.dart';
 /// 把服务端返回的草稿解析成本地可编辑草稿：分类/标签/账户/成员按名称找到本地 id，
 /// 成员没识别出时用当前成员；图片下标去重并剔除越界的；退款的 refund_of 只能指向同批非退款草稿。
 /// 只按 AI 的结果填，用户教的规则由 AI 自己判断要不要照做，这里不再改。
-/// 图记（识图）和 AI 助手（说话记账）共用。
+/// 图记（识图）和 AI 助手（说话记账）共用；[foldRefunds] 为 false 时草稿一条不少，和传入的一一对应。
 Future<List<AiDraftState>> resolveAiDrafts(
   AppDatabase db,
   List<AiRecognizeDraft> modelDrafts, {
   String? myMemberUuid,
   int imageCount = 0,
+  bool foldRefunds = true,
 }) async {
-  final rawDrafts = foldSameOrderRefunds(modelDrafts);
+  final rawDrafts = foldRefunds ? foldSameOrderRefunds(modelDrafts) : modelDrafts;
   final categories = await (db.select(
     db.categories,
   )..where((c) => c.deletedAt.isNull())).get();
@@ -162,7 +163,8 @@ Future<List<AiDraftState>> resolveAiDrafts(
         imageIndexes: idxs,
         refundOf: rd.refundOf,
         reason: rd.reason.trim(),
-        original: {},
+      amountCheck: rd.amountCheck,
+      original: {},
       );
     state.original.addAll(aiBillFacts(
       isIncome: state.type == 'income',

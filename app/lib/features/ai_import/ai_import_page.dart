@@ -6,7 +6,6 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:material_ui/material_ui.dart';
 import 'package:path/path.dart' as p;
 
-import '../../ai/ai_draft_resolver.dart';
 import '../../ai/ai_duplicate_checker.dart';
 import '../../ai/ai_import_job.dart';
 import '../../ai/ai_import_models.dart';
@@ -27,11 +26,15 @@ import '../../data/providers.dart';
 import '../../data/repositories/attachment_repository.dart';
 import '../add_bill/add_bill_page.dart';
 import '../add_bill/widgets/ai_remember_row.dart';
+import '../add_bill/widgets/amount_review_card.dart';
 import '../add_bill/widgets/refunded_chip.dart';
+import '../bill_detail/duplicate_bills.dart';
 import '../image_viewer/fullscreen_image_viewer.dart';
 import '../image_order/image_order_sheet.dart';
+import '../ledgers/ledger_widgets.dart';
 import '../ledgers/ledger_writable.dart';
 import '../settings/ai_server_gate.dart';
+import 'ai_sent_sheet.dart';
 import 'refund_target_picker_page.dart';
 
 enum _AiPhase { preparing, uploading, recognizing, result, error }
@@ -44,6 +47,7 @@ class AiImportSaveResult {
     required this.billDates,
     this.billIds = const [],
     this.skippedDuplicates = 0,
+    this.held = 0,
   });
 
   final int count;
@@ -54,6 +58,9 @@ class AiImportSaveResult {
 
   /// 因疑似重复而没有保存的草稿条数。
   final int skippedDuplicates;
+
+  /// 金额还没核对、留在「待核对」里的条数。
+  final int held;
 }
 
 /// 识别本身在 [aiJobsProvider] 里后台进行；这个页面只负责显示进度和编辑草稿，
@@ -71,7 +78,6 @@ class _AiImportPageState extends ConsumerState<AiImportPage> {
   late final AiJobsController _jobs = ref.read(aiJobsProvider.notifier);
   AiJob? _job;
   bool _saving = false;
-  bool _applying = false;
   bool _closing = false;
 
   /// 单笔记账识别好后，直接打开预填好的「记一笔」页面确认保存（退款草稿仍走这里的确认页）。
@@ -125,12 +131,6 @@ class _AiImportPageState extends ConsumerState<AiImportPage> {
     super.initState();
     _job = _jobs.byId(widget.jobId);
     _jobs.setViewing(widget.jobId, true);
-    final job = _job;
-    if (job != null && job.drafts != null) {
-      _drafts = job.drafts!;
-      _unassigned = job.unassigned ?? <int>[];
-      _dupReady = true;
-    }
   }
 
   @override
@@ -152,21 +152,37 @@ class _AiImportPageState extends ConsumerState<AiImportPage> {
   // 识别流程（真正的识别在 AiJobsController 里后台进行）
   // ---------------------------------------------------------------------------
 
+  /// 识别好了（或重新识别好了）就接过草稿来编辑。
   void _syncFromJob() {
     final job = _job;
-    if (job == null) return;
-    if (job.status == AiJobStatus.ready && job.drafts == null && !_applying) {
-      final resp = job.response;
-      if (resp == null) return;
-      _applying = true;
-      WidgetsBinding.instance.addPostFrameCallback((_) async {
-        try {
-          await _applyResponse(resp);
-        } finally {
-          _applying = false;
+    if (job == null || job.status != AiJobStatus.ready) return;
+    final drafts = job.drafts;
+      if (drafts == null || identical(drafts, _drafts)) return;
+    _drafts = drafts;
+    _unassigned = job.unassigned ??= <int>[];
+    _draftIndex = 0;
+    _dupReady = false;
+    WidgetsBinding.instance.addPostFrameCallback((_) => _prepareDrafts(job));
         }
-      });
-    }
+
+  Future<void> _prepareDrafts(AiJob job) async {
+    if (!mounted) return;
+    final db = ref.read(appDatabaseProvider);
+    final ledger = await ref.read(ledgerRepositoryProvider).getDefaultLedger();
+    if (!mounted) return;
+    _memoryOn = (await AiPreferencesRepository(
+      db,
+    ).readProfile(ledgerId: ledger.id, owner: ref.read(ledgerIdentityProvider).ownerKey)).memoryOn;
+    await _refreshDuplicates(initial: !job.duplicatesChecked);
+    job.duplicatesChecked = true;
+    if (mounted && identical(_drafts, job.drafts)) setState(() => _dupReady = true);
+  }
+
+  /// 每次改动都顺手存到本机，中途关掉 App 也不丢。
+  @override
+  void setState(VoidCallback fn) {
+    super.setState(fn);
+    _jobs.save(widget.jobId);
   }
 
   /// 重新识别；传 [mode] 表示用户改判了「是一笔还是多笔」。
@@ -198,61 +214,11 @@ class _AiImportPageState extends ConsumerState<AiImportPage> {
   static String _rememberName(AiDraftState d) =>
       d.merchant.trim().isNotEmpty ? d.merchant.trim() : d.title.trim();
 
-  Future<void> _applyResponse(AiRecognizeResponse resp) async {
-    final db = ref.read(appDatabaseProvider);
-    final ledger = await ref.read(ledgerRepositoryProvider).getDefaultLedger();
-    _memoryOn = (await AiPreferencesRepository(db).readProfile(
-      ledgerId: ledger.id,
-      owner: ref.read(ledgerIdentityProvider).ownerKey,
-    )).memoryOn;
-    final total = _paths.length;
-    final drafts = await resolveAiDrafts(
-      db,
-      resp.drafts,
-      myMemberUuid: ref.read(ledgerIdentityProvider).memberUuid,
-      imageCount: total,
-    );
-    if (!mounted) return;
-    final used = <int>{for (final d in drafts) ...d.imageIndexes};
-    final unassigned = <int>[];
-    for (final idx in resp.unassignedImageIndexes) {
-      if (idx >= 0 && idx < total && used.add(idx)) unassigned.add(idx);
-    }
-    for (var i = 0; i < total; i++) {
-      if (used.add(i)) unassigned.add(i);
-    }
-    // 单笔记账（或批量只识别出一条账单）：所有图片都属于这一笔，服务端没归进去的也并进来。
-    final singleBill =
-        _mode == AiImportMode.single ||
-        (drafts.length == 1 && drafts.first.type != 'refund');
-    if (singleBill && drafts.isNotEmpty) {
-      drafts.first.imageIndexes = [...drafts.first.imageIndexes, ...unassigned];
-      unassigned.clear();
-    }
-    if (!mounted) return;
-    final job = _job;
-    if (job == null) return;
-    job.drafts = drafts;
-    job.unassigned = unassigned;
-    setState(() {
-      _drafts = drafts;
-      _unassigned = unassigned;
-      _draftIndex = 0;
-    });
-    _jobs.notifyChanged();
-    await _refreshDuplicates(initial: true);
-    if (mounted) setState(() => _dupReady = true);
-  }
-
   /// 单笔：打开「记一笔」页面，内容和截图都填好，用户核对后点保存。
   Future<void> _handOffToAddBill() async {
     if (_handingOff || _closing || !mounted) return;
     _handingOff = true;
     final d = _drafts.first;
-    final dup = d.duplicate;
-    final notice = dup == null
-        ? 'AI 已经帮你填好了，核对一下再保存～'
-        : '${dup.strong ? '这笔可能已经记过了' : '可能重复'}：${_duplicateText(dup)}。确认不是重复再保存。';
     int? savedId;
     final popped = await Navigator.of(context).push<Object?>(
       MaterialPageRoute(
@@ -277,9 +243,15 @@ class _AiImportPageState extends ConsumerState<AiImportPage> {
               for (final i in d.imageIndexes)
                 if (i >= 0 && i < _paths.length) _paths[i],
             ],
-            notice: notice,
-            noticeWarning: dup?.strong ?? false,
-            canSplit: _mode == AiImportMode.auto && _paths.length > 1,
+            duplicates: d.duplicates,
+            unreadDrafts: _job?.zeroAmountDrafts ?? 0,
+            // 有几笔已经先存下了就不能整批重来，会记重。
+            canSplit: _mode == AiImportMode.auto && _paths.length > 1 &&
+                !(_job?.savedBillIds.isNotEmpty ?? false),
+            canKeep: true,
+            amountReview: _reviewOf(d),
+            amountConfirmed: d.amountConfirmed,
+            sentToAi: _job?.sent ?? const [],
           ),
           onCreated: (id) => savedId = id,
         ),
@@ -292,6 +264,11 @@ class _AiImportPageState extends ConsumerState<AiImportPage> {
       return;
     }
     _closing = true;
+    if (popped == BillPrefill.keepResult) {
+      _jobs.park(widget.jobId);
+      Navigator.of(context).pop();
+      return;
+    }
     _jobs.remove(widget.jobId);
     final id = savedId;
     if (id == null) {
@@ -336,7 +313,7 @@ class _AiImportPageState extends ConsumerState<AiImportPage> {
     final drafts = List<AiDraftState>.of(_drafts);
     for (final d in drafts) {
       if (d.type == 'refund') {
-        d.duplicate = null;
+        d.duplicates = const [];
         d.skip = false;
         continue;
       }
@@ -345,16 +322,18 @@ class _AiImportPageState extends ConsumerState<AiImportPage> {
         final sha = await _shaOf(idx);
         if (sha != null) shas.add(sha);
       }
-      final match = await findDuplicateBill(
+      final matches = await findDuplicateBills(
         db,
         type: d.type == 'income' ? BillType.income : BillType.expense,
         amountCents: d.amountCents,
         occurredAt: d.occurredAt,
         imageShas: shas,
+        ignoreBillIds: _job?.savedBillIds ?? const {},
       );
       if (!mounted || gen != _dupGen) return;
       final before = d.duplicate;
-      d.duplicate = match;
+      d.duplicates = matches;
+      final match = matches.firstOrNull;
       if (match == null) {
         d.skip = false;
       } else if (initial || before == null || before.billId != match.billId) {
@@ -363,12 +342,7 @@ class _AiImportPageState extends ConsumerState<AiImportPage> {
     }
     if (!mounted) return;
     setState(() {});
-    _jobs.notifyChanged();
-  }
-
-  String _duplicateText(AiDuplicateMatch m) {
-    final who = (m.memberName ?? '').isEmpty ? '' : ' · ${m.memberName}记的';
-    return '${m.reason}：「${m.title}」${formatCents(m.amountCents, withSymbol: true)} · ${_shortTime(m.occurredAt)}$who';
+    _jobs.notifyChanged(widget.jobId);
   }
 
   // ---------------------------------------------------------------------------
@@ -553,6 +527,7 @@ class _AiImportPageState extends ConsumerState<AiImportPage> {
     }
     setState(() {
       d.amountCents = cents;
+      d.amountConfirmed = true;
       final norm = normalizeAiDiscount(
         type: d.type,
         amountCents: cents,
@@ -814,7 +789,7 @@ class _AiImportPageState extends ConsumerState<AiImportPage> {
         _draftIndex = _drafts.isEmpty ? 0 : _drafts.length - 1;
       }
     });
-    _jobs.notifyChanged();
+    _jobs.notifyChanged(widget.jobId);
     if (!mounted) return;
     final c = context.colors;
     ScaffoldMessenger.of(context)
@@ -854,7 +829,7 @@ class _AiImportPageState extends ConsumerState<AiImportPage> {
                   ..addAll(unassignedBefore);
                 _draftIndex = selectedBefore.clamp(0, _drafts.length - 1);
               });
-              _jobs.notifyChanged();
+              _jobs.notifyChanged(widget.jobId);
             },
           ),
         ),
@@ -1016,14 +991,50 @@ class _AiImportPageState extends ConsumerState<AiImportPage> {
     return items;
   }
 
+  static String _unreadText(int n) => '还有 $n 笔没认出金额';
+
+  AmountReview? _reviewOf(AiDraftState d) => d.amountCheck == null
+      ? null
+      : AmountReview(check: d.amountCheck!, shots: d.amountShots, imagePaths: _paths);
+
+  /// 这次先不存的：金额还没核对的，以及要挂到它们上面的退款。
+  Set<int> _heldDrafts() {
+    final held = {
+      for (final (i, d) in _drafts.indexed)
+        if (d.needsAmountConfirm && !d.skip) i,
+    };
+    return {
+      ...held,
+      for (final (i, d) in _drafts.indexed)
+        if (d.type == 'refund' && held.contains(d.refundOf)) i,
+    };
+  }
+
+  /// 存完其他的，只留下 [held] 里的，放进主页「待核对」。
+  void _keepOnly(Set<int> held, Iterable<int> savedBillIds) {
+    final order = held.toList()..sort();
+    final kept = [for (final i in order) _drafts[i]];
+    for (final d in kept) {
+      final at = d.refundOf == null ? -1 : order.indexOf(d.refundOf!);
+      d.refundOf = at < 0 ? null : at;
+    }
+    _drafts
+      ..clear()
+      ..addAll(kept);
+    _job?.savedBillIds.addAll(savedBillIds);
+    _jobs.park(widget.jobId);
+    }
+
   Future<void> _save() async {
     if (_saving) return;
     if (_drafts.isEmpty) {
       showAppSnack(context, '没有可以保存的草稿');
       return;
     }
-    for (final d in _drafts) {
-      if (d.amountCents <= 0) {
+    final held = _heldDrafts();
+    if (held.length == _drafts.length) return;
+    for (final (i, d) in _drafts.indexed) {
+      if (d.amountCents <= 0 && !held.contains(i)) {
         showAppSnack(context, '有一条草稿金额不正确，请先修改或删除');
         return;
       }
@@ -1034,7 +1045,7 @@ class _AiImportPageState extends ConsumerState<AiImportPage> {
       final existingTargets = <int, int>{};
       for (var i = 0; i < _drafts.length; i++) {
         final d = _drafts[i];
-        if (d.type != 'refund') continue;
+        if (d.type != 'refund' || held.contains(i)) continue;
         final ref = d.refundOf;
         final sameBatch =
             ref != null &&
@@ -1069,7 +1080,7 @@ class _AiImportPageState extends ConsumerState<AiImportPage> {
       final nameOf = <String, String>{};
       for (var i = 0; i < _drafts.length; i++) {
         final d = _drafts[i];
-        if (d.type != 'refund') continue;
+        if (d.type != 'refund' || held.contains(i)) continue;
         final r = d.refundOf;
         final sameBatch = r != null &&
             r >= 0 &&
@@ -1114,6 +1125,7 @@ class _AiImportPageState extends ConsumerState<AiImportPage> {
       final refundAttachments = <int, List<NewAttachment>>{};
       for (var i = 0; i < _drafts.length; i++) {
         final d = _drafts[i];
+        if (held.contains(i)) continue;
         if (d.type == 'refund') {
           final ref = d.refundOf;
           final sameBatch =
@@ -1154,7 +1166,7 @@ class _AiImportPageState extends ConsumerState<AiImportPage> {
         final attachRepo = ref.read(attachmentRepositoryProvider);
         for (var i = 0; i < _drafts.length; i++) {
           final d = _drafts[i];
-          if (d.type == 'refund' || d.skip) continue;
+          if (d.type == 'refund' || d.skip || held.contains(i)) continue;
           final billId = await billRepo.createBill(
             ledgerId: ledger.id,
             type: d.type == 'income' ? BillType.income : BillType.expense,
@@ -1193,7 +1205,7 @@ class _AiImportPageState extends ConsumerState<AiImportPage> {
         }
         for (var i = 0; i < _drafts.length; i++) {
           final d = _drafts[i];
-          if (d.type != 'refund') continue;
+          if (d.type != 'refund' || held.contains(i)) continue;
           final ref = d.refundOf;
           final sameBatch =
               ref != null &&
@@ -1250,13 +1262,19 @@ class _AiImportPageState extends ConsumerState<AiImportPage> {
       }
       if (!mounted) return;
       _closing = true;
-      _jobs.remove(widget.jobId);
+      final skipped = _drafts.where((d) => d.skip).length;
+      if (held.isEmpty) {
+        _jobs.remove(widget.jobId);
+      } else {
+        _keepOnly(held, savedBillIds);
+      }
       Navigator.of(context).pop(
         AiImportSaveResult(
           count: billIds.length + savedRefunds,
           billDates: billDates,
           billIds: savedBillIds,
-          skippedDuplicates: _drafts.where((d) => d.skip).length,
+          skippedDuplicates: skipped,
+          held: held.length,
         ),
       );
     } catch (e) {
@@ -1331,7 +1349,7 @@ class _AiImportPageState extends ConsumerState<AiImportPage> {
                 _AiPhase.uploading ||
                 _AiPhase.recognizing => _buildProgress(c),
                 _AiPhase.error => _buildError(c),
-                _AiPhase.result when _useAddBill => _buildHandOff(c),
+                _AiPhase.result when _useAddBill && (_handingOff || !_closing) => _buildHandOff(c),
                 _AiPhase.result => _buildResult(c),
               },
             ),
@@ -1606,6 +1624,7 @@ class _AiImportPageState extends ConsumerState<AiImportPage> {
     final index = _drafts.isEmpty
         ? 0
         : _draftIndex.clamp(0, _drafts.length - 1);
+    final unread = _job?.zeroAmountDrafts ?? 0;
     return Column(
       children: [
         Padding(
@@ -1615,17 +1634,29 @@ class _AiImportPageState extends ConsumerState<AiImportPage> {
               Expanded(
                 child: Text(
                   single
-                      ? '核对一下这笔账单'
+                      ? '核对账单'
                       : '识别出 ${_drafts.length} 笔${_unassigned.isNotEmpty ? ' · ${_unassigned.length} 张未归类' : ''}',
                   key: const ValueKey('ai-result-heading'),
                   style: TextStyle(
                     fontSize: 11.5,
                     fontWeight: FontWeight.w800,
-                    color: c.text,
+                    color: c.text),
                   ),
                 ),
-              ),
-              if (_drafts.length > 1)
+              if (_job?.sent.isNotEmpty ?? false)
+                GestureDetector(
+                  key: const ValueKey('ai-view-sent'),
+                  behavior: HitTestBehavior.opaque,
+                  onTap: () => showAiSentSheet(context, _job!.sent),
+                  child: Padding(
+                    padding: const EdgeInsets.fromLTRB(8, 4, 8, 4),
+                    child: Text(
+                      '识别文字',
+                      style: TextStyle(fontSize: 11.5, fontWeight: FontWeight.w700, color: c.text2),
+                    ),
+                  ),
+                ),
+              if (_drafts.length > 1 && (_job?.savedBillIds.isEmpty ?? true))
                 GestureDetector(
                   key: const ValueKey('ai-merge-all'),
                   behavior: HitTestBehavior.opaque,
@@ -1633,7 +1664,7 @@ class _AiImportPageState extends ConsumerState<AiImportPage> {
                   child: Padding(
                     padding: const EdgeInsets.symmetric(vertical: 4),
                     child: Text(
-                      '其实是同一笔',
+                      '合成一笔',
                       style: TextStyle(
                         fontSize: 11.5,
                         fontWeight: FontWeight.w800,
@@ -1657,7 +1688,7 @@ class _AiImportPageState extends ConsumerState<AiImportPage> {
                   child: Column(
                     children: [
                       Text(
-                        '没有识别出账单。可以重新识别一次，或者返回手动记一笔。',
+                        unread > 0 ? '有 $unread 笔没认出金额' : '没认出账单',
                         textAlign: TextAlign.center,
                         style: TextStyle(
                           fontSize: 12,
@@ -1673,6 +1704,15 @@ class _AiImportPageState extends ConsumerState<AiImportPage> {
                         label: const Text('重新识别'),
                       ),
                     ],
+                  ),
+                ),
+              if (_drafts.isNotEmpty && unread > 0)
+                Padding(
+                  padding: const EdgeInsets.only(bottom: 8),
+                  child: NoticeBox(
+                    _unreadText(unread),
+                    key: const ValueKey('ai-unread-amounts'),
+                    tone: NoticeTone.warning,
                   ),
                 ),
               if (_drafts.isNotEmpty) _buildDraftCard(c, index),
@@ -1697,7 +1737,10 @@ class _AiImportPageState extends ConsumerState<AiImportPage> {
         itemBuilder: (context, i) {
           final d = _drafts[i];
           final active = i == selected;
-          final color = d.type == 'refund'
+          final check = d.needsAmountConfirm && !d.skip;
+          final color = check
+              ? c.dangerInk
+              : d.type == 'refund'
               ? c.warningInk
               : (d.type == 'income' ? c.successInk : c.pInk);
           return GestureDetector(
@@ -1709,18 +1752,32 @@ class _AiImportPageState extends ConsumerState<AiImportPage> {
               alignment: Alignment.center,
               padding: const EdgeInsets.symmetric(horizontal: 11),
               decoration: BoxDecoration(
-                color: active ? c.primary : c.surface,
+                color: active ? c.primary : (check ? c.dangerTint : c.surface),
                 borderRadius: BorderRadius.circular(999),
-                border: Border.all(color: active ? c.primary : c.border),
+                border: Border.all(color: active ? c.primary : (check ? c.dangerTint : c.border)),
               ),
-              child: Text(
-                '${i + 1} · ${formatCents(d.amountCents, withSymbol: true)}',
-                style: TextStyle(
-                  fontSize: 10.5,
+              child: Row(
+                mainAxisSize: MainAxisSize.min,
+                children: [
+                  if (check) ...[
+                    Icon(
+                      Icons.error_rounded,
+                      size: 14,
+                      color: active ? c.onPrimary : c.dangerInk,
+                      semanticLabel: '待核对',
+                    ),
+                    const SizedBox(width: 4),
+                  ],
+                  Text(
+                    formatCents(d.amountCents, withSymbol: true),
+                    style: TextStyle(
+                  fontSize: 12,
                   fontWeight: FontWeight.w800,
                   color: active ? c.onPrimary : (d.skip ? c.text2 : color),
                   decoration: d.skip ? TextDecoration.lineThrough : null,
                 ),
+                  ),
+                ],
               ),
             ),
           );
@@ -1757,6 +1814,7 @@ class _AiImportPageState extends ConsumerState<AiImportPage> {
         ? '退款'
         : (d.type == 'income' ? '收入' : '支出');
     final heading = _draftHeading(d);
+    final review = _reviewOf(d);
 
     return Container(
       key: ValueKey('ai-draft-$i'),
@@ -1851,7 +1909,7 @@ class _AiImportPageState extends ConsumerState<AiImportPage> {
                   style: TextStyle(
                     fontSize: 32,
                     fontWeight: FontWeight.w800,
-                    color: c.text,
+                    color: d.needsAmountConfirm ? c.dangerInk : c.text,
                     height: 1.2,
                     letterSpacing: -0.5,
                   ),
@@ -1886,7 +1944,7 @@ class _AiImportPageState extends ConsumerState<AiImportPage> {
                         vertical: 1.5,
                       ),
                       decoration: BoxDecoration(
-                        color: c.c4Tint,
+                        color: review?.discountDoubt ?? false ? c.warningTint : c.c4Tint,
                         borderRadius: BorderRadius.circular(999),
                       ),
                       child: Text(
@@ -1907,6 +1965,15 @@ class _AiImportPageState extends ConsumerState<AiImportPage> {
               amountCents: d.amountCents,
               refundedCents: d.refundedCents,
               onChanged: (v) => setState(() => d.refundedCents = v),
+            ),
+          if (review != null)
+            AmountReviewCard(
+              key: ValueKey('ai-draft-review-$i'),
+              review: review,
+              confirmed: d.amountConfirmed,
+              onConfirm: () => setState(() => d.amountConfirmed = true),
+              onEdit: () => _editAmount(i),
+              onOpenImage: (image) => _viewImages([image], 0),
             ),
           if (d.duplicate != null) _buildDuplicateBox(c, i, d),
           const SizedBox(height: 8),
@@ -2265,71 +2332,34 @@ class _AiImportPageState extends ConsumerState<AiImportPage> {
     );
   }
 
-  Widget _buildDuplicateBox(AppColors c, int i, AiDraftState d) {
-    final m = d.duplicate!;
-    return Container(
+  Widget _buildDuplicateBox(AppColors c, int i, AiDraftState d) => Padding(
       key: ValueKey('ai-dup-$i'),
-      width: double.infinity,
-      margin: const EdgeInsets.only(top: 6),
-      padding: const EdgeInsets.fromLTRB(9, 7, 4, 7),
-      decoration: BoxDecoration(
-        color: m.strong ? c.dangerTint : c.c3Tint,
-        borderRadius: BorderRadius.circular(10),
-      ),
-      child: Row(
+    padding: const EdgeInsets.only(top: 6),
+    child: DuplicateBills(
+      matches: d.duplicates,
+      onClosed: _refreshDuplicates,
+      trailing: Row(
+        mainAxisSize: MainAxisSize.min,
         children: [
-          Icon(
-            Icons.content_copy_rounded,
-            size: 15,
-            color: m.strong ? c.dangerInk : c.warningInk,
-          ),
-          const SizedBox(width: 6),
-          Expanded(
-            child: Column(
-              crossAxisAlignment: CrossAxisAlignment.start,
-              children: [
                 Text(
-                  m.strong ? '疑似重复，默认不保存' : '可能重复，请确认',
+            '不保存',
                   style: TextStyle(
-                    fontSize: 11,
-                    fontWeight: FontWeight.w800,
-                    color: m.strong ? c.dangerInk : c.warningInk,
-                  ),
-                ),
-                const SizedBox(height: 1),
-                Text(
-                  _duplicateText(m),
-                  key: ValueKey('ai-dup-text-$i'),
-                  style: TextStyle(
-                    fontSize: 10,
-                    fontWeight: FontWeight.w600,
-                    color: c.text2,
-                    height: 1.35,
-                  ),
-                ),
-              ],
-            ),
+                    fontSize: 11.5, fontWeight: FontWeight.w700,
+                    color: c.text2),
           ),
-          const SizedBox(width: 4),
-          Column(
-            mainAxisSize: MainAxisSize.min,
-            children: [
-              Text('不保存', style: TextStyle(fontSize: 9.5, color: c.text2)),
               Switch(
                 key: ValueKey('ai-dup-skip-$i'),
                 value: d.skip,
                 materialTapTargetSize: MaterialTapTargetSize.shrinkWrap,
                 onChanged: (v) {
                   setState(() => d.skip = v);
-                  _jobs.notifyChanged();
+                  _jobs.notifyChanged(widget.jobId);
                 },
               ),
             ],
           ),
-        ],
       ),
     );
-  }
 
   Widget _buildUnassigned(AppColors c) {
     final dpr = MediaQuery.devicePixelRatioOf(context);
@@ -2422,6 +2452,8 @@ class _AiImportPageState extends ConsumerState<AiImportPage> {
     final readOnly = ref.watch(ledgerReadOnlyReasonProvider);
     final total = _paths.length;
     final allSkipped = _drafts.isNotEmpty && _drafts.every((d) => d.skip);
+    final held = _heldDrafts().length;
+    final rest = _drafts.length - held;
     final assigned = _drafts.fold<int>(
       0,
       (sum, d) => sum + d.imageIndexes.length,
@@ -2443,11 +2475,10 @@ class _AiImportPageState extends ConsumerState<AiImportPage> {
                 children: [
                   Text(
                     _singleUi
-                        ? '1 笔账单 · $assigned 张图片'
-                        : '共 ${_drafts.length} 笔 · 图片 $assigned / $total',
+                        ? '1 笔 · $assigned 张图' : '${_drafts.length} 笔 · $assigned/$total 张图',
                     key: const ValueKey('ai-save-summary'),
                     style: TextStyle(
-                      fontSize: 11,
+                      fontSize: 13,
                       fontWeight: FontWeight.w800,
                       color: c.text,
                     ),
@@ -2459,17 +2490,21 @@ class _AiImportPageState extends ConsumerState<AiImportPage> {
                       style: TextStyle(fontSize: 9.5, fontWeight: FontWeight.w700, color: c.warningInk),
                     ),
                   ],
-                  if (allSkipped || _drafts.any((d) => d.skip) || _unassigned.isNotEmpty) ...[
+                  if (allSkipped ||
+                      held > 0 ||
+                      _drafts.any((d) => d.skip) || _unassigned.isNotEmpty) ...[
                     const SizedBox(height: 2),
                     Text(
                       allSkipped
-                          ? (_singleUi ? '已经记过这笔，不会重复保存' : '都是已经记过的，不会重复保存')
+                          ? '都记过了'
+                          : held > 0
+                          ? (rest > 0 ? '$held 笔留在首页待核对' : '金额还没核对')
                           : _drafts.any((d) => d.skip)
-                          ? '${_drafts.where((d) => d.skip).length} 条疑似重复的不会保存'
-                          : '未归类的 ${_unassigned.length} 张图片不会被保存',
+                          ? '${_drafts.where((d) => d.skip).length} 笔重复，不保存'
+                          : '${_unassigned.length} 张图未归类，不保存',
                       key: const ValueKey('ai-save-hint'),
                       style: TextStyle(
-                        fontSize: 9.5,
+                        fontSize: 11.5,
                         fontWeight: FontWeight.w600,
                         color: c.text2,
                       ),
@@ -2481,9 +2516,14 @@ class _AiImportPageState extends ConsumerState<AiImportPage> {
             const SizedBox(width: 10),
             FilledButton(
               key: const ValueKey('ai-save-button'),
-              onPressed: _saving || (readOnly != null && !allSkipped) ? null : _save,
+              onPressed: _saving || rest == 0 || (readOnly != null && !allSkipped) ? null : _save,
               child: Text(
-                _saving ? '保存中…' : (allSkipped ? '不保存，完成' : '保存到账本'),
+                _saving ? '保存中…' : allSkipped ? '完成'
+                    : held == 0
+                    ? '保存'
+                    : rest > 0
+                    ? '先存 $rest 笔'
+                    : '先核对金额',
                 style: const TextStyle(fontWeight: FontWeight.w800),
               ),
             ),

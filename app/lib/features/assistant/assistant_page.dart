@@ -17,6 +17,7 @@ import '../../core/utils/tag_style.dart';
 import '../../core/utils/money.dart';
 import '../../core/widgets/candy_widgets.dart';
 import '../add_bill/add_bill_page.dart';
+import '../bill_detail/duplicate_bills.dart';
 import '../ledgers/ledger_writable.dart';
 import 'bill_set_page.dart';
 import 'import_preview_page.dart';
@@ -944,23 +945,11 @@ class _AssistantPageState extends ConsumerState<AssistantPage> {
             ],
             if (dup != null && !saved && !item.discarded) ...[
               const SizedBox(height: 6),
-              Container(
+              DuplicateBills(
                 key: ValueKey('assistant-dup-${m.id}-$i'),
-                width: double.infinity,
-                padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 5),
-                decoration: BoxDecoration(
-                  color: dup.strong ? c.dangerTint : c.c3Tint,
-                  borderRadius: BorderRadius.circular(8),
+                matches: d.duplicates,
+                onClosed: () => ref.read(assistantProvider.notifier).draftEdited(m.id, i),
                 ),
-                child: Text(
-                  '${dup.strong ? '疑似重复' : '可能重复'}：${dup.reason}「${dup.title}」${formatCents(dup.amountCents, withSymbol: true)}',
-                  style: TextStyle(
-                    fontSize: 10.5,
-                    fontWeight: FontWeight.w700,
-                    color: dup.strong ? c.dangerInk : c.warningInk,
-                  ),
-                ),
-              ),
             ],
             const SizedBox(height: 4),
             if (saved)

@@ -5,6 +5,7 @@ import '../../ai/ai_channel.dart';
 import '../../ai/ai_context_builder.dart';
 import '../../ai/ai_import_models.dart';
 import '../../ai/ai_preferences.dart';
+import '../../ai/ai_private_words.dart';
 import '../../ai/ai_reflection.dart';
 import '../../ai/ai_rule_service.dart';
 import '../../core/theme/app_colors.dart';
@@ -150,6 +151,7 @@ class _AiSettingsPageState extends ConsumerState<AiSettingsPage> {
       final proposal = await const AiRuleProposeService().propose(
         context: await buildAiImportContext(
           ref.read(appDatabaseProvider),
+          privateWords: AiPrivateWords.load(ref.read(sharedPreferencesProvider)),
           myMemberUuid: ref.read(ledgerIdentityProvider).memberUuid,
           ownerUsername: _owner,
         ),

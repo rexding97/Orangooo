@@ -1,0 +1,427 @@
+// 金额待核对：拦住保存、「先存其他的」、留在主页、重启不丢、对照原图。
+import 'dart:convert';
+import 'dart:io';
+import 'dart:ui' as ui;
+
+import 'package:drift/native.dart';
+import 'package:flutter_riverpod/flutter_riverpod.dart';
+import 'package:flutter_test/flutter_test.dart';
+import 'package:material_ui/material_ui.dart';
+import 'package:path/path.dart' as p;
+import 'package:shared_preferences/shared_preferences.dart';
+import 'package:chengtuan_ledger/ai/ai_draft_store.dart';
+import 'package:chengtuan_ledger/ai/ai_import_job.dart';
+import 'package:chengtuan_ledger/ai/ai_private_words.dart';
+import 'package:chengtuan_ledger/ai/brain/amount_check.dart';
+import 'package:chengtuan_ledger/ai/local_ocr_service.dart';
+import 'package:chengtuan_ledger/app.dart';
+import 'package:chengtuan_ledger/core/router/app_router.dart';
+import 'package:chengtuan_ledger/core/theme/theme_controller.dart';
+import 'package:chengtuan_ledger/core/widgets/svg_asset_cache.dart';
+import 'package:chengtuan_ledger/data/database/app_database.dart';
+import 'package:chengtuan_ledger/data/media/media_store.dart';
+import 'package:chengtuan_ledger/data/providers.dart';
+import 'package:chengtuan_ledger/data/seed/seed_data.dart';
+import 'package:chengtuan_ledger/features/add_bill/add_bill_page.dart';
+import 'package:chengtuan_ledger/features/add_bill/widgets/amount_review_card.dart';
+import 'package:chengtuan_ledger/features/ai_import/ai_import_page.dart';
+import 'package:chengtuan_ledger/features/ai_import/ai_sent_sheet.dart';
+
+import 'test_fonts.dart';
+
+const _box = Rect.fromLTRB(60, 820, 1020, 900);
+const _otherBox = Rect.fromLTRB(60, 1020, 1020, 1100);
+
+/// 画一张假的订单截图，「实付款」在 [_box]。
+Future<File> _screenshot(String path) async {
+  final recorder = ui.PictureRecorder();
+  final canvas = Canvas(recorder)..drawColor(const Color(0xffffffff), BlendMode.src);
+  void text(String s, double x, double y, double size) {
+    TextPainter(
+        text: TextSpan(
+          text: s,
+          style: TextStyle(fontFamily: 'Roboto', fontSize: size, color: const Color(0xff222222)),
+        ),
+        textDirection: TextDirection.ltr,
+      )
+      ..layout()
+      ..paint(canvas, Offset(x, y));
+  }
+
+  text('示例咖啡店', 60, 120, 56);
+  for (final (i, line) in [
+    ('商品总价', '¥32.00'),
+    ('优惠', '-¥12.10'),
+  ].indexed) {
+    text(line.$1, 60, 600 + i * 100, 48);
+    text(line.$2, 840, 600 + i * 100, 48);
+  }
+  text('实付款', 60, 830, 48);
+  text('¥19.90', 840, 830, 48);
+  text('支付方式', 60, 1030, 48);
+  text('示例支付 ¥18.90', 640, 1030, 48);
+  final image = await recorder.endRecording().toImage(1080, 2000);
+  final png = await image.toByteData(format: ui.ImageByteFormat.png);
+  return File(path)..writeAsBytesSync(png!.buffer.asUint8List());
+}
+
+Map<String, dynamic> _draft(
+  String title,
+  int cents, {
+  String type = 'expense',
+  bool block = false,
+  List<int> images = const [],
+  int? refundOf,
+}) => {
+  'type': type,
+  'amount_cents': cents,
+  'title': title,
+  'category': type == 'refund' ? null : '餐饮/奶茶',
+  'account': '微信支付',
+  'occurred_at': '2026-12-18T19:42:00',
+  'image_indexes': images,
+  'refund_of': refundOf,
+  'original': {'title': title},
+  if (block) ...{
+    'amount_check': {
+      'issues': [
+        {'level': 'block', 'code': 'other_paid', 'message': '还有一处实付 18.90'},
+      ],
+      'sources': [
+        [0, 4],
+        [0, 5],
+      ],
+    },
+    'amount_shots': [
+      {'image': 0, 'text': '实付款 ¥19.90', 'box': [_box.left, _box.top, _box.right, _box.bottom]},
+      {
+        'image': 0,
+        'text': '支付方式 示例支付 ¥18.90',
+        'box': [_otherBox.left, _otherBox.top, _otherBox.right, _otherBox.bottom],
+      },
+    ],
+  },
+};
+
+class _App {
+  _App(this.db, this.media, this.prefs);
+
+  final AppDatabase db;
+  final MediaStore media;
+  final SharedPreferences prefs;
+  late ProviderContainer container;
+
+  Directory get drafts => Directory(p.join(media.rootDir.path, 'ai_drafts'));
+  AiJobsController get jobs => container.read(aiJobsProvider.notifier);
+
+  /// 打开 App；再调一次就是重启。
+  Future<void> open(WidgetTester tester) async {
+    await tester.pumpWidget(const SizedBox());
+    container = ProviderContainer(
+      overrides: [
+        sharedPreferencesProvider.overrideWithValue(prefs),
+        appDatabaseProvider.overrideWithValue(db),
+        mediaStoreProvider.overrideWithValue(media),
+      ],
+    );
+    addTearDown(container.dispose);
+    await tester.pumpWidget(
+      UncontrolledProviderScope(
+        key: UniqueKey(),
+        container: container,
+        child: const ChengtuanApp(),
+      ),
+    );
+    await settle(tester);
+  }
+
+  /// 图片解码、写文件这些真正的耗时操作，等到 [done] 为止。
+  static Future<void> until(WidgetTester tester, bool Function() done) async {
+    for (var i = 0; i < 200 && !done(); i++) {
+      await tester.runAsync(() => Future<void>.delayed(const Duration(milliseconds: 20)));
+      await tester.pump(const Duration(milliseconds: 20));
+    }
+    expect(done(), isTrue, reason: '等太久了');
+    await tester.pumpAndSettle();
+  }
+
+  static Future<void> settle(WidgetTester tester) async {
+    for (var i = 0; i < 6; i++) {
+      await tester.runAsync(() => Future<void>.delayed(const Duration(milliseconds: 40)));
+      await tester.pump(const Duration(milliseconds: 100));
+    }
+    await tester.pumpAndSettle();
+  }
+}
+
+Future<_App> _app(WidgetTester tester, {List<List<Map<String, dynamic>>> jobs = const []}) async {
+  tester.view.physicalSize = const Size(780, 1688);
+  tester.view.devicePixelRatio = 2;
+  addTearDown(tester.view.reset);
+  late _App app;
+  await tester.runAsync(() async {
+    SharedPreferences.setMockInitialValues({});
+    final tmp = await Directory.systemTemp.createTemp('pending_review_');
+    final media = MediaStore(Directory('${tmp.path}/support'));
+    await media.ensureDirectories();
+    final db = AppDatabase(NativeDatabase.memory(), deviceId: 'pending');
+    await seedIfNeeded(db, now: DateTime(2026, 12, 1));
+    app = _App(db, media, await SharedPreferences.getInstance());
+    addTearDown(() async {
+      await db.close();
+      tmp.deleteSync(recursive: true);
+    });
+    final store = AiDraftStore(media.rootDir);
+    final shot = await _screenshot('${tmp.path}/shot.png');
+    for (final (i, drafts) in jobs.indexed) {
+      final key = '${DateTime(2026, 12, 20 + i).microsecondsSinceEpoch}';
+      await store.keepImages(key, [shot.path]);
+      store.write(key, {
+        'mode': 'auto',
+        'images': ['0.png'],
+        'zero_amount_drafts': i == 0 ? 1 : 0,
+        'drafts': drafts,
+      });
+    }
+  });
+  await app.open(tester);
+  return app;
+}
+
+Finder _key(String k) => find.byKey(ValueKey(k));
+
+/// 首页那一行「N 笔待核对」。
+Finder _parked(int n) => find.descendant(of: _key('ai-parked'), matching: find.text('$n 笔待核对'));
+
+void main() {
+  TestWidgetsFlutterBinding.ensureInitialized();
+  setUpAll(() async {
+    await loadTestFonts();
+    await SvgAssetCache.preload();
+  });
+
+  testWidgets('先存其他的：没核对的和挂在它上面的退款留下，重启还在，核对后能存', (tester) async {
+    final app = await _app(tester, jobs: [
+      [
+        _draft('生椰拿铁', 990),
+        _draft('手冲咖啡', 1990, block: true, images: [0]),
+        _draft('退差价', 100, type: 'refund', refundOf: 1),
+        _draft('三明治', 1500),
+      ],
+    ]);
+    expect(_parked(4), findsOneWidget);
+    await tester.tap(_key('ai-parked'));
+    await _App.settle(tester);
+    expect(find.descendant(of: _key('ai-draft-tab-1'), matching: find.byWidgetPredicate((w) => w is Icon && w.semanticLabel == '待核对')), findsOneWidget);
+    expect(_key('ai-unread-amounts'), findsOneWidget);
+    expect(find.text('先存 2 笔'), findsOneWidget);
+    await tester.tap(_key('ai-save-button'));
+    await _App.settle(tester);
+    expect(find.textContaining('还有 2 笔待核对'), findsOneWidget);
+    var bills = await tester.runAsync(() => app.db.select(app.db.bills).get());
+    expect(bills!.map((b) => b.title), unorderedEquals(['生椰拿铁', '三明治']));
+    expect(await tester.runAsync(() => app.db.select(app.db.refunds).get()), isEmpty);
+
+    // 重启。
+    await app.open(tester);
+    expect(_parked(2), findsOneWidget);
+    final job = app.container.read(aiJobsProvider).single;
+    expect(job.drafts!.map((d) => d.title), ['手冲咖啡', '退差价']);
+    expect(job.drafts![1].refundOf, 0, reason: '退款还跟着原来那笔');
+    expect(job.drafts![0].categoryId, isNotNull);
+    expect(job.savedBillIds, bills.map((b) => b.id).toSet());
+
+    await tester.tap(_key('ai-parked'));
+    await _App.settle(tester);
+    // 全都没核对时存不了。
+    expect(find.text('先核对金额'), findsOneWidget);
+    await tester.tap(_key('ai-save-button'));
+    await _App.settle(tester);
+    expect(find.byType(AiImportPage), findsOneWidget);
+    await tester.ensureVisible(_key('amount-confirm'));
+    await tester.tap(_key('amount-confirm'));
+    await _App.settle(tester);
+    expect(_key('amount-review-done'), findsOneWidget);
+    expect(jsonDecode(_json(app).readAsStringSync())['drafts'][0]['amount_confirmed'], isTrue);
+    await tester.tap(_key('ai-save-button'));
+    await _App.until(tester, () => find.byType(AiImportPage).evaluate().isEmpty);
+    bills = await tester.runAsync(() => app.db.select(app.db.bills).get());
+    expect(bills, hasLength(3));
+    final refund = await tester.runAsync(() => app.db.select(app.db.refunds).get());
+    expect(refund!.single.billId, bills!.firstWhere((b) => b.title == '手冲咖啡').id);
+    expect(_key('ai-parked'), findsNothing);
+    expect(app.drafts.listSync(), isEmpty, reason: '记完了截图副本也删掉');
+    expect(tester.takeException(), isNull);
+  });
+
+  testWidgets('单笔：没核对不能记，可以先留着；裁出原图对照，点「没错」后能记', (tester) async {
+    final app = await _app(tester, jobs: [
+      [_draft('手冲咖啡', 1990, block: true, images: [0])],
+    ]);
+    await tester.tap(_key('ai-parked'));
+    await _App.settle(tester);
+    expect(find.byType(AddBillPage), findsOneWidget);
+    expect(_key('amount-review'), findsOneWidget);
+    expect(find.textContaining('还有 1 笔没认出金额'), findsOneWidget);
+    expect(find.bySemanticsLabel('第 1 张图：实付款 ¥19.90'), findsOneWidget);
+    expect(find.text('还有一处实付 18.90'), findsOneWidget);
+    final crops = find.descendant(of: _key('amount-review'), matching: find.byType(AspectRatio));
+    // 两处都裁出来。
+    await _App.until(tester, () => crops.evaluate().length == 2);
+    expect(tester.widget<FilledButton>(_key('add-bill-confirm')).onPressed, isNull);
+    expect(find.text('保存'), findsNothing, reason: '底部有按钮，右上角不重复放');
+    // 打开金额键盘时用右上角的保存，也要拦住。
+    await tester.tap(_key('add-bill-amount'));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('保存'));
+    await _App.settle(tester);
+    expect(find.byType(AddBillPage), findsOneWidget);
+    await tester.tap(_key('keypad-collapse'));
+    await tester.pumpAndSettle();
+
+    await tester.tap(find.byTooltip('关闭'));
+    await tester.pumpAndSettle();
+    await tester.tap(_key('add-bill-keep'));
+    await _App.settle(tester);
+    expect(_parked(1), findsOneWidget);
+
+    await tester.tap(_key('ai-parked'));
+    await _App.settle(tester);
+    await tester.ensureVisible(_key('amount-confirm'));
+    await tester.tap(_key('amount-confirm'));
+    await _App.settle(tester);
+    await tester.tap(_key('add-bill-confirm'));
+    await _App.until(tester, () => app.container.read(aiJobsProvider).isEmpty);
+    final bills = await tester.runAsync(() => app.db.select(app.db.bills).get());
+    expect(bills!.single.amount, 1990);
+    expect(app.drafts.listSync(), isEmpty);
+  });
+
+  testWidgets('单笔：把金额改掉也算核对过，改回原来的数还要确认', (tester) async {
+    await _app(tester, jobs: [
+      [_draft('手冲咖啡', 1990, block: true, images: [0])],
+    ]);
+    await tester.tap(_key('ai-parked'));
+    await _App.settle(tester);
+    await tester.ensureVisible(_key('amount-edit'));
+    await tester.tap(_key('amount-edit'));
+    await tester.pumpAndSettle();
+    await tester.tap(_key('keypad-⌫'));
+    await tester.tap(_key('keypad-⌫'));
+    await tester.pumpAndSettle();
+    expect(_key('amount-review-done'), findsOneWidget);
+    await tester.tap(_key('keypad-9'));
+    await tester.pumpAndSettle();
+    expect(_key('amount-review'), findsOneWidget);
+  });
+
+  testWidgets('留了好几次：合成一行，点开选一次，可以单独丢弃', (tester) async {
+    final app = await _app(tester, jobs: [
+      [_draft('手冲咖啡', 1990, block: true, images: [0])],
+      [_draft('三明治', 1500), _draft('酸奶', 800)],
+    ]);
+    expect(_parked(3), findsOneWidget);
+    await tester.tap(_key('ai-parked'));
+    await tester.pumpAndSettle();
+    expect(find.text('手冲咖啡 ¥19.90'), findsOneWidget);
+    expect(find.text('三明治 ¥15.00 等 2 笔'), findsOneWidget);
+    final second = app.container.read(aiJobsProvider)[1].id;
+    await tester.tap(_key('ai-job-dismiss-$second'));
+    await tester.pumpAndSettle();
+    await tester.tap(_key('ai-job-dismiss-confirm'));
+    await tester.pumpAndSettle();
+    expect(find.text('1 笔待核对'), findsWidgets);
+    expect(app.drafts.listSync(), hasLength(1));
+  });
+
+  testWidgets('存到一半的清掉，坏文件不影响别的', (tester) async {
+    final app = await _app(tester, jobs: [
+      [_draft('三明治', 1500)],
+    ]);
+    final half = Directory(p.join(app.drafts.path, '1'))..createSync();
+    File(p.join(half.path, '0.png')).writeAsStringSync('x');
+    final broken = Directory(p.join(app.drafts.path, '2'))..createSync();
+    File(p.join(broken.path, 'draft.json')).writeAsStringSync('{坏');
+    await app.open(tester);
+    expect(_parked(1), findsOneWidget);
+    expect(half.existsSync(), isFalse);
+    expect(tester.takeException(), isNull);
+  });
+
+  testWidgets('自定义遮挡词：一次加几个，太短的不收，能删', (tester) async {
+    final app = await _app(tester);
+    app.container.read(appRouterProvider).push(AppRoutes.settingsAiChannel);
+    await _App.settle(tester);
+    await tester.scrollUntilVisible(_key('ai-private-word-field'), 200, scrollable: find.byType(Scrollable).last);
+    await tester.enterText(_key('ai-private-word-field'), '示例花园、甲，示例公司');
+    await tester.ensureVisible(_key('ai-private-word-add'));
+    await tester.tap(_key('ai-private-word-add'));
+    await _App.settle(tester);
+    expect(AiPrivateWords.load(app.prefs), ['示例花园', '示例公司']);
+    expect(tester.widget<TextField>(_key('ai-private-word-field')).controller!.text, '甲');
+    await tester.ensureVisible(_key('ai-private-word-示例花园'));
+    await tester.tap(
+      find.descendant(of: _key('ai-private-word-示例花园'), matching: find.byTooltip('删除')),
+    );
+    await _App.settle(tester);
+    expect(AiPrivateWords.load(app.prefs), ['示例公司']);
+  });
+
+  testWidgets('发给 AI 的内容：遮住的地方高亮，其他照原样', (tester) async {
+    await _app(tester);
+    showAiSentSheet(tester.element(find.byType(Scaffold).first), ['收货人 〔人名1〕\n实付 19.90', '第二次']);
+    await tester.pumpAndSettle();
+    expect(find.text('图 2'), findsOneWidget);
+    final line = tester.widget<Text>(
+      find.byWidgetPredicate((w) => w is Text && w.textSpan?.toPlainText() == '收货人 人名1\n实付 19.90'),
+    );
+    final spans = (line.textSpan! as TextSpan).children!.cast<TextSpan>();
+    expect(spans.where((s) => s.style?.backgroundColor != null).map((s) => s.text), ['人名1']);
+  });
+
+  test('金额出处对到本机认出的那一行：图从 0 数，行从 1 数，对不上的跳过', () {
+    const check = AmountCheck(sources: [(image: 1, line: 2), (image: 1, line: 9), (image: 5, line: 1)]);
+    final shots = AmountShot.of(check, const [
+      [OcrRow('别的图', Rect.zero)],
+      [OcrRow('示例咖啡店', Rect.zero), OcrRow('实付款 ¥19.90', _box)],
+    ]);
+    expect(shots.single.text, '实付款 ¥19.90');
+    expect(shots.single.image, 1);
+    expect(AmountShot.fromJson(jsonDecode(jsonEncode(shots.single.toJson())))!.box, _box);
+    expect(AmountShot.of(check, const []), isEmpty, reason: '没用本机认字');
+  });
+
+  testWidgets('裁原图：取满宽度，框对准那一行；超长图缩小后位置也对', (tester) async {
+    await tester.runAsync(() async {
+      final tmp = await Directory.systemTemp.createTemp('crop_');
+      try {
+        for (final height in [2000, 20000]) {
+          final recorder = ui.PictureRecorder();
+          Canvas(recorder)
+            ..drawColor(const Color(0xffffffff), BlendMode.src)
+            ..drawRect(_box, Paint()..color = const Color(0xffff0000));
+          final src = await recorder.endRecording().toImage(1080, height);
+          final png = await src.toByteData(format: ui.ImageByteFormat.png);
+          final file = File('${tmp.path}/$height.png')..writeAsBytesSync(png!.buffer.asUint8List());
+          final (:image, :mark) = await cropLine(file.path, _box);
+          final pixels = (await image.toByteData())!;
+          bool red(double x, double y) {
+            final at = (y.round() * image.width + x.round()) * 4;
+            return pixels.getUint8(at) > 200 && pixels.getUint8(at + 1) < 80;
+          }
+
+          expect(image.height, lessThan(300));
+          expect(red(mark.center.dx, mark.top + 3), isTrue);
+          expect(red(mark.center.dx, mark.bottom - 3), isTrue);
+          expect(red(mark.center.dx, mark.top - 4), isFalse);
+          expect(red(mark.center.dx, mark.bottom + 4), isFalse);
+          if (height == 20000) expect(image.width, lessThan(1080));
+        }
+      } finally {
+        tmp.deleteSync(recursive: true);
+      }
+    });
+  });
+}
+
+File _json(_App app) => File(p.join(app.drafts.listSync().single.path, 'draft.json'));

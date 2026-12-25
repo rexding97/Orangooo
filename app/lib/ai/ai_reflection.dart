@@ -16,9 +16,9 @@ import 'ai_channel.dart';
 import 'ai_context_builder.dart';
 import 'brain/ai_brain.dart';
 import 'ai_preferences.dart';
+import 'ai_private_words.dart';
 import 'ai_rule_service.dart';
 import 'ai_server.dart';
-import 'desensitize.dart';
 
 /// 一笔 AI 账单被用户改过的内容：字段名 → (改之前, 改之后)。
 class AiBillChange {
@@ -31,17 +31,16 @@ class AiBillChange {
   final Map<String, (String, String)> fields;
 
   Map<String, dynamic> toJson() => {
-        'merchant': desensitizeText(current['商户'] ?? ''),
-        'title': desensitizeText(current['标题'] ?? ''),
+        'merchant': current['商户'] ?? '',
+        'title': current['标题'] ?? '',
         'category': current['分类'] ?? '',
         'account': current['账户'] ?? '',
         'fields': [
           for (final e in fields.entries)
             {
               'field': e.key,
-              'before': desensitizeText(e.value.$1),
-              'after': desensitizeText(e.value.$2),
-            },
+              'before': e.value.$1,
+              'after': e.value.$2},
         ],
       };
 }
@@ -291,6 +290,7 @@ class AiReflectionController extends Notifier<bool> {
 
       final context = await buildAiImportContext(
         db,
+        privateWords: AiPrivateWords.load(_prefs),
         myMemberUuid: identity.memberUuid,
         ownerUsername: owner,
         forAssistant: true,
@@ -300,10 +300,7 @@ class AiReflectionController extends Notifier<bool> {
       final result = await ref.read(aiReflectServiceProvider).reflect(
             context: context,
             changes: [for (final c in changes) c.toJson()],
-            forgotten: [
-              for (final t in await repo.forgottenLearnedTexts(ledgerId: ledger.id, owner: owner))
-                desensitizeText(t),
-            ],
+            forgotten: await repo.forgottenLearnedTexts(ledgerId: ledger.id, owner: owner),
             channel: channel,
             baseUrl: server?.baseUrl ?? '',
             token: server?.token ?? '',

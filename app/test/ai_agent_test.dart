@@ -119,7 +119,7 @@ void main() {
     expect((await repo.listRules(ledgerId: s.ledgerId, owner: 'mia')).single.uuid, shared.uuid);
 
     // context.ai 注入。
-    final ctx = await buildAiImportContext(s.db, ownerUsername: 'mia');
+    final ctx = await buildAiImportContext(s.db, privateWords: const [], ownerUsername: 'mia');
     final ai = ctx['ai'] as Map<String, dynamic>;
     expect(ai['level'], 'detailed');
     expect(ai.containsKey('focus'), isFalse);
@@ -174,7 +174,7 @@ void main() {
     expect(memories.single.hitCount, 2);
     expect(memories.single.category, '餐饮/奶茶');
     expect(memories.single.active, isTrue);
-    final ctx2 = await buildAiImportContext(s.db, ownerUsername: 'mia');
+    final ctx2 = await buildAiImportContext(s.db, privateWords: const [], ownerUsername: 'mia');
     expect(((ctx2['ai'] as Map)['memories'] as List).length, 1);
 
     await repo.saveProfile(
@@ -184,7 +184,7 @@ void main() {
     );
     // 总开关关掉：记住的店还在，但不再发给 AI；用户自己教的规则照旧。
     expect((await repo.listMemories(ledgerId: s.ledgerId, owner: 'mia')).length, 1);
-    final off = (await buildAiImportContext(s.db, ownerUsername: 'mia'))['ai'] as Map;
+    final off = (await buildAiImportContext(s.db, privateWords: const [], ownerUsername: 'mia'))['ai'] as Map;
     expect(off['memories'], isNull);
     expect(off['rules'], isNotEmpty);
     await repo.clearMemories(ledgerId: s.ledgerId, owner: 'mia');

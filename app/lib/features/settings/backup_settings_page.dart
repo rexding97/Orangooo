@@ -435,6 +435,16 @@ class _BackupSettingsPageState extends ConsumerState<BackupSettingsPage> {
               child: ListView(
                 padding: const EdgeInsets.fromLTRB(16, 4, 16, 24),
                 children: [
+                  Padding(
+                    padding: const EdgeInsets.only(bottom: 12),
+                    child: PageButton(
+                      key: const ValueKey('backup-cloud'),
+                      label: '网盘自动备份',
+                      icon: Icons.cloud_sync_outlined,
+                      primary: true,
+                      onTap: () => context.push(AppRoutes.settingsCloudBackup),
+                    ),
+                  ),
                   _card(
                     c,
                     Column(

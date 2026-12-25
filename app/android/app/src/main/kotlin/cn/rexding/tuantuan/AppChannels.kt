@@ -159,6 +159,11 @@ class AppChannels(private val app: Application, messenger: BinaryMessenger) {
                     val code = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) info.longVersionCode else info.versionCode.toLong()
                     result.success(mapOf("version" to (info.versionName ?: ""), "build" to code.toString()))
                 }
+                // 网盘备份只在不计流量的网络（Wi-Fi）下传图片。
+                "isUnmeteredNetwork" -> {
+                    val cm = app.getSystemService(android.content.Context.CONNECTIVITY_SERVICE) as android.net.ConnectivityManager
+                    result.success(!cm.isActiveNetworkMetered)
+                }
                 "openUrl" -> {
                     val uri = (call.arguments as? String)?.let(Uri::parse)
                     if (uri?.scheme != "https") {

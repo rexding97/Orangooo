@@ -1,0 +1,184 @@
+// 网盘自动备份的设置页：连接、抄恢复码、备份、再次连接要原来的恢复码。
+import 'dart:io';
+
+import 'package:drift/native.dart';
+import 'package:flutter_riverpod/flutter_riverpod.dart';
+import 'package:flutter_test/flutter_test.dart';
+import 'package:material_ui/material_ui.dart';
+import 'package:shared_preferences/shared_preferences.dart';
+import 'package:chengtuan_ledger/app.dart';
+import 'package:chengtuan_ledger/core/router/app_router.dart';
+import 'package:chengtuan_ledger/core/theme/theme_controller.dart';
+import 'package:chengtuan_ledger/core/widgets/svg_asset_cache.dart';
+import 'package:chengtuan_ledger/data/cloud_backup/backup_crypto.dart';
+import 'package:chengtuan_ledger/data/cloud_backup/cloud_backup.dart';
+import 'package:chengtuan_ledger/data/cloud_backup/cloud_backup_controller.dart';
+import 'package:chengtuan_ledger/data/database/app_database.dart';
+import 'package:chengtuan_ledger/data/media/media_store.dart';
+import 'package:chengtuan_ledger/data/providers.dart';
+import 'package:chengtuan_ledger/data/seed/seed_data.dart';
+
+import 'fake_webdav.dart';
+import 'test_fonts.dart';
+
+class _Vault implements CloudBackupVault {
+  String? value;
+  @override
+  Future<String?> read() async => value;
+  @override
+  Future<void> write(String? v) async => value = v;
+}
+
+Finder _key(String k) => find.byKey(ValueKey(k));
+
+void main() {
+  TestWidgetsFlutterBinding.ensureInitialized();
+  setUpAll(() async {
+    await loadTestFonts();
+    await SvgAssetCache.preload();
+  });
+
+  testWidgets('连接网盘、抄恢复码、备份；再连同一个位置要原来的恢复码；失败超过 3 天首页提醒', (tester) async {
+    tester.view.physicalSize = const Size(780, 1688);
+    tester.view.devicePixelRatio = 2;
+    addTearDown(tester.view.reset);
+    // 测试框架默认把所有网络请求挡掉，这里要真的连本机的假网盘。
+    HttpOverrides.global = null;
+    late FakeWebDav server;
+    late Directory tmp;
+    late AppDatabase db;
+    late MediaStore media;
+    late SharedPreferences prefs;
+    await tester.runAsync(() async {
+      SharedPreferences.setMockInitialValues({});
+      prefs = await SharedPreferences.getInstance();
+      server = await FakeWebDav.start();
+      tmp = await Directory.systemTemp.createTemp('cloud_page_');
+      media = MediaStore(Directory('${tmp.path}/support'));
+      await media.ensureDirectories();
+      db = AppDatabase(NativeDatabase.memory(), deviceId: 'cloud-page');
+      await seedIfNeeded(db, now: DateTime(2026, 12, 1));
+    });
+    addTearDown(() async {
+      await server.close();
+      await db.close();
+      tmp.deleteSync(recursive: true);
+    });
+    final vault = _Vault();
+    final container = ProviderContainer(
+      overrides: [
+        sharedPreferencesProvider.overrideWithValue(prefs),
+        appDatabaseProvider.overrideWithValue(db),
+        mediaStoreProvider.overrideWithValue(media),
+        cloudBackupVaultProvider.overrideWithValue(vault),
+        unmeteredNetworkProvider.overrideWithValue(() async => true),
+        cloudBackupTempDirProvider.overrideWithValue(() async => tmp),
+      ],
+    );
+    addTearDown(container.dispose);
+    await tester.pumpWidget(
+      UncontrolledProviderScope(container: container, child: const ChengtuanApp()),
+    );
+
+    Future<void> until(bool Function() done) async {
+      for (var i = 0; i < 300 && !done(); i++) {
+        await tester.runAsync(() => Future<void>.delayed(const Duration(milliseconds: 20)));
+        await tester.pump(const Duration(milliseconds: 20));
+      }
+      expect(done(), isTrue, reason: '等太久了');
+      await tester.pumpAndSettle();
+    }
+
+    await until(() => find.text('图记').evaluate().isNotEmpty);
+    container.read(appRouterProvider).push(AppRoutes.settingsCloudBackup);
+    await until(() => _key('cloud-connect').evaluate().isNotEmpty);
+
+    // 地址不像样、密码不对，都留在这一步并说明。
+    await tester.enterText(_key('cloud-url'), '192.168.1.2/dav');
+    await tester.tap(_key('cloud-connect'));
+    await tester.pumpAndSettle();
+    expect(find.textContaining('http://'), findsOneWidget);
+    await tester.enterText(_key('cloud-url'), server.url);
+    await tester.enterText(_key('cloud-user'), 'u');
+    await tester.enterText(_key('cloud-password'), '错的');
+    await tester.tap(_key('cloud-connect'));
+    await until(() => find.text('网盘的账号或密码不对').evaluate().isNotEmpty);
+    await tester.enterText(_key('cloud-password'), 'p');
+    await tester.tap(_key('cloud-connect'));
+    await until(() => _key('cloud-new-code').evaluate().isNotEmpty);
+
+    // 没抄对不让过。
+    final shown = tester.widget<SelectableText>(_key('cloud-new-code')).data!;
+    final groups = shown.split('-');
+    await tester.enterText(_key('cloud-code-confirm'), '${groups[0]}${groups[1]}');
+    await tester.tap(_key('cloud-start'));
+    await tester.pumpAndSettle();
+    expect(find.textContaining('对不上'), findsOneWidget);
+    expect(vault.value, isNull);
+    await tester.enterText(_key('cloud-code-confirm'), '${groups[1]} ${groups[3]}'.toLowerCase());
+    await tester.tap(_key('cloud-start'));
+    await until(() => find.textContaining('上次备份：').evaluate().isNotEmpty);
+    expect(tester.widget<Switch>(_key('cloud-enabled')).value, isTrue);
+    expect(server.files.keys.where((k) => k.contains('/snapshots/')), hasLength(1));
+    expect(CloudBackupConfig.parse(vault.value)!.code, BackupKey.parse(shown)!.code);
+    expect(CloudBackupState.load(media).lastError, '');
+
+    // 能再看恢复码。
+    await tester.ensureVisible(_key('cloud-show-code'));
+    await tester.tap(_key('cloud-show-code'));
+    await tester.pumpAndSettle();
+    expect(tester.widget<SelectableText>(_key('cloud-code-shown')).data, shown);
+    await tester.tap(find.text('好了'));
+    await tester.pumpAndSettle();
+
+    // 网盘连不上了：记下原因；超过 3 天首页提醒。
+    server.password = '改了';
+    await tester.ensureVisible(_key('cloud-backup-now'));
+    await tester.tap(_key('cloud-backup-now'));
+    await until(() => _key('cloud-error').evaluate().isNotEmpty);
+    expect(find.textContaining('账号或密码不对'), findsWidgets);
+    server.password = 'p';
+    final state = CloudBackupState.load(media)
+      ..lastOk = DateTime.now().subtract(const Duration(days: 4))
+      ..save();
+    expect(state.lastError, isNotEmpty);
+    await tester.runAsync(() => container.read(cloudBackupProvider.notifier).refresh());
+    container.read(appRouterProvider).go(AppRoutes.home);
+    await tester.pumpAndSettle();
+    expect(_key('home-backup-overdue'), findsOneWidget);
+    // 回到 App 时自动再试（失败已过一小时），成功后提醒消失。
+    state
+      ..lastTry = DateTime.now().subtract(const Duration(hours: 2))
+      ..save();
+    await tester.runAsync(() => container.read(cloudBackupProvider.notifier).runIfDue());
+    await tester.pumpAndSettle();
+    expect(_key('home-backup-overdue'), findsNothing);
+    expect(CloudBackupState.load(media).lastError, '');
+
+    // 忘掉网盘后再连同一个位置：要原来的恢复码。
+    container.read(appRouterProvider).push(AppRoutes.settingsCloudBackup);
+    await until(() => _key('cloud-disconnect').evaluate().isNotEmpty);
+    await tester.ensureVisible(_key('cloud-disconnect'));
+    await tester.tap(_key('cloud-disconnect'));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('不再使用'));
+    await until(() => _key('cloud-connect').evaluate().isNotEmpty);
+    expect(vault.value, isNull);
+    expect(server.files, isNotEmpty, reason: '网盘上的备份不删');
+    await tester.enterText(_key('cloud-url'), server.url);
+    await tester.enterText(_key('cloud-user'), 'u');
+    await tester.enterText(_key('cloud-password'), 'p');
+    await tester.tap(_key('cloud-connect'));
+    await until(() => _key('cloud-code-existing').evaluate().isNotEmpty);
+    await tester.enterText(_key('cloud-code-existing'), BackupKey.generate().shown);
+    await tester.tap(_key('cloud-use-code'));
+    await until(() => find.text('恢复码不对').evaluate().isNotEmpty);
+    await tester.enterText(_key('cloud-code-existing'), shown);
+    await tester.tap(_key('cloud-use-code'));
+    await until(() => _key('cloud-find').evaluate().isNotEmpty);
+    expect(tester.widget<Switch>(_key('cloud-enabled')).value, isFalse, reason: '接上已有的备份不会自动开始传');
+    await tester.tap(_key('cloud-find'));
+    await until(() => find.textContaining(' 笔 · ').evaluate().isNotEmpty);
+    expect(tester.takeException(), isNull);
+  });
+}

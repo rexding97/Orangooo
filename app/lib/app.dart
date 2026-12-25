@@ -5,6 +5,7 @@ import 'package:flutter/services.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:material_ui/material_ui.dart';
 
+import 'data/cloud_backup/cloud_backup_controller.dart';
 import 'ai/ai_reflection.dart';
 import 'core/router/app_router.dart';
 import 'core/theme/app_themes.dart';
@@ -53,7 +54,10 @@ class _ChengtuanAppState extends ConsumerState<ChengtuanApp>
 
   /// 每天第一次用 App 时在后台总结昨天对 AI 账单的修改；没有改动就不会请求 AI。
   void _reflectDaily() {
-    if (mounted) unawaited(ref.read(aiReflectionProvider.notifier).runDaily());
+    if (!mounted) return;
+    unawaited(ref.read(aiReflectionProvider.notifier).runDaily());
+    // 顺便看看该不该备份到网盘。
+    unawaited(ref.read(cloudBackupProvider.notifier).runIfDue());
   }
 
   @override

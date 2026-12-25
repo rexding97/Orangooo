@@ -1,0 +1,343 @@
+// 网盘备份：加密、只传一次、换一部手机凭恢复码恢复。
+import 'dart:convert';
+import 'dart:io';
+import 'dart:math';
+import 'dart:typed_data';
+
+import 'package:crypto/crypto.dart';
+import 'package:drift/native.dart';
+import 'package:flutter_test/flutter_test.dart';
+import 'package:path/path.dart' as p;
+import 'package:chengtuan_ledger/data/backup/ledger_backup.dart';
+import 'package:chengtuan_ledger/data/cloud_backup/backup_crypto.dart';
+import 'package:chengtuan_ledger/data/cloud_backup/cloud_backup.dart';
+import 'package:chengtuan_ledger/data/cloud_backup/cloud_backup_controller.dart';
+import 'package:chengtuan_ledger/data/cloud_backup/webdav_client.dart';
+import 'package:chengtuan_ledger/data/database/app_database.dart';
+import 'package:chengtuan_ledger/data/database/tables.dart';
+import 'package:chengtuan_ledger/data/media/media_store.dart';
+import 'package:chengtuan_ledger/data/repositories/attachment_repository.dart';
+import 'package:chengtuan_ledger/data/repositories/bill_repository.dart';
+import 'package:chengtuan_ledger/data/seed/seed_data.dart';
+
+import 'fake_webdav.dart';
+
+class _Phone {
+  _Phone(this.db, this.store);
+  final AppDatabase db;
+  final MediaStore store;
+
+  static Future<_Phone> create(Directory tmp, String name, {bool seed = true}) async {
+    final store = MediaStore(Directory(p.join(tmp.path, name)));
+    await store.ensureDirectories();
+    final db = AppDatabase(NativeDatabase.memory(), deviceId: name);
+    addTearDown(db.close);
+    if (seed) await seedIfNeeded(db, now: DateTime(2026, 12, 1));
+    return _Phone(db, store);
+  }
+
+  /// 记一笔带图的账；[keepOriginal] 为假表示原图在别的手机上，这里只有缩略图。
+  Future<String> bill(String title, int cents, {bool keepOriginal = true}) async {
+    final ledger = (await db.select(db.ledgers).get()).first;
+    final id = await BillRepository(db).createBill(
+      ledgerId: ledger.id,
+      type: BillType.expense,
+      amountCents: cents,
+      occurredAt: DateTime(2026, 12, 18, 19, 42),
+      title: title,
+      account: '微信支付',
+    );
+    final image = Uint8List.fromList(utf8.encode('原图：$title' * 50));
+    final sha = sha256.convert(image).toString();
+    final orig = 'media/originals/${sha.substring(0, 2)}/$sha.png';
+    final thumb = 'media/thumbs/$sha.jpg';
+    if (keepOriginal) {
+      await store.originalFile(orig).parent.create(recursive: true);
+      await store.originalFile(orig).writeAsBytes(image);
+    }
+    await store.thumbFile(thumb).writeAsBytes(utf8.encode('缩略图：$title'));
+    await AttachmentRepository(db).addAttachment(
+      ownerType: AttachmentOwnerType.bill,
+      ownerId: id,
+      sha256: sha,
+      originalPath: orig,
+      thumbPath: thumb,
+      kind: 'bill',
+    );
+    return sha;
+  }
+}
+
+void main() {
+  late Directory tmp;
+  late FakeWebDav server;
+  final key = BackupKey.generate(Random(7));
+
+  setUp(() async {
+    tmp = await Directory.systemTemp.createTemp('cloud_backup_');
+    server = await FakeWebDav.start();
+  });
+  tearDown(() async {
+    await server.close();
+    tmp.deleteSync(recursive: true);
+  });
+
+  CloudBackup cloud([BackupKey? k]) {
+    final dav = WebDavClient(baseUrl: server.url, username: 'u', password: 'p');
+    addTearDown(dav.close);
+    return CloudBackup(dav: dav, key: k ?? key);
+  }
+
+  test('恢复码：抄的时候带空格、横线、小写都认；抄错了解不开', () async {
+    expect(key.code, hasLength(20));
+    expect(key.shown.split('-'), hasLength(5));
+    expect(BackupKey.parse(' ${key.shown.toLowerCase().replaceAll('-', ' ')} ')!.code, key.code);
+    expect(BackupKey.parse('${key.code}A'), isNull);
+    expect(BackupKey.parse(key.code.replaceRange(0, 1, '0')), isNull, reason: '没有 0 和 1');
+
+    final sealed = await key.seal(utf8.encode('实付 19.90'), 'snapshot');
+    expect(utf8.decode(sealed, allowMalformed: true), isNot(contains('19.90')));
+    expect(utf8.decode(await key.open(sealed, 'snapshot')), '实付 19.90');
+    final other = BackupKey.generate(Random(8));
+    await expectLater(other.open(sealed, 'snapshot'), throwsA(isA<BackupCryptoException>()));
+    await expectLater(key.open(sealed, 'blob'), throwsA(isA<BackupCryptoException>()), reason: '挪了位置');
+    sealed[sealed.length - 20] ^= 1;
+    await expectLater(key.open(sealed, 'snapshot'), throwsA(isA<BackupCryptoException>()), reason: '被改过');
+    expect(key.name('o', 'abc'), isNot(contains('abc')));
+    expect(key.name('o', 'abc'), key.name('o', 'abc'));
+    expect(key.name('o', 'abc'), isNot(key.name('t', 'abc')));
+  });
+
+  test('旧备份：留最近 7 天每天最后一份，加每个月最后一份，别的文件不碰', () {
+    final names = [
+      '20261031-080000.ogb',
+      '20261130-080000.ogb',
+      for (var d = 1; d <= 10; d++) ...[
+        '202612${'$d'.padLeft(2, '0')}-080000.ogb',
+        '202612${'$d'.padLeft(2, '0')}-200000.ogb',
+      ],
+      '别人的文件.txt',
+      '20261210-200000.ogb.part',
+    ];
+    final gone = CloudBackup.expired(names);
+    final kept = names.where((n) => !gone.contains(n)).toList();
+    expect(kept, [
+      '20261031-080000.ogb',
+      '20261130-080000.ogb',
+      for (var d = 4; d <= 10; d++) '202612${'$d'.padLeft(2, '0')}-200000.ogb',
+      '别人的文件.txt',
+      '20261210-200000.ogb.part',
+    ]);
+  });
+
+  test('备份后换一部手机恢复：笔数、金额、图片都对；网盘上看不到明文', () async {
+    final a = await _Phone.create(tmp, 'a');
+    final shas = [await a.bill('手冲咖啡', 1990), await a.bill('三明治', 1500)];
+    final away = await a.bill('对方拍的', 800, keepOriginal: false);
+    final progress = <(int, int)>[];
+    final state = await cloud().backup(
+      db: a.db,
+      mediaStore: a.store,
+      onProgress: (d, t) => progress.add((d, t)),
+    );
+    expect(state.lastOk, isNotNull);
+    expect((state.images, state.pending, state.thumbOnly), (3, 0, 1));
+    expect(progress.last, (3, 3));
+    // 网盘上：名字和内容里都没有明文。
+    final all = server.files.entries.map((e) => '${e.key}\n${latin1.decode(e.value)}').join('\n');
+    for (final secret in ['手冲咖啡', 'backup.json', ...shas, '原图']) {
+      expect(all, isNot(contains(secret)));
+      expect(all, isNot(contains(latin1.decode(utf8.encode(secret)))));
+    }
+    expect(server.files.keys.where((k) => k.contains('/snapshots/')), hasLength(1));
+    expect(server.files.keys.where((k) => k.endsWith('.part')), isEmpty);
+
+    // 没有改动再备份一次：不多传任何东西。
+    final puts = server.count('PUT', 'blobs/');
+    expect(puts, 5, reason: '3 张缩略图 + 2 张原图');
+    await cloud().backup(db: a.db, mediaStore: a.store);
+    expect(server.count('PUT', 'blobs/'), puts, reason: '图片没有重传');
+    expect(server.files.keys.where((k) => k.contains('/snapshots/')), hasLength(1));
+    // 进度记录丢了（重装）：对着网盘核对，也不重传。
+    CloudBackupState.fileOf(a.store).deleteSync();
+    final blobPuts = server.count('PUT', 'blobs/');
+    await cloud().backup(db: a.db, mediaStore: a.store, now: DateTime(2026, 12, 26));
+    expect(server.count('PUT', 'blobs/'), blobPuts);
+
+    // 另一部手机：只有网盘账号和恢复码。
+    final found = await cloud(BackupKey.parse(key.shown)).ledgers();
+    expect(found.single.bills, 3);
+    expect(found.single.images, 3);
+    final b = await _Phone.create(tmp, 'b', seed: false);
+    final zip = File(p.join(tmp.path, 'snapshot.zip'));
+    final names = await cloud().snapshots(found.single.uuid);
+    await cloud().downloadSnapshot(found.single.uuid, names.first, zip);
+    await LedgerBackupService(db: b.db, mediaStore: b.store).importFile(
+      zip,
+      asNew: const RestoreAsNew(ledgerUuid: 'new-ledger', name: '恢复的账本'),
+    );
+    final bills = await b.db.select(b.db.bills).get();
+    expect(bills.map((x) => x.title), unorderedEquals(['手冲咖啡', '三明治', '对方拍的']));
+    expect(bills.fold(0, (s, x) => s + x.amount), 4290);
+    expect((await b.db.select(b.db.ledgers).get()).single.uuid, 'new-ledger');
+
+    final images = await cloud().restoreImages(db: b.db, mediaStore: b.store);
+    expect((images.missing, images.damaged), (1, 0));
+    for (final sha in shas) {
+      // 扩展名不在同步数据里，恢复出来统一是 .jpg，内容不变。
+      final rel = 'media/originals/${sha.substring(0, 2)}/$sha';
+      expect(
+        b.store.originalFile('$rel.jpg').readAsBytesSync(),
+        a.store.originalFile('$rel.png').readAsBytesSync(),
+      );
+    }
+    expect(utf8.decode(b.store.thumbFile('media/thumbs/$away.jpg').readAsBytesSync()), '缩略图：对方拍的');
+    // 再补一次：已经有的不重新下载。
+    final gets = server.count('GET', 'blobs/o/');
+    await cloud().restoreImages(db: b.db, mediaStore: b.store);
+    expect(server.count('GET', 'blobs/o/'), gets + 1, reason: '只有缺的那张再问一次');
+
+    // 恢复出来的账本接着备份：图片和原来共用，不重传。
+    final before = server.count('PUT', 'blobs/');
+    await cloud().backup(db: b.db, mediaStore: b.store);
+    expect(server.count('PUT', 'blobs/'), before);
+    expect((await cloud().ledgers()).map((l) => l.name), contains('恢复的账本'));
+  });
+
+  test('没连 Wi-Fi 只传账单数据，图片记着下次传；中途限速，下次接着来', () async {
+    final a = await _Phone.create(tmp, 'a');
+    for (var i = 0; i < 4; i++) {
+      await a.bill('账单$i', 100 + i);
+    }
+    var state = await cloud().backup(db: a.db, mediaStore: a.store, withImages: false);
+    expect((state.pending, state.lastOk != null), (4, true));
+    expect(server.count('PUT', 'blobs/'), 0);
+    expect(server.files.keys.where((k) => k.contains('/snapshots/')), hasLength(1));
+
+    var seen = 0;
+    server.fail = (m, path) => m == 'PUT' && path.contains('blobs/o/') && ++seen > 2 ? 503 : null;
+    await expectLater(
+      cloud().backup(db: a.db, mediaStore: a.store),
+      throwsA(isA<WebDavException>().having((e) => e.problem, 'problem', WebDavProblem.busy)),
+    );
+    expect(CloudBackupState.load(a.store).lastError, contains('限速'));
+    server.fail = null;
+    final before = server.count('PUT', 'blobs/o/');
+    state = await cloud().backup(db: a.db, mediaStore: a.store);
+    expect((state.pending, state.lastError), (0, ''));
+    expect(server.count('PUT', 'blobs/o/') - before, 2, reason: '传过的两张不重传');
+  });
+
+  // 对着真的 WebDAV 服务跑一遍，平时不跑：
+  //   CLOUD_BACKUP_DAV=http://127.0.0.1:58765/ CLOUD_BACKUP_DAV_USER=u CLOUD_BACKUP_DAV_PASSWORD=p \
+  //     flutter test test/cloud_backup_test.dart
+  // 会在那个位置建 orangooo-backup-test/ 并留着，自己删。
+  test('真的 WebDAV 服务：备份、再备份、恢复', () async {
+    final env = Platform.environment;
+    final base = env['CLOUD_BACKUP_DAV']!.replaceAll(RegExp(r'/+$'), '');
+    final parent = WebDavClient(
+      baseUrl: base,
+      username: env['CLOUD_BACKUP_DAV_USER'] ?? '',
+      password: env['CLOUD_BACKUP_DAV_PASSWORD'] ?? '',
+    );
+    await parent.ensureDir('orangooo-backup-test');
+    parent.close();
+    final dav = WebDavClient(
+      baseUrl: '$base/orangooo-backup-test/',
+      username: env['CLOUD_BACKUP_DAV_USER'] ?? '',
+      password: env['CLOUD_BACKUP_DAV_PASSWORD'] ?? '',
+    );
+    addTearDown(dav.close);
+    final realKey = BackupKey.generate();
+    final real = CloudBackup(dav: dav, key: realKey);
+    final a = await _Phone.create(tmp, 'a');
+    final shas = [for (var i = 0; i < 5; i++) await a.bill('账单 $i', 100 + i)];
+    final watch = Stopwatch()..start();
+    var state = await real.backup(db: a.db, mediaStore: a.store);
+    expect((state.images, state.pending, state.thumbOnly, state.lastError), (5, 0, 0, ''));
+    await a.bill('后来的', 999);
+    state = await real.backup(db: a.db, mediaStore: a.store, now: DateTime.now().add(const Duration(seconds: 2)));
+    expect(state.images, 6);
+    final ledger = (await real.ledgers()).firstWhere((l) => l.bills == 6);
+    final names = await real.snapshots(ledger.uuid);
+    expect(names.length, greaterThanOrEqualTo(1));
+    final b = await _Phone.create(tmp, 'b', seed: false);
+    final zip = File(p.join(tmp.path, 'real.zip'));
+    await real.downloadSnapshot(ledger.uuid, names.first, zip);
+    await LedgerBackupService(db: b.db, mediaStore: b.store).importFile(
+      zip,
+      asNew: const RestoreAsNew(ledgerUuid: 'real-restored', name: '恢复的'),
+    );
+    final images = await real.restoreImages(db: b.db, mediaStore: b.store);
+    expect((images.restored, images.missing, images.damaged), (12, 0, 0));
+    expect((await b.db.select(b.db.bills).get()).length, 6);
+    for (final sha in shas) {
+      expect(b.store.originalFile('media/originals/${sha.substring(0, 2)}/$sha.jpg').existsSync(), isTrue);
+    }
+    // ignore: avoid_print
+    print('真实服务用时 ${watch.elapsedMilliseconds} ms，恢复码 ${realKey.shown}');
+  }, skip: Platform.environment['CLOUD_BACKUP_DAV'] == null ? '没有给真实服务地址' : false);
+
+  test('什么时候自动备份：每天一次，失败歇一小时，欠着的图片等 Wi-Fi', () {
+    final now = DateTime(2026, 12, 25, 12);
+    CloudBackupState s({int okHours = -1, int tryMinutes = -1, String error = '', int pending = 0}) =>
+        CloudBackupState(File('${tmp.path}/x.json'))
+          ..enabled = true
+          ..lastOk = okHours < 0 ? null : now.subtract(Duration(hours: okHours))
+          ..lastTry = tryMinutes < 0 ? null : now.subtract(Duration(minutes: tryMinutes))
+          ..lastError = error
+          ..pending = pending;
+    bool due(CloudBackupState state, {bool wifi = true}) => cloudBackupDue(state, now, unmetered: wifi);
+    expect(due(s()), isTrue, reason: '从没备份过');
+    expect(due(s()..enabled = false), isFalse);
+    expect(due(s(okHours: 3, tryMinutes: 180)), isFalse);
+    expect(due(s(okHours: 21, tryMinutes: 21 * 60)), isTrue);
+    expect(due(s(okHours: 30, tryMinutes: 10, error: '连不上')), isFalse, reason: '刚失败过');
+    expect(due(s(okHours: 30, tryMinutes: 90, error: '连不上')), isTrue);
+    expect(due(s(okHours: 3, tryMinutes: 180, pending: 5)), isTrue, reason: '现在有 Wi-Fi，补图片');
+    expect(due(s(okHours: 3, tryMinutes: 180, pending: 5), wifi: false), isFalse);
+
+    CloudBackupStatus status(CloudBackupState state) => CloudBackupStatus(
+      config: const CloudBackupConfig(url: 'u', username: 'n', password: 'p', code: 'c'),
+      state: state,
+    );
+    expect(status(s(okHours: 80, error: '连不上')).overdue(now), isTrue);
+    expect(status(s(okHours: 80)).overdue(now), isFalse, reason: '没出错，只是没到时间或没打开');
+    expect(status(s(okHours: 30, error: '连不上')).overdue(now), isFalse);
+    expect(
+      status(s(error: '连不上')..enabledAt = now.subtract(const Duration(days: 4))).overdue(now),
+      isTrue,
+      reason: '开了以后一次都没成功',
+    );
+    final json = const CloudBackupConfig(url: 'u', username: 'n', password: 'p', code: 'bad').toJson();
+    expect(CloudBackupConfig.parse(json), isNull, reason: '恢复码读出来不对就当没设置');
+    expect(CloudBackupConfig.parse(null), isNull);
+  });
+
+  test('恢复码不对、账号不对、位置上没有备份，都说得清', () async {
+    final a = await _Phone.create(tmp, 'a');
+    await cloud().backup(db: a.db, mediaStore: a.store);
+    final other = BackupKey.generate(Random(9));
+    await expectLater(cloud(other).ledgers(), throwsA(isA<BackupCryptoException>()));
+    // 这个位置已经有别的恢复码的备份：不能悄悄混进去。
+    await expectLater(
+      cloud(other).backup(db: a.db, mediaStore: a.store),
+      throwsA(isA<BackupCryptoException>()),
+    );
+    server.password = '改了';
+    await expectLater(
+      cloud().ledgers(),
+      throwsA(isA<WebDavException>().having((e) => e.problem, 'problem', WebDavProblem.auth)),
+    );
+    server
+      ..password = 'p'
+      ..files.clear();
+    await expectLater(cloud().ledgers(), throwsA(isA<CloudBackupException>()));
+    final gone = WebDavClient(baseUrl: 'http://127.0.0.1:9/', username: 'u', password: 'p');
+    addTearDown(gone.close);
+    await expectLater(
+      gone.list(''),
+      throwsA(isA<WebDavException>().having((e) => e.problem, 'problem', WebDavProblem.network)),
+    );
+  });
+}

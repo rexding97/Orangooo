@@ -5,6 +5,7 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:go_router/go_router.dart';
 import 'package:material_ui/material_ui.dart';
 
+import '../../data/cloud_backup/cloud_backup_controller.dart';
 import '../../core/router/app_router.dart';
 import '../../core/services/image_picker_service.dart';
 import '../../core/services/screenshot_capture_service.dart';
@@ -426,6 +427,17 @@ class _HomePageState extends ConsumerState<HomePage>
                             readOnly,
                             key: const ValueKey('home-read-only'),
                             tone: NoticeTone.warning,
+                          ),
+                        ),
+                      ),
+                    if (ref.watch(cloudBackupProvider).overdue(DateTime.now()))
+                      SliverToBoxAdapter(
+                        child: Padding(
+                          padding: const EdgeInsets.fromLTRB(16, 4, 16, 8),
+                          child: GestureDetector(
+                            key: const ValueKey('home-backup-overdue'),
+                            onTap: () => context.push(AppRoutes.settingsCloudBackup),
+                            child: const NoticeBox('网盘备份超过 3 天没成功，点这里看看', tone: NoticeTone.warning),
                           ),
                         ),
                       ),

@@ -20,6 +20,7 @@ import '../../features/search/search_page.dart';
 import '../../features/about/about_page.dart';
 import '../../features/settings/ai_settings_page.dart';
 import '../../features/settings/backup_settings_page.dart';
+import '../../features/settings/cloud_backup_page.dart';
 import '../../features/settings/screenshot_capture_settings_page.dart';
 import '../../features/settings/settings_page.dart';
 import '../../features/settings/account_page.dart';
@@ -72,6 +73,7 @@ abstract final class AppRoutes {
   static const settingsAi = '/settings/ai';
   static const settingsAiChannel = '/settings/ai-channel';
   static const settingsBackup = '/settings/backup';
+  static const settingsCloudBackup = '/settings/backup/cloud';
   static const settingsAbout = '/settings/about';
   static const ledgersMine = '/ledgers';
   static const ledgerNew = '/ledgers/new';
@@ -245,6 +247,10 @@ final appRouterProvider = Provider<GoRouter>((ref) {
       GoRoute(
         path: AppRoutes.settingsBackup,
         builder: (context, state) => const BackupSettingsPage(),
+      ),
+      GoRoute(
+        path: AppRoutes.settingsCloudBackup,
+        builder: (context, state) => const CloudBackupPage(),
       ),
       GoRoute(
         path: AppRoutes.ledgersMine,

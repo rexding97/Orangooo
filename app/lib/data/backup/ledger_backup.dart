@@ -94,7 +94,7 @@ class LedgerBackupService {
     BackupProgress? onProgress,
   }) async {
     final records = await _engine.exportAllRecords();
-    final images = includeImages ? await _images() : const <_BackupImage>[];
+    final images = includeImages ? await this.images() : const <BackupImage>[];
     final ledger = await (db.select(db.ledgers)
           ..where((l) => l.deletedAt.isNull())
           ..limit(1))
@@ -151,8 +151,9 @@ class LedgerBackupService {
     );
   }
 
-  Future<List<_BackupImage>> _images() async {
-    final out = <String, _BackupImage>{};
+  /// 这本账用到的全部图片（账单图片和自定义图标），同一张只列一次。
+  Future<List<BackupImage>> images() async {
+    final out = <String, BackupImage>{};
     final attachments =
         await (db.select(db.attachments)..where((a) => a.deletedAt.isNull())).get();
     for (final a in attachments) {
@@ -160,7 +161,7 @@ class LedgerBackupService {
       if (!_shaPattern.hasMatch(sha)) continue;
       out.putIfAbsent(
         sha,
-        () => _BackupImage(
+        () => BackupImage(
           sha,
           'originals',
           mediaStore.originalFile(a.originalPath.trim()),
@@ -175,7 +176,7 @@ class LedgerBackupService {
       final sha = p.basenameWithoutExtension(c.iconRef.trim()).toLowerCase();
       if (!_shaPattern.hasMatch(sha)) continue;
       final path = c.iconRef.contains('/') ? c.iconRef.trim() : 'media/icons/$sha.png';
-      out.putIfAbsent('icon-$sha', () => _BackupImage(sha, 'icons', mediaStore.iconFile(path)));
+      out.putIfAbsent('icon-$sha', () => BackupImage(sha, 'icons', mediaStore.iconFile(path)));
     }
     return out.values.toList();
   }
@@ -356,8 +357,9 @@ class LedgerBackupService {
   });
 }
 
-class _BackupImage {
-  _BackupImage(this.sha, this.folder, this.file, {this.thumb});
+/// 备份里的一张图。
+class BackupImage {
+  BackupImage(this.sha, this.folder, this.file, {this.thumb});
   final String sha;
 
   /// 备份里放在哪个目录：originals / icons。

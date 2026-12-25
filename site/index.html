@@ -4,10 +4,10 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>橙团记账：付完款截张图，账就记好了</title>
-<meta name="description" content="橙团记账是给家庭用的安卓记账应用。从付款截图里读出金额、商户和分类，确认后入账；账单存在自己手机里，也能和家人的手机直接同步。个人和家庭免费，没有广告。">
+<meta name="description" content="橙团记账是给家庭用的安卓记账应用。付款截图丢给它，金额、商户、分类自动填好；和家人的手机直接同步，不经过服务器；查账、改账、换设置，跟 AI 助手说一声就行。免费，没有广告。">
 <meta name="theme-color" content="#FFF9F2">
 <meta property="og:title" content="橙团记账">
-<meta property="og:description" content="付完款截张图，账就记好了。给家庭用的安卓记账应用，免费，没有广告。">
+<meta property="og:description" content="付完款截张图，账就记好了。和家人直接同步，查账改账说一声就行。">
 <meta property="og:type" content="website">
 <meta property="og:image" content="{{url}}/og.png">
 <link rel="canonical" href="{{url}}/">
@@ -19,9 +19,9 @@
 <header class="top">
   <a class="brand" href="./"><img src="icon.svg" alt="" width="36" height="36">橙团记账</a>
   <nav aria-label="主要">
-    <a href="#features">功能</a>
-    <a href="#privacy">隐私</a>
-    <a href="#faq">常见问题</a>
+    <a href="#snap">截图记账</a>
+    <a href="#share">家人直连</a>
+    <a href="#talk">AI 助手</a>
     <a class="btn small" href="#download">下载</a>
   </nav>
 </header>
@@ -30,13 +30,18 @@
 <section class="hero">
   <div class="hero-text">
     <h1>付完款截张图，<br>账就记好了</h1>
-    <p class="lead">橙团从付款截图里读出金额、商户和分类，你看一眼，确认入账。账单存在自己的手机里，也能和家人的手机直接同步。</p>
+    <p class="lead">金额、商户、分类，橙团看图填好，<br>你点一下确认。</p>
     <p class="cta"><a class="btn" href="{{apk}}" data-apk>下载安卓版</a></p>
-    <p class="meta">v{{version}}，{{size}} MB，Android 7.0 及以上。个人和家庭免费，没有广告。</p>
-    <p class="meta">装好就送 30 次 AI 试用，不用注册。</p>
+    <p class="meta">免费，没有广告。装好就能用，不用注册。</p>
   </div>
 
-  <div class="demo" data-step="0">
+  <ul class="three">
+    <li><a href="#snap"><b>截图就能记</b><span>不用手填</span></a></li>
+    <li><a href="#share"><b>和家人直接同步</b><span>不经过服务器</span></a></li>
+    <li><a href="#talk"><b>跟助手说一声</b><span>查账、改账、换设置</span></a></li>
+  </ul>
+
+  <div class="demo" data-step="3">
     <div class="phone">
       <div class="screen" aria-label="演示：从付款页面到记好一笔账">
         <div class="pay">
@@ -50,7 +55,7 @@
             <div><dt>支付时间</dt><dd>09:42</dd></div>
           </dl>
         </div>
-        <button class="blob" type="button" aria-label="点团子，给付款页面截图记账">{{icon:tuji}}</button>
+        <button class="blob" type="button" aria-label="点团子，给付款页面截图记账" inert>{{icon:tuji}}</button>
         <div class="sheet" inert>
           <p class="sheet-sum">¥19.90</p>
           <ul>
@@ -60,7 +65,7 @@
           <p class="sheet-title">热拿铁</p>
           <button class="btn" type="button">没问题，记下这笔</button>
         </div>
-        <div class="book" inert>
+        <div class="book">
           <div class="book-sum"><span>本月支出</span><b>¥1,009.80</b>{{icon:illustration_jar}}</div>
           <div class="bill fresh">{{icon:03-coffee}}<p><b>热拿铁</b><span>餐饮 / 咖啡</span></p><b>-¥19.90</b></div>
           <div class="bill">{{icon:09-transport}}<p><b>地铁</b><span>交通</span></p><b>-¥4.00</b></div>
@@ -68,102 +73,161 @@
         </div>
       </div>
     </div>
-    <p class="demo-tip" aria-live="polite">点一下团子试试</p>
+    <p class="demo-tip">截图认完，这笔账就记好了</p>
     <button class="again" type="button" hidden>再看一次</button>
   </div>
 </section>
 
-<section id="features" class="feature">
-  <div class="words">
-    <h2>金额对不上，它会拦住你</h2>
-    <p>截图先在手机上认成文字，再由 AI 整理成一笔账。认完以后，手机会拿原图里的数字核对一遍：找不到这个数，或者还有另一处实付，就把那一行裁出来给你看，你点过才能保存。</p>
-    <ul>
-      <li>一次可以选好几张图，多笔账会分开列</li>
-      <li>同一张截图记过，或金额和时间都相近，会提示可能重复</li>
-      <li>付款页面上可以直接点悬浮的团子截图，支持微信、支付宝、淘宝、京东、美团等应用（Android 11 及以上，默认关闭）</li>
-    </ul>
-  </div>
-  <figure><img src="shots/review.webp" width="585" height="1266" loading="lazy" alt="记一笔页面：金额 19.90 标红，下面并排放着原图里的两行“实付款 ¥19.90”和“会员卡支付 实付 ¥18.90”，可以选“改金额”或“没错”"></figure>
-</section>
+<section id="snap" class="snap">
+  <h2>外卖、打车、网购，一起选了丢给它</h2>
+  <p class="lead">一次选好几张截图，它一笔一笔分好。</p>
+  <ul class="sort">
+    <li>
+      <div class="slip"><b>番茄牛腩饭</b><p><span>实付</span><strong>¥28.00</strong></p></div>
+      <i aria-hidden="true"></i>
+      <div class="bill">{{icon:01-meal}}<p><b>番茄牛腩饭</b><span>餐饮 / 正餐</span></p><b>-¥28.00</b></div>
+    </li>
+    <li>
+      <div class="slip"><b>快车 行程结束</b><p><span>已支付</span><strong>¥22.50</strong></p></div>
+      <i aria-hidden="true"></i>
+      <div class="bill">{{icon:09-transport}}<p><b>打车</b><span>交通 / 打车</span></p><b>-¥22.50</b></div>
+    </li>
+    <li>
+      <div class="slip"><b>羊毛围巾 ×1</b><p><span>实付款</span><strong>¥169.00</strong></p></div>
+      <i aria-hidden="true"></i>
+      <div class="bill">{{icon:06-clothes}}<p><b>羊毛围巾</b><span>购物 / 衣服</span></p><b>-¥169.00</b></div>
+    </li>
+  </ul>
 
-<section class="feature flip">
-  <div class="words">
-    <h2>和家人共用一本账</h2>
-    <p>扫码把家人的手机加进来，账单和图片在两台手机之间加密传输，不经过任何服务器。不能总是同时在线的话，也可以改用服务器同步。每本账单独选，以后还能换。</p>
-    <div class="scroll" tabindex="0" role="region" aria-label="三种保存方式的对比">
-    <table>
-      <thead><tr><td></td><th scope="col">仅本机</th><th scope="col">设备直连</th><th scope="col">服务器同步</th></tr></thead>
-      <tbody>
-        <tr><th scope="row">账单存在</th><td>这部手机</td><td>配对过的手机</td><td>手机和你选的服务器</td></tr>
-        <tr><th scope="row">加家人</th><td>不能</td><td>扫码</td><td>邀请码</td></tr>
-        <tr><th scope="row">同时在线</th><td>不需要</td><td>需要</td><td>不需要</td></tr>
-        <tr><th scope="row">注册账号</th><td>不需要</td><td>不需要</td><td>需要</td></tr>
-      </tbody>
-    </table>
+  <div class="doubt">
+    <div>
+      <h3>金额拿不准，它会停下来问你</h3>
+      <p>原图里有两个“实付”，它就把两行都裁出来。你点过，才能保存。</p>
     </div>
-    <p class="note">设备直连不做中转。少数移动网络之间打不通，要等两台手机连上同一个 Wi-Fi 再同步。</p>
+    <div class="check">
+      <p class="check-why">还有一处实付 18.90</p>
+      <dl>
+        <div><dt>实付款</dt><dd>¥19.90</dd></div>
+        <div><dt>会员卡支付</dt><dd>实付 ¥18.90</dd></div>
+      </dl>
+      <p class="fake"><span>改金额</span><span class="on">没错</span></p>
+    </div>
   </div>
-  <figure><img src="shots/devices.webp" width="585" height="1266" loading="lazy" alt="设备页面：列出这台手机和家人的手机，家人的手机显示在线和上次同步时间"></figure>
 </section>
 
-<section class="feature">
-  <div class="words">
-    <h2>想查想改，说一句就行</h2>
-    <p>助手听懂你的话，查找和计算由手机完成。要改账单时，它先列出改哪几笔、改成什么，你确认后才动手。换主题、改设置、打开某个页面，也都能直接跟它说。</p>
-    <ul class="says">
-      <li>这个月咖啡花了多少？</li>
-      <li>把上周的打车都标成待报销</li>
-      <li>建一个“宠物医疗”分类</li>
-      <li>每月 1 号记一笔房租 3200</li>
-    </ul>
-    <p>微信、支付宝导出的账单文件，发给助手就能整批导入。别的格式，AI 会现写一段小程序来整理，你预览过才入账。</p>
+<section id="share" class="band mint">
+  <div class="inner">
+    <h2>你记一笔，家人的手机上就有了</h2>
+    <p class="lead">扫个码，就能共用一本账。账单和图片加密后直接传过去，不经过服务器。</p>
+    <div class="link" data-step="3">
+      <div class="half">
+        <p class="who">小满的手机</p>
+        <p class="total"><span>我们家，本月支出</span><b data-before="¥877.20" data-after="¥1,009.80">¥1,009.80</b></p>
+        <div class="bill moved">{{icon:05-fruit}}<p><b>一周的菜和水果</b><span>小满记的</span></p><b>-¥132.60</b></div>
+        <div class="bill">{{icon:13-entertainment}}<p><b>两张电影票</b><span>阿禾记的</span></p><b>-¥88.00</b></div>
+        <div class="bill">{{icon:11-utilities}}<p><b>家里电费</b><span>小满记的</span></p><b>-¥186.30</b></div>
+      </div>
+      <div class="wire"><p>手机直接传给手机<br><b>不经过服务器</b></p><i aria-hidden="true">{{icon:05-fruit}}</i></div>
+      <div class="half">
+        <p class="who">阿禾的手机</p>
+        <p class="total"><span>我们家，本月支出</span><b data-before="¥877.20" data-after="¥1,009.80">¥1,009.80</b></p>
+        <div class="bill moved">{{icon:05-fruit}}<p><b>一周的菜和水果</b><span>小满记的</span></p><b>-¥132.60</b></div>
+        <div class="bill">{{icon:13-entertainment}}<p><b>两张电影票</b><span>阿禾记的</span></p><b>-¥88.00</b></div>
+        <div class="bill">{{icon:11-utilities}}<p><b>家里电费</b><span>小满记的</span></p><b>-¥186.30</b></div>
+      </div>
+    </div>
+    <p class="replay"><button class="btn" type="button" hidden>再记一笔看看</button></p>
+    <p class="note">两台手机同时在线时同步，对方不在线就等上线再补。总是碰不上，可以改用服务器同步。</p>
   </div>
-  <figure><img src="shots/assistant.webp" width="585" height="1266" loading="lazy" alt="助手对话：问这个月咖啡花了多少，回答 5 杯共 101.40 元；再让它打标签，先列出要改的 5 笔等待确认"></figure>
+</section>
+
+<section id="talk" class="band honey">
+  <div class="inner talk">
+    <div>
+      <h2>点几十下的事，<br>一句话办完</h2>
+      <p class="lead">App 里你能做的，助手都能做。<br>要改账单，它先列给你看。</p>
+      <div class="asks">
+        <button type="button" aria-pressed="true" data-turn="fix">上周的打车都标成待报销</button>
+        <button type="button" aria-pressed="false" data-turn="why">这个月比上个月多花在哪？</button>
+        <button type="button" aria-pressed="false" data-turn="rent">每月 1 号记一笔房租 3200</button>
+        <button type="button" aria-pressed="false" data-turn="dark">换成深色主题</button>
+      </div>
+    </div>
+    <div class="chat" aria-live="polite">
+      <div class="turn" id="turn-fix">
+        <p class="said">上周的打车都标成待报销</p>
+        <div class="reply">
+          <p>找到 4 笔，一共 ¥126.50。确认后一起改。</p>
+          <ul>
+            <li><span>周一 公司到客户那里</span><b>¥38.20</b></li>
+            <li><span>周二 加班回家</span><b>¥22.50</b></li>
+            <li><span>周四 去高铁站</span><b>¥41.00</b></li>
+            <li><span>周五 加班回家</span><b>¥24.80</b></li>
+          </ul>
+          <p class="act"><button class="btn small" type="button" data-done="改好了，4 笔都标成待报销。">确认执行</button></p>
+        </div>
+        <p class="by-hand"><b>自己动手</b>翻到上周，点开 4 笔，一笔一笔改。</p>
+      </div>
+      <div class="turn" id="turn-why" hidden>
+        <p class="said">这个月比上个月多花在哪？</p>
+        <div class="reply">
+          <p>多花了 ¥312.00，主要是衣服和水电。</p>
+          <ul>
+            <li><span>衣服</span><b>+¥169.00</b></li>
+            <li><span>水电</span><b>+¥86.30</b></li>
+            <li><span>其他加起来</span><b>+¥56.70</b></li>
+          </ul>
+        </div>
+        <p class="by-hand"><b>自己动手</b>两个月的分类来回翻，再一项一项减。</p>
+      </div>
+      <div class="turn" id="turn-rent" hidden>
+        <p class="said">每月 1 号记一笔房租 3200</p>
+        <div class="reply">
+          <p>以后每月 1 号自动记这一笔：</p>
+          <ul>
+            <li><span>房租</span><b>¥3,200.00</b></li>
+          </ul>
+          <p class="act"><button class="btn small" type="button" data-done="设好了，下个月 1 号开始。">确认执行</button></p>
+        </div>
+        <p class="by-hand"><b>自己动手</b>找到周期记账，名称、金额、分类、日期挨个填。</p>
+      </div>
+      <div class="turn" id="turn-dark" hidden>
+        <p class="said">换成深色主题</p>
+        <div class="reply">
+          <p>换好了。</p>
+          <p class="act"><button class="btn small" type="button" data-undo>撤销</button></p>
+        </div>
+        <p class="by-hand"><b>自己动手</b>先想想这个设置藏在哪一页。</p>
+      </div>
+    </div>
+  </div>
 </section>
 
 <section id="privacy" class="mask">
   <h2>发给 AI 之前，先遮住你是谁</h2>
-  <p class="lead">图片不会发给 AI 模型，发出去的是手机认出来的文字。身份信息会先略去或换成代号，买了什么、花了多少照常发送。</p>
+  <p class="lead">图片不会发给 AI，只发手机认出来的文字。</p>
   <table>
-    <thead><tr><th scope="col">截图上的字</th><th scope="col">发给 AI 的字</th></tr></thead>
+    <thead><tr><th scope="col">截图上写着</th><th scope="col">AI 收到的</th></tr></thead>
     <tbody>
-      <tr><td>街角咖啡 热拿铁</td><td>街角咖啡 热拿铁</td></tr>
       <tr><td>实付款 ¥19.90</td><td>实付款 ¥19.90</td></tr>
-      <tr><td>订单编号 88776655</td><td>订单编号 <mark>已略</mark></td></tr>
       <tr><td>收款人：王小明</td><td>收款人：<mark>人名1</mark></td></tr>
-      <tr><td>收货地址：示例市示例路 12 号 3 楼</td><td><mark>收货信息</mark></td></tr>
-      <tr><td>为 13812345678 充值 ¥50.00</td><td>为 <mark>手机号 尾号5678</mark> 充值 ¥50.00</td></tr>
+      <tr><td>收货地址：示例市示例路 12 号</td><td><mark>收货信息</mark></td></tr>
+      <tr><td>为 13812345678 充值</td><td>为 <mark>手机号 尾号5678</mark> 充值</td></tr>
     </tbody>
   </table>
-  <p class="note">遮挡按规则识别，可能有遗漏。你可以自己加要遮的词，也能在识别结果里看到发出去的原文。每种数据去了哪里，见<a href="privacy.html">完整的隐私说明</a>。</p>
-</section>
-
-<section class="ai">
-  <h2>装好就能用 AI，先送 30 次</h2>
-  <p class="lead">不用注册，也不用填密钥。识别截图和问助手都算次数，一句话要查好几步时会多用几次。试用由作者自费提供，每天的总量有限，用满了要等第二天。</p>
-  <p class="lead">想一直用，下面两种接法选一种。不接 AI 也没关系，手动记账、统计、预算和同步照常能用。</p>
-  <div class="two">
-    <div>
-      <h3>登录服务器账号</h3>
-      <p>安装包自带作者的服务器，由作者自费维持，每天的额度有限。注册账号目前要邀请码，试用不用。你也可以<a href="https://github.com/rexding97/orangooo/blob/main/docs/self-hosting.md">自己搭一台</a>。</p>
-    </div>
-    <div>
-      <h3>填自己的 AI 密钥</h3>
-      <p>支持兼容 OpenAI 接口的模型服务，例如 DeepSeek。密钥只存在这部手机上，费用由你和模型服务商结算。</p>
-    </div>
-  </div>
+  <p class="note">按规则遮挡，可能有遗漏，你可以自己加要遮的词。<a href="privacy.html">看完整的隐私说明</a></p>
 </section>
 
 <section id="download" class="get">
   <div class="get-main">
     <img src="icon.svg" alt="" width="88" height="88">
-    <h2>下载橙团记账</h2>
-    <p class="meta">v{{version}}，{{date}} 发布，{{size}} MB</p>
+    <h2>下一笔账，截张图试试</h2>
+    <p class="lead">送 30 次 AI，不用注册，也不用填密钥。</p>
     <p class="cta"><a class="btn" href="{{apk}}" data-apk>下载安装包</a></p>
     <p class="wechat" hidden>微信里不能直接下载安装包。点右上角的“…”，选“在浏览器打开”，再点下载。</p>
-    <p class="note">需要 Android 7.0 及以上的 64 位手机，近几年的安卓手机都可以。下载慢的话，也可以<a href="https://github.com/rexding97/orangooo/releases/tag/v{{version}}">从 GitHub 下载</a>，两边是同一个文件。</p>
+    <p class="note">v{{version}}，{{size}} MB，Android 7.0 及以上。<a href="changelog.html">这一版更新了什么</a></p>
   </div>
-  <div class="qr">{{qr}}<p>在电脑上看？用手机扫码打开这一页</p></div>
+  <div class="qr">{{qr}}<p>在电脑上看？用手机扫码下载</p></div>
   <details>
     <summary>安装步骤和文件校验</summary>
     <ol>
@@ -171,25 +235,21 @@
       <li>手机可能提示“来源未知”，因为它不是从应用商店下载的。继续安装即可。</li>
       <li>以后升级，直接下载新版覆盖安装，账单会保留。</li>
     </ol>
+    <p>下载慢的话，可以<a href="https://github.com/rexding97/orangooo/releases/tag/v{{version}}">从 GitHub 下载</a>，两边是同一个文件。需要 64 位手机，近几年的安卓手机都可以。</p>
     <p>SHA-256：<code>{{sha256}}</code></p>
   </details>
 </section>
 
-<section class="news">
-  <h2>v{{version}} 更新了什么</h2>
-  {{latest}}
-  <p><a href="changelog.html">看以前的版本</a></p>
-</section>
-
 <section id="faq" class="faq">
-  <h2>常见问题</h2>
-  <details><summary>要钱吗？</summary><p>个人和家庭免费，全部功能都能用，没有广告。公司使用或拿去做收费服务，需要先取得作者授权。</p></details>
-  <details><summary>没有邀请码能用吗？</summary><p>能。装好就能记账、扫码和家人共用，也能试用 30 次 AI。邀请码只在注册作者服务器的账号时要用。30 次用完后，可以填自己的 AI 密钥接着用。</p></details>
+  <h2>你可能想问</h2>
+  <details><summary>要钱吗？</summary><p>个人和家庭免费，功能都能用，没有广告。公司使用或拿去收费，需要先取得作者授权。</p></details>
+  <details><summary>送的 30 次 AI 用完了怎么办？</summary><p>有两种接法：填自己的 AI 密钥（支持兼容 OpenAI 接口的服务，例如 DeepSeek，费用你和服务商结算）；或者登录服务器账号，注册作者的服务器目前要邀请码，也可以<a href="https://github.com/rexding97/orangooo/blob/main/docs/self-hosting.md">自己搭一台</a>。不接 AI，手动记账、统计、预算和同步照常能用。识别截图和问助手都算次数；试用每天的总量有限，用满了要等第二天。</p></details>
+  <details><summary>付款页面上那个团子怎么打开？</summary><p>在“我的 › 截屏记账”里打开，需要 Android 11 及以上，默认是关的。支持微信、支付宝、淘宝、京东、美团等应用。不开也能用：把截图从相册选进来，或者从别的应用分享过来。</p></details>
+  <details><summary>家人之间怎么同步？</summary><p>每本账可以单独选，以后还能换：只存本机；设备直连，扫码加入，不用注册；服务器同步，不用同时在线，但要注册账号。直连不做中转，少数移动网络之间打不通，等两台手机连上同一个 Wi-Fi 就会同步。</p></details>
+  <details><summary>作者能看到我的账单吗？</summary><p>只存本机和设备直连的账本，不会存到作者那里。如果你登录作者的服务器，并把某本账设成服务器同步，那本账的账单和图片会以明文存在作者的服务器上。介意的话，用前两种，或者自己搭服务器。</p></details>
+  <details><summary>以前的账能搬过来吗？</summary><p>能。微信、支付宝和一木记账导出的文件，发给助手就能整批导入。其他 CSV、Excel、JSON 文件由 AI 来整理格式。导入前可以逐笔预览，导错了能整批撤销。</p></details>
+  <details><summary>换手机怎么办？</summary><p>导出一份完整备份，带到新手机恢复。也可以打开网盘自动备份，填一个支持 WebDAV 的网盘或 NAS 地址，每天加密传一份；恢复时要用恢复码，请抄下来保管好，丢了没有办法找回。</p></details>
   <details><summary>有 iPhone 版吗？</summary><p>还没有，目前只有安卓版。</p></details>
-  <details><summary>以前的账能搬过来吗？</summary><p>能。微信、支付宝和一木记账导出的文件可以直接导入，没接 AI 也行。其他 CSV、Excel、JSON 文件要先接上 AI，由它来整理格式。导入前可以逐笔预览，导错了能整批撤销。</p></details>
-  <details><summary>换手机怎么办？</summary><p>可以导出一份完整备份，带到新手机恢复；也可以打开网盘自动备份，填一个支持 WebDAV 的网盘或 NAS 地址，账单和图片加密后每天自动传一份。换手机时用网盘账号加恢复码找回，恢复码请抄下来保管好，丢了没有办法找回。</p></details>
-  <details><summary>作者能看到我的账单吗？</summary><p>仅本机和设备直连的账本，账单不会存到作者那里。如果你登录作者的服务器，并把某本账设成服务器同步，那本账的账单和图片会以明文存在作者的服务器上。介意的话，可以用前两种，或者自己搭服务器。</p></details>
-  <details><summary>源码在哪里？</summary><p>安卓应用和服务端的源码都公开在 <a href="https://github.com/rexding97/orangooo">GitHub</a> 上，可以自己查看和编译，按非商用许可提供。</p></details>
 </section>
 </main>
 

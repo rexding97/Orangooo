@@ -75,7 +75,6 @@ def main():
     listed = releases()
     if listed[0][0] != version:
         raise SystemExit(f'CHANGELOG 最新是 v{listed[0][0]}，pubspec 是 v{version}，先对齐')
-    _, date, latest = listed[0]
     apk = ROOT / f'dist/orangooo-v{version}-arm64.apk'
     data = apk.read_bytes()
 
@@ -88,17 +87,14 @@ def main():
     for f in ('style.css', 'app.js', 'og.png'):
         shutil.copy2(SITE / f, OUT)
 
-    year, month, day = map(int, date.split('-'))
     url = args.url.rstrip('/')
     values = {
         'url': url,
         'version': version,
-        'date': f'{year} 年 {month} 月 {day} 日',
         'size': f'{len(data) / 1e6:.0f}',
         'sha256': hashlib.sha256(data).hexdigest(),
         'apk': f'download/{apk.name}',
         'asset': hashlib.sha256((SITE / 'style.css').read_bytes() + (SITE / 'app.js').read_bytes()).hexdigest()[:8],
-        'latest': to_html(latest),
         'qr': segno.make(f'{url}/#download', error='m').svg_inline(border=0, dark='#4A3F3A', omitsize=True),
         'icp': f' <a href="https://beian.miit.gov.cn/">{html.escape(args.icp)}</a>' if args.icp else '',
     }

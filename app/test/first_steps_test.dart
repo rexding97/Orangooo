@@ -220,6 +220,10 @@ void main() {
     for (var i = 0; i < 40 && find.textContaining('已导入').evaluate().isEmpty; i++) {
       await _settle(tester);
     }
+    // 切页动画没走完时，两个页面上会各有一条提示。
+    for (var i = 0; i < 40 && find.textContaining('已导入').evaluate().length > 1; i++) {
+      await _settle(tester);
+    }
     await _shot(tester, env, 'trial_saved.png');
     expect(find.textContaining('免费试用还剩 7 次'), findsOneWidget);
     expect(find.text('用付款截图记第一笔'), findsNothing);

@@ -150,6 +150,22 @@ void main() {
     await SvgAssetCache.preload();
   });
 
+  testWidgets('切月份时不闪空白和转圈：新的读好之前留着原来的', (tester) async {
+    await _pump(tester, width: 390);
+    String expense() => tester.widget<Text>(find.byKey(const ValueKey('home-expense'))).data!;
+    final before = expense();
+    expect(before, isNot('¥0.00'));
+    await tester.tap(find.bySemanticsLabel('上个月'));
+    await tester.pump();
+    expect(find.byType(CircularProgressIndicator), findsNothing);
+    expect(expense(), before);
+    await tester.runAsync(() => Future<void>.delayed(const Duration(milliseconds: 60)));
+    await _settle(tester);
+    expect(expense(), isNot(before));
+    await tester.pumpWidget(const SizedBox());
+    await tester.pump(const Duration(seconds: 1));
+  });
+
   for (final theme in ['cream-strawberry', 'starlight-cocoa']) {
     testWidgets('320 宽 + 2 倍字体：顶栏不溢出', (tester) async {
     await _pump(tester, width: 320, scale: 2);

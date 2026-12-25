@@ -1624,6 +1624,21 @@ void main() {
     expect(find.byKey(const ValueKey('reimburse-editor-entry')), findsNothing);
     expect(find.byKey(const ValueKey('add-bill-split')), findsNothing, reason: '只有一张图没什么可拆');
 
+    // 手滑点到「收入」「退款」：没选分类时不说要记住哪个；点回「支出」，AI 认出的分类还在。
+    await tester.tap(find.text('收入'));
+    await tester.pumpAndSettle();
+    expect(find.text('餐饮 / 奶茶'), findsNothing);
+    expect(find.textContaining('月薪 ·'), findsNothing);
+    await tester.tap(find.text('支出').first);
+    await tester.pumpAndSettle();
+    expect(find.text('餐饮 / 奶茶'), findsOneWidget);
+    await tester.tap(find.text('退款').first);
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('支出').first);
+    await tester.pumpAndSettle();
+    expect(find.text('餐饮 / 奶茶'), findsOneWidget);
+    expect(find.byType(CategoryGridPicker), findsNothing);
+
     await tester.ensureVisible(find.byKey(const ValueKey('add-bill-more-toggle')));
     await tester.tap(find.byKey(const ValueKey('add-bill-more-toggle')));
     await tester.pumpAndSettle();

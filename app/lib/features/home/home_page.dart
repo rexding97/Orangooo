@@ -1805,6 +1805,7 @@ class _SummaryCard extends StatelessWidget {
               ),
               Text(
                 _money(summary.expenseNetCents),
+                key: const ValueKey('home-expense'),
                 style: TextStyle(
                   fontSize: 33,
                   fontWeight: FontWeight.w800,

@@ -181,6 +181,9 @@ class _AddBillPageState extends ConsumerState<AddBillPage> {
   int? _level1Id;
   int? _level2Id;
   bool _catInit = false;
+
+  /// 支出、收入各自选到哪个分类：点错类型再点回来，选好的（或 AI 认出来的）还在。
+  final Map<CategoryKind, ({int? level1, int? level2, bool missing, bool open})> _picked = {};
   int? _memberId;
   int? _accountId;
   String _account = '';
@@ -618,13 +621,21 @@ class _AddBillPageState extends ConsumerState<AddBillPage> {
         : (_type == _EntryMode.expense ? CategoryKind.expense : null);
     setState(() {
       _type = next;
+      if (prevKind != null) {
+        _picked[prevKind] = (level1: _level1Id, level2: _level2Id, missing: _categoryMissing, open: _categoryOpen);
+      }
       if (next == _EntryMode.refund) {
         _refundBill = null;
         return;
       }
       final nextKind =
           next == _EntryMode.income ? CategoryKind.income : CategoryKind.expense;
-      if (prevKind != nextKind) {
+      if (_picked[nextKind] case final before?) {
+        _level1Id = before.level1;
+        _level2Id = before.level2;
+        _categoryMissing = before.missing;
+        _categoryOpen = before.open;
+      } else {
         // 支出 / 收入各有一套分类树，切换后回到对应类型的默认选择。
         _catInit = false;
         _level1Id = null;
@@ -1884,7 +1895,7 @@ class _AddBillPageState extends ConsumerState<AddBillPage> {
           : _buildConfirmBar(
                   c,
                   [
-                    if (currentCategoryName.isNotEmpty) currentCategoryName,
+                    if (!_needsCategory && currentCategoryName.isNotEmpty) currentCategoryName,
                     if (accountLabel.isNotEmpty) accountLabel,
                   ].join(' · '),
                 ),

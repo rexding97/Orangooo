@@ -8,6 +8,7 @@ import 'package:path/path.dart' as p;
 
 import '../../sync/sync_engine.dart';
 import '../../sync/sync_models.dart';
+import '../../sync/versions/record_schema.dart';
 import '../database/app_database.dart';
 import '../ledgers/ledger_contracts.dart';
 import '../media/media_store.dart';
@@ -93,7 +94,7 @@ class LedgerBackupService {
     Future<File?> Function(String sha256)? fetchOriginal,
     BackupProgress? onProgress,
   }) async {
-    final records = await _engine.exportAllRecords();
+    final records = RecordSchema.dropDangling(await _engine.exportAllRecords());
     final images = includeImages ? await this.images() : const <BackupImage>[];
     final ledger = await (db.select(db.ledgers)
           ..where((l) => l.deletedAt.isNull())
@@ -340,7 +341,8 @@ class LedgerBackupService {
       if (r.uuid.isNotEmpty && allowed.contains(r.table) && !r.isDeleted) records.add(r);
     }
     if (records.isEmpty) throw const LedgerBackupFormatException('备份文件里没有账本记录');
-    return (map, records);
+    // 旧版导出的备份里可能有指向已删除内容的记录，去掉它们，别让整份备份都恢复不了。
+    return (map, RecordSchema.dropDangling(records));
   }
 
   /// 一次事务：要么全换成备份里的，要么保持原样。

@@ -82,7 +82,9 @@ class FakeWebDav {
           ..write('<D:response><D:href>/dav/$prefix</D:href></D:response>')
           ..writeAll([
             for (final c in children)
-              '<D:response><D:href>/dav/${Uri.encodeFull(c)}${dirs.contains(c) ? '/' : ''}</D:href></D:response>',
+              '<D:response><D:href>/dav/${Uri.encodeFull(c)}${dirs.contains(c) ? '/' : ''}</D:href>'
+                  '${files[c] == null ? '' : '<D:propstat><D:prop><D:getcontentlength>${files[c]!.length}</D:getcontentlength></D:prop></D:propstat>'}'
+                  '</D:response>',
           ])
           ..write('</D:multistatus>');
         return done(207, utf8.encode('$xml'));

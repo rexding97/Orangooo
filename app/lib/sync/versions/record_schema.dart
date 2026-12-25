@@ -273,6 +273,48 @@ abstract final class RecordSchema {
           ),
   ];
 
+  /// 去掉指向已删除内容的引用，剩下的能完整写进一本空账本。备份用。
+  ///
+  /// 几部手机先后同步时会留下这种引用：账单在一部手机上删了，标签关联还在；或者分类删了，
+  /// 另一部手机上还有账单用着它。必须有主人的记录（标签关联、退款、图片等）整条不要；
+  /// 可以没有的引用（分类、成员等）只清空，记录留着。缺账本记录的不处理，那是备份真的坏了。
+  static List<SyncRecord> dropDangling(List<SyncRecord> records) {
+    var left = records;
+    while (true) {
+      final have = {for (final r in left) (r.table, r.uuid)};
+      final next = <SyncRecord>[];
+      for (final r in left) {
+        final cleared = <String>[];
+        var orphan = false;
+        for (final MapEntry(:key, value: field) in _tables[r.table]!.entries) {
+          if (field.type != _T.ref && field.type != _T.optRef || field.table == 'ledgers') continue;
+          final uuid = r.data[key];
+          if (uuid is! String || uuid.isEmpty) continue;
+          final ownerType = r.data['owner_type'];
+          final table = r.table != 'attachments'
+              ? field.table
+              : ownerType is String
+              ? SyncEngine.attachmentOwnerTable(ownerType)
+              : null;
+          if (table == null || have.contains((table, uuid))) continue;
+          field.type == _T.ref ? orphan = true : cleared.add(key);
+        }
+        if (orphan) continue;
+        next.add(
+          cleared.isEmpty
+              ? r
+              : SyncRecord.fromJson({
+                  ...r.toJson(),
+                  'data': {...r.data, for (final key in cleared) key: null},
+                }),
+        );
+      }
+      // 去掉一条可能让依附它的又没了主人（退款没了，退款的图也不要），直到不再变少。
+      if (next.length == left.length) return next;
+      left = next;
+    }
+  }
+
   static Object? _value(_Field f, Object? v) => switch (f.type) {
     _T.ref => v is String && v.isNotEmpty && v.length <= 200 ? v : _bad(),
     _T.optRef => v == null || v == ''

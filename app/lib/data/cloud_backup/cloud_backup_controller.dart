@@ -138,6 +138,9 @@ class CloudBackupController extends Notifier<CloudBackupStatus> {
 
   CloudBackupState _state() => CloudBackupState.load(ref.read(mediaStoreProvider));
 
+  /// 正在备份的账本（按数据目录记）。
+  static final _running = <String>{};
+
   /// 读出设置和当前账本的进度；切换账本后再调一次。
   Future<CloudBackupStatus> refresh() async {
     final config = CloudBackupConfig.parse(await ref.read(cloudBackupVaultProvider).read());
@@ -183,38 +186,49 @@ class CloudBackupController extends Notifier<CloudBackupStatus> {
   Future<void> run({bool withImages = true}) async {
     final config = state.config ?? (await refresh()).config;
     if (config == null || state.running) return;
+    // 切走再切回来，界面这边会换成新的，之前那次可能还在传：同一本账不同时传两份。
+    final store = ref.read(mediaStoreProvider);
+    if (!_running.add(store.rootDir.path)) return;
     state = CloudBackupStatus(config: config, state: state.state, running: true);
-    final dav = config.dav();
-    final dir = await ref.read(cloudBackupTempDirProvider)();
+    final db = ref.read(appDatabaseProvider);
+    final who = ref.read(ledgerIdentityProvider).displayName;
     // 直连账本缺的原图向其他设备要，别的向服务器要。
     final devices = ref.read(p2pLedgerServiceProvider) == null ? null : ref.read(syncBackendProvider);
     final sync = ref.read(syncServiceProvider);
-    await sync.init();
-    final remote = sync.openOriginalFetcher(dir);
+    final tempDir = ref.read(cloudBackupTempDirProvider);
+    final dav = config.dav();
+    void Function()? closeRemote;
     try {
+      final dir = await tempDir();
+      await sync.init();
+      final remote = sync.openOriginalFetcher(dir);
+      closeRemote = remote.close;
       await config
           .open(dav)
           .backup(
-            db: ref.read(appDatabaseProvider),
-            mediaStore: ref.read(mediaStoreProvider),
+            db: db,
+            mediaStore: store,
             withImages: withImages,
-            who: ref.read(ledgerIdentityProvider).displayName,
+            who: who,
             fetchOriginal: devices == null
                 ? remote.fetch
                 : (String sha) => devices.fetchOriginal(sha, dir),
-            onProgress: throttledProgress(
-              (p) => state = CloudBackupStatus(
+            onProgress: throttledProgress((p) {
+              // 中途切到别的账本，这边已经拆掉了：接着传，只是不用报进度。
+              if (!ref.mounted) return;
+              state = CloudBackupStatus(
                 config: config,
                 state: state.state,
                 running: true,
                 progress: p,
-              ),
-            ),
+              );
+            }),
           );
     } finally {
-      remote.close();
+      closeRemote?.call();
       dav.close();
-      state = CloudBackupStatus(config: config, state: _state());
+      _running.remove(store.rootDir.path);
+      if (ref.mounted) state = CloudBackupStatus(config: config, state: _state());
     }
   }
 }

@@ -203,6 +203,23 @@ m49 起，提示词、上下文拼装、脱敏和结果检查都在 App 的 `app
 
 第 1–10 节里的 `/v1/ai/recognize*`、`/agent`、`/chat`、`/rule-propose`、`/reflect` 留给 m48 及更早的 App，不再加新功能。`app/test/fixtures/ai_brain_golden.json` 由搬家前的服务端代码生成，用来保证两边一致。
 
+### 助手能做的事（0.6.2 起）
+
+原则：人在界面上能做的，助手都要能做，由 `app/test/assistant_parity_test.dart` 守着——界面上新增了会改东西的操作却没登记助手怎么做，测试就会失败。
+
+- **直接做，能撤销**：主题、排序、标签颜色、分类图标等。由手机判断，AI 自己说「不用确认」不算数。
+- **先确认**：账单、退款、图片、存取钱、物品、账户、隐私词、账本的新建和切换、冲突找回、会影响隐私或耗电的设置。
+- **只打开页面**：删账本、恢复备份、注销账号、填密码和密钥。
+
+| 动作 | 做什么 | 代码 |
+|---|---|---|
+| `app.get`、`settings.update`、`app.run`、`page.open` | 看状态、改设置、立即执行、打开页面 | `assistant_app.dart`、`assistant_pages.dart`、`agent_app_actions.dart` |
+| `bill.get`、`refund.update`、`refund.delete`、`bill.images` | 看一笔、改退款、调整图片 | `agent_bill_actions.dart` |
+| `config.update` | 分类、标签、账户、预算、周期、存钱目标、物品、隐私词 | `agent_config_actions.dart`、`agent_config_more.dart` |
+| `app.run` 里的账本、冲突、触发页 | 换账本要等结果存好再离开 | `agent_ledger_actions.dart` |
+
+少用的写法不放在提示词里，AI 查 `config.get`、`app.get`、`bill.get` 时由手机随结果发过去（`how` 字段），提示词不会越来越长。确认卡里的改动明细只给用户看，发给 AI 的只有一句概要。
+
 ## 12. 导入账单文件
 
 代码在 `app/lib/ai/import/` 和 `app/lib/ai/sandbox/`。

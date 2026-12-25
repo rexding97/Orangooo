@@ -206,6 +206,20 @@ class _HomePageState extends ConsumerState<HomePage>
 
   final GlobalKey _jumpBillKey = GlobalKey();
   int? _pendingJumpBillId;
+
+  /// 估得不够远，没排到那一笔：这次把整个月都排出来。
+  bool _jumpWide = false;
+
+  /// 要跳到的那笔可能还没排版：先往下多排一段，够到它为止。刚记的多半就在最上面，
+  /// 不用把整个月几百张卡片都排一遍。
+  ScrollCacheExtent? _jumpExtent(List<_FeedRow> rows) {
+    final id = _pendingJumpBillId;
+    if (id == null) return null;
+    final at = rows.indexWhere((r) => r.item?.bill.id == id);
+    if (at < 0) return null;
+    return ScrollCacheExtent.pixels(_jumpWide ? 100000 : (at + 2) * 300);
+  }
+
   int? _highlightBillId;
   Timer? _highlightTimer;
 
@@ -267,6 +281,7 @@ class _HomePageState extends ConsumerState<HomePage>
       _selecting = false;
       _selectedIds.clear();
       _pendingJumpBillId = billId;
+      _jumpWide = false;
       _highlightBillId = null;
     });
     // 目标月份的数据可能还在加载；等卡片挂上 key 后滚到可见位置。
@@ -275,6 +290,7 @@ class _HomePageState extends ConsumerState<HomePage>
       if (!mounted || _pendingJumpBillId != billId) return;
       final ctx = _jumpBillKey.currentContext;
       if (ctx == null || !ctx.mounted) {
+        if (attempt == 30) setState(() => _jumpWide = true);
         await Future<void>.delayed(const Duration(milliseconds: 16));
         continue;
       }
@@ -460,9 +476,7 @@ class _HomePageState extends ConsumerState<HomePage>
               Expanded(
                 child: CustomScrollView(
                   controller: _scrollController,
-                  scrollCacheExtent: _pendingJumpBillId != null
-                      ? const ScrollCacheExtent.pixels(100000)
-                      : null,
+                  scrollCacheExtent: _jumpExtent(rows),
                   slivers: [
                     const SliverToBoxAdapter(
                       child: MovedLedgerBanner(padding: EdgeInsets.fromLTRB(16, 4, 16, 8)),

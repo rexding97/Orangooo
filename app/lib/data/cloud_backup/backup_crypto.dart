@@ -46,6 +46,9 @@ class BackupKey {
   String name(String kind, String id) =>
       hash.Hmac(hash.sha256, _key).convert(utf8.encode('name:$kind:$id')).toString().substring(0, 32);
 
+  /// 加密后比原来多出的字节数：开头 4、随机数 12、校验 16。
+  static const overhead = 32;
+
   static const _magic = [0x4f, 0x47, 0x42, 0x31]; // OGB1
 
   /// 加密一个文件的内容。[kind] 一起参与校验，文件被挪到别的位置也解不开。

@@ -587,7 +587,7 @@ class _CloudBackupPageState extends ConsumerState<CloudBackupPage> {
         '还没有备份成功过',
       if (!status.running && s != null && status.on) ...[
         if (s.images > 0) '${s.images} 张图片${s.pending > 0 ? '，其中 ${s.pending} 张等连上 Wi-Fi 再传' : ''}',
-        if (s.thumbOnly > 0) '${s.thumbOnly} 张图片这部手机上没有原图，只备份了缩略图，拿到原图后会补上',
+        if (s.thumbOnly > 0) '${s.thumbOnly} 张图片这部手机上没有原图，拿到后会补上',
       ],
     ];
     return [

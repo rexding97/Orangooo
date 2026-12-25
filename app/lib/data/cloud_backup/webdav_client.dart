@@ -45,6 +45,9 @@ class WebDavClient {
       _auth = 'Basic ${base64Encode(utf8.encode('$username:$password'))}';
 
   final Uri _base;
+
+  /// 用户填的地址，末尾带 /。
+  String get base => '$_base';
   final String _auth;
   final HttpClient _http = HttpClient()
     ..connectionTimeout = const Duration(seconds: 15)
@@ -122,31 +125,43 @@ class WebDavClient {
   }
 
   /// 目录里的名字；目录不存在返回 null。
-  Future<List<String>?> list(String path) async {
+  Future<List<String>?> list(String path) async => (await sizes(path))?.keys.toList();
+
+  /// 目录里的名字和大小（字节）；服务没给大小的是 null。目录不存在返回 null。
+  Future<Map<String, int?>?> sizes(String path) async {
     final (status, body) = await _send(
       'PROPFIND',
       path.isEmpty ? '' : '$path/',
       headers: const {'Depth': '1', 'Content-Type': 'application/xml'},
       body: utf8.encode(
-        '<?xml version="1.0"?><d:propfind xmlns:d="DAV:"><d:prop><d:resourcetype/></d:prop></d:propfind>',
+        '<?xml version="1.0"?><d:propfind xmlns:d="DAV:"><d:prop><d:resourcetype/><d:getcontentlength/></d:prop></d:propfind>',
       ),
       also: const {404},
     );
     if (status == 404) return null;
     final self = _uri(path).pathSegments.where((s) => s.isNotEmpty).length;
-    final names = <String>{};
-    for (final m in RegExp(r'<(?:\w+:)?href>([^<]+)</', caseSensitive: false).allMatches(
-      utf8.decode(body, allowMalformed: true),
-    )) {
+    final found = <String, int?>{};
+    // 每一项一个 <response>，里面是地址和大小。
+    for (final item in utf8
+        .decode(body, allowMalformed: true)
+        .split(RegExp(r'<(?:\w+:)?response[\s>]', caseSensitive: false))
+        .skip(1)) {
+      final m = _href.firstMatch(item);
+      if (m == null) continue;
       final href = m[1]!.trim().replaceAll('&amp;', '&');
       final segments = (Uri.tryParse(href)?.pathSegments ?? const <String>[])
           .where((s) => s.isNotEmpty)
           .toList();
       // 第一项是目录自己。
-      if (segments.length == self + 1) names.add(segments.last);
+      if (segments.length == self + 1) {
+        found[segments.last] = int.tryParse(_length.firstMatch(item)?[1] ?? '');
+      }
     }
-    return names.toList()..sort();
+    return {for (final name in found.keys.toList()..sort()) name: found[name]};
   }
+
+  static final _href = RegExp(r'<(?:\w+:)?href[^>]*>([^<]+)</', caseSensitive: false);
+  static final _length = RegExp(r'<(?:\w+:)?getcontentlength[^>]*>\s*(\d+)', caseSensitive: false);
 
   Future<Uint8List?> get(String path) async {
     final (status, body) = await _send('GET', path, also: const {404});

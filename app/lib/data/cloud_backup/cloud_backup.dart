@@ -7,6 +7,7 @@ import 'package:path/path.dart' as p;
 
 import '../../ai/ai_preferences.dart';
 import '../../sync/sync_engine.dart';
+import '../../sync/versions/record_schema.dart';
 import '../backup/ledger_backup.dart';
 import '../database/app_database.dart';
 import '../media/media_store.dart';
@@ -42,9 +43,22 @@ class CloudBackupState {
   /// 还没传上去的图片数（没连 Wi-Fi，或者中途断了）。
   int pending = 0;
 
-  /// 手机上只有缩略图、原图没拿到的张数。
+  /// 手机上没有原图（或分类图标）、也没要到的张数。
   int thumbOnly = 0;
   final Set<String> uploaded = {};
+
+  /// 上面这些记的是哪个网盘位置、哪个恢复码；换了就都不算数。
+  String target = '';
+
+  /// 上次对着网盘核对图片都在不在的时间。
+  DateTime? checkedAt;
+
+  /// 忘掉「已经传过什么」，下次对着网盘重新核对。
+  void forgetUploaded() {
+    lastHash = '';
+    uploaded.clear();
+    checkedAt = null;
+  }
 
   static File fileOf(MediaStore store) => File(p.join(store.rootDir.path, 'cloud_backup.json'));
 
@@ -63,6 +77,8 @@ class CloudBackupState {
         ..images = j['images'] as int? ?? 0
         ..pending = j['pending'] as int? ?? 0
         ..thumbOnly = j['thumb_only'] as int? ?? 0
+        ..target = '${j['target'] ?? ''}'
+        ..checkedAt = time(j['checked_at'])
         ..uploaded.addAll([for (final n in j['uploaded'] as List? ?? const []) '$n']);
     } catch (_) {}
     return state;
@@ -79,6 +95,8 @@ class CloudBackupState {
       'images': images,
       'pending': pending,
       'thumb_only': thumbOnly,
+      'target': target,
+      'checked_at': checkedAt?.toIso8601String(),
       'uploaded': uploaded.toList(),
     }),
     flush: true,
@@ -170,14 +188,16 @@ class CloudBackup {
   static const root = 'orangooo-backup';
   static const keepDays = 7;
 
-  /// 核对恢复码。网盘上还没有备份时，[create] 为真就开一个新的。
-  Future<void> checkKey({bool create = true}) async {
+  /// 核对恢复码。网盘上还没有备份时，[create] 为真就开一个新的，并返回 true。
+  Future<bool> checkKey({bool create = true}) async {
     final check = await dav.get('$root/key.check');
     if (check != null) {
       await key.open(check, 'check');
+      return false;
     } else if (create) {
       await dav.ensureDir(root);
       await dav.put('$root/key.check', await key.seal(utf8.encode('orangooo'), 'check'));
+      return true;
     } else {
       throw const CloudBackupException('这个网盘位置上没有橙团记账的备份');
     }
@@ -203,21 +223,38 @@ class CloudBackup {
       ..save();
     try {
       onProgress?.call(const CloudProgress(CloudStage.data));
-      await checkKey();
+      final fresh = await checkKey();
+      final target = key.name('target', dav.base);
+      final today = now ?? DateTime.now();
+      // 换了网盘或恢复码、网盘上的备份被清空了，或者很久没核对过：
+      // 不能再信「已经传过」的记录，否则显示成功、网盘上却是空的。
+      if (fresh || state.target != target) state.forgetUploaded();
+      if (withImages &&
+          (state.checkedAt == null || today.difference(state.checkedAt!) > const Duration(days: 30))) {
+        state
+          ..uploaded.clear()
+          ..checkedAt = today;
+      }
+      state
+        ..target = target
+        ..save();
       final ledger = await (db.select(db.ledgers)
             ..where((l) => l.deletedAt.isNull())
             ..limit(1))
           .getSingle();
       final dir = '$root/ledgers/${ledger.uuid}';
       final records = [
-        for (final r in await SyncEngine(db: db, mediaStore: mediaStore).exportAllRecords())
+        for (final r in RecordSchema.dropDangling(
+          await SyncEngine(db: db, mediaStore: mediaStore).exportAllRecords(),
+        ))
           // 各手机的备份情况不算账本内容：每次备份完都会变，算进去就天天都要重传。
           if (!(r.table == 'ai_memories' && r.data['kind'] == AiPreferencesRepository.backupKind))
             r.toJson(),
       ];
       final digest = hash.sha256.convert(utf8.encode(jsonEncode(records))).toString();
       final at = (now ?? DateTime.now()).toUtc();
-      if (digest != state.lastHash) {
+      final kept = await dav.list('$dir/snapshots') ?? const <String>[];
+      if (digest != state.lastHash || !kept.any(_snapshot.hasMatch)) {
         await dav.ensureDir('$dir/snapshots');
         final manifest = jsonEncode({
           'format': LedgerBackupService.format,
@@ -237,25 +274,36 @@ class CloudBackup {
       }
 
       final images = await LedgerBackupService(db: db, mediaStore: mediaStore).images();
-      final shards = <String, Set<String>>{};
+      final shards = <String, Map<String, int?>>{};
       var pending = 0;
       var thumbOnly = 0;
       var sinceSave = 0;
 
       /// 传一个文件；返回它现在在不在网盘上。
-      Future<bool> upload(String kind, String sha, Future<File?> Function() source) async {
+      Future<bool> upload(
+        String kind,
+        String sha,
+        Future<File?> Function() onPhone, [
+        Future<File?> Function()? orElse,
+      ]) async {
+        Future<File?> source() async => await onPhone() ?? await orElse?.call();
         final name = key.name(kind, sha);
         if (state.uploaded.contains('$kind$name')) return true;
         if (!withImages) return false;
         final shard = '$root/blobs/$kind/${name.substring(0, 2)}';
         var have = shards[shard];
         if (have == null) {
-          final listed = await dav.list(shard);
+          final listed = await dav.sizes(shard);
           if (listed == null) await dav.ensureDir(shard);
           have = shards[shard] = {...?listed};
         }
-        if (!have.contains('$name.ogb')) {
-          final file = await source();
+        final there = have.containsKey('$name.ogb');
+        final file = there ? await onPhone() : await source();
+        // 传到一半断了，有的网盘会留下半个文件：大小对不上就重传。
+        final size = have['$name.ogb'];
+        final whole =
+            there && (file == null || size == null || size == await file.length() + BackupKey.overhead);
+        if (!whole) {
           if (file == null) return false;
           await dav.put('$shard/$name.ogb', await key.seal(await file.readAsBytes(), 'blob'));
         }
@@ -282,13 +330,18 @@ class CloudBackup {
       for (final (i, image) in images.indexed) {
         report(CloudStage.originals, i, images.length, thumbs.length);
         if (image.isIcon) {
-          if (!await upload('i', image.sha, () => local(image.file))) pending++;
+          if (!await upload('i', image.sha, () => local(image.file))) {
+            withImages ? thumbOnly++ : pending++;
+          }
           continue;
         }
         File? fetched;
-        final ok = await upload('o', image.sha, () async {
-          return await local(image.file) ?? (fetched = await fetchOriginal?.call(image.sha));
-        });
+        final ok = await upload(
+          'o',
+          image.sha,
+          () => local(image.file),
+          () async => fetched = await fetchOriginal?.call(image.sha),
+        );
         try {
           await fetched?.delete();
         } catch (_) {}
@@ -343,7 +396,10 @@ class CloudBackup {
         ..save();
     } catch (e) {
       state
-        ..lastError = e is WebDavException ? e.message : '$e'
+        ..lastError = switch (e) {
+          WebDavException() || CloudBackupException() || BackupCryptoException() => '$e',
+          _ => '备份时出错，下次会再试',
+        }
         ..save();
       rethrow;
     }

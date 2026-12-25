@@ -4,7 +4,9 @@ import 'dart:io';
 import 'dart:math';
 import 'dart:typed_data';
 
+import 'package:archive/archive_io.dart';
 import 'package:crypto/crypto.dart';
+import 'package:drift/drift.dart' show Value;
 import 'package:drift/native.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:path/path.dart' as p;
@@ -20,6 +22,8 @@ import 'package:chengtuan_ledger/data/media/media_store.dart';
 import 'package:chengtuan_ledger/data/repositories/attachment_repository.dart';
 import 'package:chengtuan_ledger/data/repositories/bill_repository.dart';
 import 'package:chengtuan_ledger/data/seed/seed_data.dart';
+import 'package:chengtuan_ledger/sync/sync_engine.dart';
+import 'package:chengtuan_ledger/sync/sync_models.dart';
 
 import 'fake_webdav.dart';
 
@@ -300,6 +304,139 @@ void main() {
     // 关掉自动备份：别的手机上不再显示。
     await AiPreferencesRepository(a.db).saveBackupNote(who: '小明', on: false);
     expect(await b.otherBackups(), isEmpty);
+  });
+
+  test('账单在别的手机上删了、标签和图片还挂着：备份照样能恢复', () async {
+    final a = await _Phone.create(tmp, 'a');
+    await a.bill('留下的', 1200);
+    await a.bill('别处删掉的', 800);
+    final ledger = (await a.db.select(a.db.ledgers).get()).first;
+    final tag = await a.db
+        .into(a.db.tags)
+        .insertReturning(
+          TagsCompanion.insert(
+            uuid: 'tag-1',
+            createdAt: DateTime.now(),
+            updatedAt: DateTime.now(),
+            ledgerId: ledger.id,
+            name: '出差',
+          ),
+        );
+    final gone = (await a.db.select(a.db.bills).get()).firstWhere((x) => x.title == '别处删掉的');
+    await a.db
+        .into(a.db.billTags)
+        .insert(
+          BillTagsCompanion.insert(
+            uuid: 'bill-tag-1',
+            createdAt: DateTime.now(),
+            updatedAt: DateTime.now(),
+            billId: gone.id,
+            tagId: tag.id,
+          ),
+        );
+    // 留下的那笔用着一个分类，这个分类也在别处删掉了。
+    final kept = (await a.db.select(a.db.bills).get()).firstWhere((x) => x.title == '留下的');
+    final category = (await a.db.select(a.db.categories).get()).last;
+    await (a.db.update(a.db.bills)..where((x) => x.id.equals(kept.id))).write(
+      BillsCompanion(categoryId: Value(category.id)),
+    );
+    // 对方只把账单和分类的删除同步了过来。
+    final engine = SyncEngine(db: a.db, mediaStore: a.store);
+    final at = DateTime.now().toUtc().add(const Duration(minutes: 1)).toIso8601String();
+    await engine.applyRemoteRecords([
+      for (final record in await engine.exportAllRecords())
+        if (record.uuid == gone.uuid || record.uuid == category.uuid)
+          SyncRecord.fromJson({
+            ...record.toJson(),
+            'rev': record.rev + 1,
+            'updated_at': at,
+            'deleted_at': at,
+            'device_id': 'other',
+          }),
+    ]);
+    expect(
+      (await a.db.select(a.db.bills).get()).where((x) => x.deletedAt == null).map((x) => x.title),
+      ['留下的'],
+    );
+
+    await cloud().backup(db: a.db, mediaStore: a.store);
+    final found = (await cloud().ledgers()).single;
+    expect(found.bills, 1);
+    final zip = File(p.join(tmp.path, 'snapshot.zip'));
+    await cloud().downloadSnapshot(found.uuid, (await cloud().snapshots(found.uuid)).first, zip);
+    final manual = File(p.join(tmp.path, 'manual.zip'));
+    await LedgerBackupService(db: a.db, mediaStore: a.store).exportTo(manual);
+    // 旧版 App 导出的，里面还带着这些没主的记录。
+    final old = File(p.join(tmp.path, 'old.zip'));
+    final writer = ZipFileEncoder()..create(old.path);
+    writer.addArchiveFile(
+      ArchiveFile.string(
+        'backup.json',
+        jsonEncode({
+          'format': LedgerBackupService.format,
+          'version': LedgerBackupService.version,
+          'records': [for (final r in await engine.exportAllRecords()) r.toJson()],
+        }),
+      ),
+    );
+    await writer.close();
+    for (final (i, file) in [zip, manual, old].indexed) {
+      final b = await _Phone.create(tmp, 'b$i', seed: false);
+      await LedgerBackupService(
+        db: b.db,
+        mediaStore: b.store,
+      ).importFile(file, asNew: RestoreAsNew(ledgerUuid: 'new-$i', name: '恢复的'));
+      final bill = (await b.db.select(b.db.bills).get()).single;
+      expect((bill.title, bill.amount, bill.categoryId), ('留下的', 1200, null));
+      expect(await b.db.select(b.db.billTags).get(), isEmpty);
+      expect(await b.db.select(b.db.attachments).get(), hasLength(1));
+    }
+  });
+
+  test('换了网盘、网盘被清空、图片只传了半个：都会重新传，不会空报成功', () async {
+    final a = await _Phone.create(tmp, 'a');
+    for (var i = 0; i < 3; i++) {
+      await a.bill('账单$i', 100 + i);
+    }
+    int blobs(FakeWebDav s) => s.files.keys.where((k) => k.contains('/blobs/')).length;
+    int snapshots(FakeWebDav s) => s.files.keys.where((k) => k.contains('/snapshots/')).length;
+    await cloud().backup(db: a.db, mediaStore: a.store);
+    expect((snapshots(server), blobs(server)), (1, 6));
+
+    // 账单一点没改，换到另一个网盘、用新的恢复码。
+    final other = await FakeWebDav.start();
+    addTearDown(other.close);
+    final dav = WebDavClient(baseUrl: other.url, username: 'u', password: 'p');
+    addTearDown(dav.close);
+    final moved = CloudBackup(dav: dav, key: BackupKey.generate(Random(8)));
+    await moved.checkKey(); // 连接时就会先写好恢复码的核对文件
+    await moved.backup(db: a.db, mediaStore: a.store);
+    expect((snapshots(other), blobs(other)), (1, 6));
+
+    // 有人在网盘上把整个文件夹删了。
+    other.files.clear();
+    other.dirs
+      ..clear()
+      ..add('');
+    await moved.backup(db: a.db, mediaStore: a.store);
+    expect((snapshots(other), blobs(other)), (1, 6));
+
+    // 一张图只剩半个，进度里又没记它传完（传到一半被杀掉）。
+    final broken = other.files.keys.firstWhere((k) => k.contains('/blobs/o/'));
+    final whole = other.files[broken]!;
+    other.files[broken] = Uint8List.sublistView(whole, 0, 40);
+    CloudBackupState.fileOf(a.store).deleteSync();
+    final before = other.count('PUT', '/blobs/');
+    await moved.backup(db: a.db, mediaStore: a.store);
+    expect(other.files[broken], hasLength(whole.length));
+    expect(other.count('PUT', '/blobs/') - before, 1, reason: '只重传坏的那张');
+
+    // 有人单独删了一张图：过一个月会重新核对，补上。
+    other.files.remove(broken);
+    await moved.backup(db: a.db, mediaStore: a.store, now: DateTime.now().add(const Duration(days: 2)));
+    expect(other.files.containsKey(broken), isFalse);
+    await moved.backup(db: a.db, mediaStore: a.store, now: DateTime.now().add(const Duration(days: 40)));
+    expect(other.files.containsKey(broken), isTrue);
   });
 
   test('网盘不支持改名就直接传；这个位置不能写入时说清楚', () async {

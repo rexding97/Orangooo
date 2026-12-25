@@ -37,15 +37,17 @@ final searchBillsProvider = StreamProvider.autoDispose
 /// 搜索账单：按备注 / 商户 / 分类名 / 标签名 / 账户名 / 金额（23.5 匹配 ¥23.50），
 /// 支持日期范围和收 / 支筛选；结果顶部显示笔数和支出、收入合计。
 class SearchPage extends ConsumerStatefulWidget {
-  const SearchPage({super.key});
+  const SearchPage({super.key, this.initialQuery = ''});
+
+  final String initialQuery;
 
   @override
   ConsumerState<SearchPage> createState() => _SearchPageState();
 }
 
 class _SearchPageState extends ConsumerState<SearchPage> {
-  final TextEditingController _queryCtrl = TextEditingController();
-  String _query = '';
+  late final TextEditingController _queryCtrl = TextEditingController(text: widget.initialQuery);
+  late String _query = widget.initialQuery;
   BillType? _type;
   DateTime? _start;
   DateTime? _end;

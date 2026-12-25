@@ -130,6 +130,7 @@ class AssistantAction {
           normalized: const {},
           warning: p['warning'] as String,
           canUndo: p['can_undo'] as bool,
+          location: p['location'] as String? ?? '',
         ),
       )
       ..candidates = (j['candidates'] as List).cast<int>()

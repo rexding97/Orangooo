@@ -64,16 +64,15 @@ class _P2pSettingsPageState extends ConsumerState<P2pSettingsPage> {
   }) async {
     if (_saving) return;
     final node = ref.read(p2pNodeServiceProvider);
-    final now = node.settings;
     setState(() => _saving = true);
     try {
       await node.updateSettings(
-        P2pSettings(
-          signalUrl: signalUrl ?? now.signalUrl,
-          signalAccessKey: signalAccessKey ?? now.signalAccessKey,
-          keepAlive: keepAlive ?? now.keepAlive,
-          startOnBoot: startOnBoot ?? now.startOnBoot,
-          originalsOnWifi: originalsOnWifi ?? now.originalsOnWifi,
+        node.settings.copyWith(
+          signalUrl: signalUrl,
+          signalAccessKey: signalAccessKey,
+          keepAlive: keepAlive,
+          startOnBoot: startOnBoot,
+          originalsOnWifi: originalsOnWifi,
         ),
       );
       if (mounted && done != null) showAppSnack(context, done);

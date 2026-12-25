@@ -19,6 +19,23 @@ enum SyncPhase {
   error,
 }
 
+String syncPhaseLabel(SyncPhase phase) => switch (phase) {
+  SyncPhase.off => '没有同步',
+  SyncPhase.idle => '已同步',
+  SyncPhase.syncing => '同步中…',
+  SyncPhase.waitingPeer => '等待对方上线',
+  SyncPhase.directUnavailable => '无法直连',
+  SyncPhase.offline => '离线',
+  SyncPhase.unauthorized => '需要登录账号',
+  SyncPhase.error => '同步出错',
+};
+
+String ledgerModeLabel(LedgerMode mode) => switch (mode) {
+  LedgerMode.local => '仅本机',
+  LedgerMode.server => '服务器同步',
+  LedgerMode.p2p => '设备直连',
+};
+
 @immutable
 class SyncStatus {
   const SyncStatus({

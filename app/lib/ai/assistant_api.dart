@@ -247,6 +247,7 @@ class AgentAction {
   }
 }
 
+/// 助手能做的动作。L0 是只读；其他的要不要先确认，由手机在 `prepare` 时按内容定。
 const _agentRiskByName = <String, String>{
   'bill.find': 'L0',
   'bill.query': 'L0',
@@ -266,6 +267,10 @@ const _agentRiskByName = <String, String>{
   'prompt.set': 'L1',
   'config.get': 'L0',
   'config.update': 'L2',
+  'app.get': 'L0',
+  'settings.update': 'L1',
+  'app.run': 'L1',
+  'page.open': 'L1',
 };
 
 String agentActionRisk(String name) => _agentRiskByName[name] ?? 'unknown';

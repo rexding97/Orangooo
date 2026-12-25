@@ -24,24 +24,41 @@ import 'stats_widgets.dart';
 /// + 分类占比（环形图 + 排行，可展开二级、可下钻账单）+ 趋势柱状图 + 成员对比。
 /// 所有金额都是净额（原金额 − 退款 − 已报销），与主页口径一致。
 class StatsPage extends ConsumerStatefulWidget {
-  const StatsPage({super.key});
+  const StatsPage({super.key, this.filter = const {}});
+
+  /// 打开时就带好的条件：month=2026-11 或 year=2026，kind=income，member / tag / account 是编号。
+  final Map<String, String> filter;
 
   @override
   ConsumerState<StatsPage> createState() => _StatsPageState();
 }
 
 class _StatsPageState extends ConsumerState<StatsPage> {
-  StatsPeriod _period = StatsPeriod.current(StatsMode.month);
-  StatsKind _kind = StatsKind.expense;
-  int? _memberId;
-  int? _tagId;
-  int? _accountId;
+  late StatsPeriod _period = _initialPeriod();
+  late StatsKind _kind = widget.filter['kind'] == 'income' ? StatsKind.income : StatsKind.expense;
+  late int? _memberId = _filterId('member');
+  late int? _tagId = _filterId('tag');
+  late int? _accountId = _filterId('account');
   final Set<int> _expanded = <int>{};
   int? _selectedBar;
   bool _summaryExpanded = false;
 
   /// 切换周期/筛选时新数据到达前继续显示上一份，避免整页闪空。
   StatsSnapshot? _lastSnapshot;
+
+  int? _filterId(String key) => int.tryParse(widget.filter[key] ?? '');
+
+  /// 只看到今天为止：以后的月份没有账。
+  StatsPeriod _initialPeriod() {
+    final month = DateTime.tryParse('${widget.filter['month']}-01');
+    final year = int.tryParse(widget.filter['year'] ?? '');
+    final mode = month == null && year != null ? StatsMode.year : StatsMode.month;
+    final current = StatsPeriod.current(mode);
+    final wanted = month != null
+        ? StatsPeriod(mode, month)
+        : (year != null ? StatsPeriod(mode, DateTime(year)) : current);
+    return wanted.start.isAfter(current.start) ? current : wanted;
+  }
 
   StatsQuery get _query => (
     period: _period,

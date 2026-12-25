@@ -15,13 +15,9 @@ import '../../sync/convert/convert_contracts.dart';
 import '../../sync/sync_backend.dart';
 import '../../sync/sync_models.dart';
 
-// 「我的账本」「同步方式」和设备直连各页共用的样式与文案。
+export '../../sync/sync_backend.dart' show ledgerModeLabel, syncPhaseLabel;
 
-String ledgerModeLabel(LedgerMode mode) => switch (mode) {
-  LedgerMode.local => '仅本机',
-  LedgerMode.server => '服务器同步',
-  LedgerMode.p2p => '设备直连',
-};
+// 「我的账本」「同步方式」和设备直连各页共用的样式与文案。
 
 String ledgerModeDescription(LedgerMode mode) => switch (mode) {
   LedgerMode.local => '账单和图片只在这台手机上，不同步。',
@@ -41,17 +37,6 @@ String? ledgerStateLabel(LedgerState state) => switch (state) {
   LedgerState.joining => '正在加入',
   LedgerState.converting => '转化没有完成',
   LedgerState.archived => '只能查看',
-};
-
-String syncPhaseLabel(SyncPhase phase) => switch (phase) {
-  SyncPhase.off => '没有同步',
-  SyncPhase.idle => '已同步',
-  SyncPhase.syncing => '同步中…',
-  SyncPhase.waitingPeer => '等待对方上线',
-  SyncPhase.directUnavailable => '无法直连',
-  SyncPhase.offline => '离线',
-  SyncPhase.unauthorized => '需要登录账号',
-  SyncPhase.error => '同步出错',
 };
 
 Color syncPhaseColor(AppColors c, SyncPhase phase) => switch (phase) {

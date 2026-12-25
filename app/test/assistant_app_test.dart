@@ -1,0 +1,355 @@
+import 'dart:convert';
+import 'dart:io';
+import 'dart:typed_data';
+
+import 'package:chengtuan_ledger/ai/agent_actions.dart';
+import 'package:chengtuan_ledger/ai/ai_channel.dart';
+import 'package:chengtuan_ledger/ai/assistant_api.dart';
+import 'package:chengtuan_ledger/ai/assistant_app.dart';
+import 'package:chengtuan_ledger/ai/assistant_pages.dart';
+import 'package:chengtuan_ledger/ai/brain/system_prompts.dart';
+import 'package:chengtuan_ledger/core/router/app_router.dart';
+import 'package:chengtuan_ledger/core/services/app_info_service.dart';
+import 'package:chengtuan_ledger/core/services/screenshot_capture_service.dart';
+import 'package:chengtuan_ledger/core/theme/theme_controller.dart';
+import 'package:chengtuan_ledger/data/cloud_backup/cloud_backup_controller.dart';
+import 'package:chengtuan_ledger/data/database/app_database.dart';
+import 'package:chengtuan_ledger/data/database/tables.dart';
+import 'package:chengtuan_ledger/data/ledgers/ledger_contracts.dart';
+import 'package:chengtuan_ledger/data/ledgers/ledger_providers.dart';
+import 'package:chengtuan_ledger/data/media/media_store.dart';
+import 'package:chengtuan_ledger/data/providers.dart';
+import 'package:chengtuan_ledger/data/repositories/bill_repository.dart';
+import 'package:chengtuan_ledger/data/repositories/item_repository.dart';
+import 'package:chengtuan_ledger/data/repositories/member_repository.dart';
+import 'package:chengtuan_ledger/data/seed/seed_data.dart';
+import 'package:chengtuan_ledger/p2p/p2p_contracts.dart';
+import 'package:chengtuan_ledger/sync/sync_backend.dart';
+import 'package:drift/native.dart';
+import 'package:flutter_riverpod/flutter_riverpod.dart';
+import 'package:flutter_test/flutter_test.dart';
+import 'package:shared_preferences/shared_preferences.dart';
+
+import 'ledger_ui_fakes.dart';
+
+class _Vault implements CloudBackupVault {
+  String? text;
+  @override
+  Future<String?> read() async => text;
+  @override
+  Future<void> write(String? value) async => text = value;
+}
+
+/// 和真的一样，按地址认出是不是作者的发现服务。
+class _Node extends FakeNode {
+  _Node() : super(builtInSignalUrl: 'https://signal.test');
+  @override
+  Future<void> updateSettings(P2pSettings next) => super.updateSettings(
+    P2pSettings(
+      signalUrl: next.signalUrl,
+      signalAccessKey: next.signalAccessKey,
+      builtInSignal: next.signalUrl == builtInSignalUrl,
+      originalsOnWifi: next.originalsOnWifi,
+      keepAlive: next.keepAlive,
+      startOnBoot: next.startOnBoot,
+    ),
+  );
+}
+
+class _Capture extends ScreenshotCaptureService {
+  bool enabled = false, ocrOnly = false, always = false, sampling = false, allowed = false, refuses = false;
+  int hide = 15;
+
+  @override
+  bool get isSupported => true;
+  @override
+  Future<bool> isAccessibilityEnabled() async => allowed;
+  @override
+  Future<bool> isCaptureEnabled() async => enabled;
+  @override
+  Future<bool> setCaptureEnabled(bool v) async => refuses ? enabled : enabled = v;
+  @override
+  Future<bool> isOcrOnly() async => ocrOnly;
+  @override
+  Future<bool> setOcrOnly(bool v) async => ocrOnly = v;
+  @override
+  Future<bool> isAlwaysShow() async => always;
+  @override
+  Future<bool> setAlwaysShow(bool v) async => always = v;
+  @override
+  Future<bool> isSamplingEnabled() async => sampling;
+  @override
+  Future<bool> setSamplingEnabled(bool v) async => sampling = v;
+  @override
+  Future<int> getAutoHideSeconds() async => hide;
+  @override
+  Future<int> setAutoHideSeconds(int v) async => hide = v;
+}
+
+class _Info extends AppInfoService {
+  const _Info();
+  @override
+  Future<AppInfo> load() async => const AppInfo(version: '0.6.1', build: '125');
+}
+
+final _appProvider = Provider((ref) => AssistantApp(ref));
+
+void main() {
+  TestWidgetsFlutterBinding.ensureInitialized();
+
+  late AppDatabase db;
+  late ProviderContainer container;
+  late AgentActionExecutor executor;
+  late _Capture capture;
+  late FakeNode node;
+  late FakeBackend backend;
+  late FakeP2pLedger p2p;
+  late SharedPreferences prefs;
+
+  setUp(() async {
+    SharedPreferences.setMockInitialValues({});
+    prefs = await SharedPreferences.getInstance();
+    db = AppDatabase(NativeDatabase.memory(), deviceId: 'app');
+    await seedIfNeeded(db, now: DateTime(2026, 12, 1));
+    final dir = await Directory.systemTemp.createTemp('chengtuan_assistant_app_');
+    capture = _Capture();
+    node = _Node();
+    backend = FakeBackend(LedgerMode.p2p, status: const SyncStatus(phase: SyncPhase.idle, pendingCount: 2));
+    p2p = FakeP2pLedger(
+      devices: [
+        PeerDevice(deviceId: 'a', name: '小橙的手机', isSelf: true, online: true, publicKey: Uint8List(0), memberUuid: 'm1'),
+        PeerDevice(deviceId: 'b', name: '小团的手机', isSelf: false, online: false, publicKey: Uint8List(0), memberUuid: 'm2'),
+      ],
+    );
+    container = ProviderContainer(
+      overrides: [
+        sharedPreferencesProvider.overrideWithValue(prefs),
+        appDatabaseProvider.overrideWithValue(db),
+        mediaStoreProvider.overrideWithValue(MediaStore(dir)),
+        screenshotCaptureServiceProvider.overrideWithValue(capture),
+        p2pNodeServiceProvider.overrideWithValue(node),
+        p2pLedgerServiceProvider.overrideWithValue(p2p),
+        syncBackendProvider.overrideWithValue(backend),
+        ledgerIdentityProvider.overrideWithValue(LedgerIdentity.local),
+        ledgerManagerProvider.overrideWithValue(
+          FakeLedgerManager([testLedger('main', '家', mode: LedgerMode.p2p), testLedger('b', '旅行')]),
+        ),
+        cloudBackupVaultProvider.overrideWithValue(_Vault()),
+        appInfoServiceProvider.overrideWithValue(const _Info()),
+      ],
+    );
+    executor = AgentActionExecutor(db, prefs: prefs, app: container.read(_appProvider));
+    addTearDown(() async {
+      // 同步服务在后台读完启动信息再关库。
+      await Future<void>.delayed(const Duration(milliseconds: 50));
+      container.dispose();
+      await db.close();
+      await dir.delete(recursive: true);
+    });
+  });
+
+  AgentAction action(String name, Map<String, dynamic> args) =>
+      AgentAction(id: 'a1', name: name, risk: agentActionRisk(name), arguments: args);
+  Future<AgentPreparedAction> prepare(Map<String, Object> values) => executor.prepare(
+    action('settings.update', {
+      'changes': [for (final e in values.entries) {'key': e.key, 'value': e.value}],
+    }),
+  );
+  Matcher fails(String message) =>
+      throwsA(isA<AgentActionException>().having((e) => e.message, 'message', contains(message)));
+
+  test('每一项设置都读得到、改得动，改完再读就是新的值，撤销回到原来', () async {
+    final app = container.read(_appProvider);
+    for (final s in assistantSettings) {
+      if (const ['cloud_backup', 'ai_channel', 'device_name'].contains(s.key)) continue;
+      final old = (await app.value(s))!;
+      final Object next = s.choices == null ? !(old as bool) : s.choices!.firstWhere((c) => c != old);
+      final prep = await prepare({s.key: next});
+      expect(await app.value(s), old, reason: '${s.key} 准备时不能改');
+      expect(prep.direct, s.direct, reason: s.key);
+      final done = await executor.execute(prep);
+      expect(await app.value(s), next, reason: s.key);
+      await executor.undo(done.undo);
+      expect(await app.value(s), old, reason: '${s.key} 撤销');
+    }
+    // 名字、说明不能重复，免得 AI 分不清。
+    expect({for (final s in assistantSettings) s.key}, hasLength(assistantSettings.length));
+    expect({for (final s in assistantSettings) s.name}, hasLength(assistantSettings.length));
+  });
+
+  test('会读屏幕、把文字发到别处、耗电的都要确认；只有显示和习惯类直接改', () {
+    expect({for (final s in assistantSettings) if (s.direct) s.key}, {
+      'theme',
+      'theme_follow_system',
+      'capture_always_show',
+      'capture_auto_hide',
+      'ai_note_level',
+      'ai_use_memory',
+      'ai_daily_reflect',
+      'p2p_originals_on_wifi',
+      'device_name',
+    });
+  });
+
+  test('AI 自己写成 L0、只读，也跳不过确认', () async {
+    final prep = await executor.prepare(
+      const AgentAction(
+        id: 'x',
+        name: 'settings.update',
+        risk: 'L0',
+        arguments: {
+          'direct': true,
+          'changes': [
+            {'key': 'capture_enabled', 'value': true, 'direct': true},
+          ],
+        },
+      ),
+    );
+    expect(prep.direct, isFalse);
+  });
+
+  test('混着要确认的一起改时整张确认；后来手动改过的，撤销不盖掉', () async {
+    final prep = await prepare({'theme': '抹茶牛奶', 'capture_enabled': true});
+    expect(prep.direct, isFalse);
+    expect(prep.preview, contains('悬浮球'));
+    final done = await executor.execute(prep);
+    expect(done.cardSummary, contains('无障碍权限'));
+    await container.read(themeControllerProvider.notifier).setTheme('peach-oolong');
+    final text = await executor.undo(done.undo);
+    expect(text, contains('后来又改过'));
+    expect(container.read(themeControllerProvider).themeId, 'peach-oolong');
+    expect(capture.enabled, isFalse);
+  });
+
+  test('有一项没改成时，前面改好的也改回去', () async {
+    capture.refuses = true;
+    final before = container.read(themeControllerProvider).themeId;
+    final prep = await prepare({'theme': '抹茶牛奶', 'capture_enabled': true});
+    await expectLater(executor.execute(prep), fails('手机没有改成'));
+    expect(container.read(themeControllerProvider).themeId, before);
+  });
+
+  test('写错的、改不了的都说原因', () async {
+    await expectLater(prepare({'nope': true}), fails('app.get'));
+    await expectLater(prepare({'theme': '不存在'}), fails('只能选'));
+    await expectLater(prepare({'theme_follow_system': '随便'}), fails('true 或 false'));
+    await expectLater(prepare({'theme_follow_system': false}), fails('已经是「关」'));
+    await expectLater(prepare({'device_name': '长' * 21}), fails('1 到 20'));
+    await expectLater(executor.execute(await prepare({'cloud_backup': true})), fails('网盘自动备份'));
+    await expectLater(executor.execute(await prepare({'ai_channel': '自己的 AI'})), fails('AI 渠道'));
+    expect(AiChannelSettings.load(prefs).isCustom, isFalse);
+  });
+
+  test('发现服务原来是自己填的：改之前说清楚，不给撤销', () async {
+    node.settings = const P2pSettings(signalUrl: 'https://mine.test', signalAccessKey: 'k');
+    final prep = await prepare({'p2p_signal': '不用'});
+    expect(prep.canUndo, isFalse);
+    expect(prep.preview, contains('重新填'));
+  });
+
+  test('app.get：设置、同步、备份、账号；不带出密钥和地址', () async {
+    node.settings = const P2pSettings(signalUrl: 'https://mine.test', signalAccessKey: 'secret-k');
+    final all = (await executor.runRead(
+      action('app.get', {
+        'about': ['settings', 'sync', 'backup', 'account'],
+      }),
+    )).data;
+    final text = jsonEncode(all);
+    expect(text, isNot(contains('secret-k')));
+    expect(text, isNot(contains('mine.test')));
+    final settings = (all['settings'] as List).cast<Map<String, dynamic>>();
+    expect(settings, hasLength(assistantSettings.length));
+    expect(settings.singleWhere((s) => s['key'] == 'capture_enabled')['confirm'], isTrue);
+    expect(settings.singleWhere((s) => s['key'] == 'theme').containsKey('confirm'), isFalse);
+    final sync = all['sync'] as Map;
+    expect([for (final l in sync['ledgers'] as List) (l as Map)['name']], ['家', '旅行']);
+    expect((sync['this_ledger'] as Map)['waiting_to_sync'], 2);
+    expect(sync['devices'], hasLength(2));
+    expect((all['backup'] as Map)['cloud_connected'], isFalse);
+    expect((all['account'] as Map)['signed_in'], isFalse);
+    await expectLater(executor.runRead(action('app.get', {'about': 'x'})), fails('about 只能是'));
+  });
+
+  test('app.run：立即同步直接做；本地账本和没连网盘时说清楚', () async {
+    Future<String> run(String what) async {
+      final prep = await executor.prepare(action('app.run', {'do': what}));
+      expect(prep.direct, isTrue);
+      expect(prep.canUndo, isFalse);
+      return (await executor.execute(prep)).cardSummary;
+    }
+
+    expect(await run('sync'), contains('2 条没同步'));
+    expect(backend.syncCalls, 1);
+    backend.mode = LedgerMode.local;
+    await expectLater(run('sync'), fails('只在这台手机上'));
+    await expectLater(run('cloud_backup'), fails('还没连接网盘'));
+    await expectLater(run('delete_everything'), fails('do 只能是'));
+  });
+
+  group('打开页面', () {
+    Future<AgentPreparedAction> open(Map<String, dynamic> args) => executor.prepare(action('page.open', args));
+
+    test('每个名字都能打开，提示词里也都写了', () async {
+      final line = RegExp(r'page 只能是：(.+)。').firstMatch(assistantSystemPrompt)![1]!;
+      expect(line.split('、'), assistantPages.keys);
+      for (final name in assistantPages.keys) {
+        if (name == '账单') continue;
+        final prep = await open({'page': name});
+        expect(prep.direct, isTrue);
+        expect(prep.location, startsWith('/'));
+      }
+      await expectLater(open({'page': '后台'}), fails('没有「后台」页面'));
+    });
+
+    test('每个路由要么能打开，要么写明为什么不用', () {
+      const skipped = {
+        AppRoutes.assistant: '就是对话页自己',
+        AppRoutes.billRefund: '加退款用 refund.add',
+        AppRoutes.settingsAccountDetail: '账户 + account',
+        AppRoutes.settingsTagDetail: '标签 + tag',
+        AppRoutes.settingsItemDetail: '物品 + item',
+        AppRoutes.settingsItemNew: '从物品页进',
+        AppRoutes.settingsItemEdit: '从物品详情进',
+        AppRoutes.ledgerMoved: '别人改了同步方式时自动出现',
+      };
+      final source = File('lib/core/router/app_router.dart').readAsStringSync();
+      final routes = {
+        for (final m in RegExp(r"static const \w+ = '(/[^']*)'").allMatches(source)) m[1]!,
+      };
+      expect(routes.length, greaterThan(35));
+      expect(
+        routes.difference({...assistantPages.values, ...skipped.keys}),
+        isEmpty,
+        reason: '新页面要加到 assistantPages 和提示词里，或写明为什么助手不用打开',
+      );
+    });
+
+    test('带条件：月份、成员、标签、账户、关键词、账单、物品；找不到就说', () async {
+      final ledger = (await db.select(db.ledgers).get()).first;
+      final member = (await MemberRepository(db).getMembers()).last;
+      final account = (await db.select(db.accounts).get()).first;
+      final bill = await BillRepository(db).createBill(
+        ledgerId: ledger.id,
+        type: BillType.expense,
+        amountCents: 100,
+        occurredAt: DateTime(2026, 12, 2),
+        title: '面',
+      );
+      final item = await ItemRepository(db).createItem(ledgerId: ledger.id, name: '牙膏', purchasedAt: DateTime(2026, 12, 1));
+      final stats = await open({'page': '统计', 'month': '2026-11', 'kind': 'income', 'member': member.name});
+      expect(Uri.parse(stats.location).queryParameters, {
+        'month': '2026-11',
+        'kind': 'income',
+        'member': '${member.id}',
+      });
+      expect(stats.summary, '打开统计 · 2026-11 · 收入 · ${member.name}');
+      expect(Uri.parse((await open({'page': '搜索', 'keyword': '咖啡 & 茶'})).location).queryParameters['q'], '咖啡 & 茶');
+      expect((await open({'page': '账户', 'account': account.name})).location, '/settings/accounts/${account.id}');
+      expect((await open({'page': '账单', 'bill_id': bill})).location, '/bill/$bill');
+      expect((await open({'page': '物品', 'item': '牙膏'})).location, '/settings/items/$item');
+      await expectLater(open({'page': '统计', 'month': '十一月'}), fails('YYYY-MM'));
+      await expectLater(open({'page': '统计', 'member': '陌生人'}), fails('找不到成员「陌生人」'));
+      await expectLater(open({'page': '账单', 'bill_id': 99999}), fails('bill_id'));
+    });
+  });
+}

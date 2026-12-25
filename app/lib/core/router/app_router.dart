@@ -126,11 +126,11 @@ final appRouterProvider = Provider<GoRouter>((ref) {
       ),
       GoRoute(
         path: AppRoutes.search,
-        builder: (context, state) => const SearchPage(),
+        builder: (context, state) => SearchPage(initialQuery: state.uri.queryParameters['q'] ?? ''),
       ),
       GoRoute(
         path: AppRoutes.stats,
-        builder: (context, state) => const StatsPage(),
+        builder: (context, state) => StatsPage(filter: state.uri.queryParameters),
       ),
       GoRoute(
         path: AppRoutes.assistant,

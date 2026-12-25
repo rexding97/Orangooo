@@ -60,8 +60,29 @@ class _AssistantPageState extends ConsumerState<AssistantPage> {
     _input.text = _ctrl.inputDraft;
     _input.addListener(_rememberInput);
     _ctrl.syncWithStorage();
+    _ctrl.openPage
+      ..value = ''
+      ..addListener(_openPage);
     if (widget.pickFile) {
       WidgetsBinding.instance.addPostFrameCallback((_) => _pickFile());
+    }
+  }
+
+  /// 助手要打开页面：人还在这一页才跳，已经去别处了就不打扰，卡片上还有按钮。
+  void _openPage() {
+    final location = _ctrl.openPage.value;
+    if (location.isEmpty) return;
+    _ctrl.openPage.value = '';
+    if (mounted && (ModalRoute.of(context)?.isCurrent ?? false)) _goTo(location);
+  }
+
+  /// 首页在最底下，回到那里；其他的叠在对话上面，按返回还能接着说。
+  void _goTo(String location) {
+    FocusScope.of(context).unfocus();
+    if (location == AppRoutes.home) {
+      context.go(location);
+    } else {
+      context.push(location);
     }
   }
 
@@ -149,6 +170,7 @@ class _AssistantPageState extends ConsumerState<AssistantPage> {
   @override
   void dispose() {
     _file?.close();
+    _ctrl.openPage.removeListener(_openPage);
     _input.removeListener(_rememberInput);
     _input.dispose();
     _scroll.dispose();
@@ -611,6 +633,18 @@ class _AssistantPageState extends ConsumerState<AssistantPage> {
 
   Widget _buildActionCard(AppColors c, AssistantMessage m, AssistantAction a) {
     final spec = a.preview;
+    if (spec.location.isNotEmpty && a.status == AgentCardStatus.done) {
+      return Align(
+        alignment: Alignment.centerLeft,
+        child: TextButton.icon(
+          key: ValueKey('assistant-open-${m.id}-${a.action.id}'),
+          style: TextButton.styleFrom(foregroundColor: c.pInk, padding: const EdgeInsets.symmetric(horizontal: 4)),
+          onPressed: () => _goTo(spec.location),
+          icon: const Icon(Icons.open_in_new_rounded, size: 16),
+          label: Text(spec.summary),
+        ),
+      );
+    }
     final statusText = switch (a.status) {
       AgentCardStatus.pending => '等待确认',
       AgentCardStatus.executing => '执行中…',
@@ -730,7 +764,7 @@ class _AssistantPageState extends ConsumerState<AssistantPage> {
               ),
             ),
           ],
-          const SizedBox(height: 4),
+          if (pending || a.canUndo || a.status == AgentCardStatus.executing) const SizedBox(height: 4),
           Row(
             mainAxisAlignment: MainAxisAlignment.end,
             children: [

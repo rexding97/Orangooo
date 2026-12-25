@@ -22,6 +22,7 @@ import 'ai_import_models.dart';
 import 'ai_server.dart';
 import 'ai_reflection.dart';
 import 'assistant_api.dart';
+import 'assistant_app.dart';
 import 'assistant_bill_set.dart';
 import 'assistant_messages.dart';
 import 'import/import_file.dart';
@@ -85,6 +86,7 @@ class AssistantController extends Notifier<List<AssistantMessage>> {
             reply.sets = [...reply.sets, set];
             return set.id;
           },
+    app: AssistantApp(ref),
     resolveSet: (id) => _setById(id)?.billIds,
     fileOf: (id) => _files[id],
     saveImport: (file) => file.commit(
@@ -95,6 +97,9 @@ class AssistantController extends Notifier<List<AssistantMessage>> {
       },
     ),
   );
+
+  /// 助手要打开的页面；助手页面在最前面时才跳过去，跳完清空。
+  final ValueNotifier<String> openPage = ValueNotifier('');
 
   /// 导入图片的进度；空表示没有在存。
   final ValueNotifier<String> importProgress = ValueNotifier('');
@@ -523,6 +528,8 @@ class AssistantController extends Notifier<List<AssistantMessage>> {
             : const []
         ..status = AssistantMsgStatus.done;
       _touch();
+      final page = reply.actions.where((a) => a.status == AgentCardStatus.done && a.preview.location.isNotEmpty);
+      if (page.isNotEmpty) openPage.value = page.last.preview.location;
     }
 
     // 处理文件要来回改好几遍，多给些步数。
@@ -583,9 +590,20 @@ class AssistantController extends Notifier<List<AssistantMessage>> {
       if (writes.isNotEmpty) {
         final cards = <AssistantAction>[];
         final failures = <String>[];
-        for (final action in writes.take(3)) {
+        for (final raw in writes.take(3)) {
+          final action = _uniqueAction(raw, [...reply.actions, ...cards]);
           try {
-            cards.add(AssistantAction(await executor.prepare(action)));
+            final card = AssistantAction(await executor.prepare(action));
+            if (stale()) return;
+            // 前面有要确认的，后面的可能靠它，就一起等确认。
+            if (card.preview.direct && cards.every((c) => c.status == AgentCardStatus.done)) {
+              reply.pendingHint = '${card.preview.summary}…';
+              _touch();
+              await _perform(reply, card);
+              if (card.status == AgentCardStatus.failed) throw AgentActionException(card.error);
+              observations.add({'action': action.name, 'done': card.preview.summary, 'result': card.resultText});
+            }
+            cards.add(card);
           } on AgentActionException catch (e) {
             failures.add(e.message);
             observations.add({'action': action.name, 'error': e.message});
@@ -598,14 +616,20 @@ class AssistantController extends Notifier<List<AssistantMessage>> {
           continue;
         }
         if (cards.any((c) => c.action.name == 'import.preview')) _retireImportCards(reply);
-        reply
-          ..actions = cards
-          ..more = turn.more && cards.isNotEmpty;
+        reply.actions = [...reply.actions, ...cards];
+        final waiting = cards.any((c) => c.status == AgentCardStatus.pending);
+        // 直接做完了、后面还有事：不用等用户，接着问下一步。
+        if (!waiting && turn.more && round < maxRounds - 1) {
+          reply.pendingHint = '继续下一步…';
+          continue;
+        }
+        reply.more = turn.more && waiting;
         await finish(
           [
-            if (lastReply.isNotEmpty) lastReply,
+            // 直接做的没做成时，AI 说的「已经改好」不能给用户看。
+            if (lastReply.isNotEmpty && (failures.isEmpty || waiting)) lastReply,
             if (failures.isNotEmpty) '没能做到：${failures.join('；')}',
-            if (cards.isNotEmpty && !lastReply.contains('确认')) '请确认下面的操作，确认后才会生效。',
+            if (waiting && !lastReply.contains('确认')) '请确认下面的操作，确认后才会生效。',
             if (reply.more) '确认后我会接着做下一步。',
           ].join('\n'),
         );
@@ -824,6 +848,22 @@ class AssistantController extends Notifier<List<AssistantMessage>> {
     if (msg == null) return;
     final card = msg.actions.where((a) => a.action.id == actionId).firstOrNull;
     if (card == null || card.status != AgentCardStatus.pending) return;
+    await _perform(msg, card);
+    if (card.status == AgentCardStatus.done) await _continueAfter(msg);
+  }
+
+  /// 同一条回复里可能分几步做，每一步 AI 都从 act_1 编起。
+  static AgentAction _uniqueAction(AgentAction a, List<AssistantAction> used) {
+    var id = a.id;
+    for (var n = 2; used.any((u) => u.action.id == id); n++) {
+      id = '${a.id}_$n';
+    }
+    return id == a.id
+        ? a
+        : AgentAction(id: id, name: a.name, risk: a.risk, arguments: a.arguments, summary: a.summary);
+  }
+
+  Future<void> _perform(AssistantMessage msg, AssistantAction card) async {
     card
       ..status = AgentCardStatus.executing
       ..error = '';
@@ -845,21 +885,22 @@ class AssistantController extends Notifier<List<AssistantMessage>> {
         _touch();
         return;
       }
-      final logId = await executor.createLog(
-        messageId: msg.logKey,
-        action: card.action,
-        argsHash: argsHash,
-        previewJson: jsonEncode(card.preview.toPreviewJson()),
-      );
-      card.logId = logId;
+      // 打开页面、立即同步这类没有改动内容，不记进「助手最近的修改」。
+      if (card.preview.canUndo || !card.preview.direct) {
+        card.logId = await executor.createLog(
+          messageId: msg.logKey,
+          action: card.action,
+          argsHash: argsHash,
+          previewJson: jsonEncode(card.preview.toPreviewJson()),
+        );
+      }
       final exec = await executor.execute(card.preview);
-      await executor.markLogDone(logId, jsonEncode(exec.undo));
+      if (card.logId case final id?) await executor.markLogDone(id, jsonEncode(exec.undo));
       card
         ..status = AgentCardStatus.done
         ..undo = exec.undo
         ..resultText = exec.cardSummary;
       _touch();
-      await _continueAfter(msg);
     } on AgentActionException catch (e) {
       if (card.logId != null) {
         await executor.markLogFailed(card.logId!, e.message);

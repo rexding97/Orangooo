@@ -18,6 +18,8 @@ const _actionLabels = {
   'refund.create': '记退款',
   'reimburse.update': '修改报销',
   'budget.set': '设置预算',
+  'settings.update': '修改设置',
+  'app.run': '立即执行',
   'settings.default_account': '修改默认账户',
   'memory.add': '记住规则',
   'memory.remove': '忘掉规则',

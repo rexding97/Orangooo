@@ -682,6 +682,75 @@ void main() {
     expect(h.container.read(assistantProvider).last.id, reply.id);
   });
 
+  testWidgets('AI 助手：不用确认的直接做好、能撤销，做完自动接下一步；写错了自己重来；打开页面会跳过去', (tester) async {
+    final h = await _pumpAiApp(
+      tester,
+      demoImages: const [1],
+      response: const AiRecognizeResponse(images: [], drafts: [], unassignedImageIndexes: []),
+    );
+    Map<String, dynamic> act(String reply, String name, Map<String, dynamic> args, {bool more = false}) => {
+      'reply': reply,
+      'more': more,
+      'actions': [
+        {'id': 'act_1', 'name': name, 'arguments': args},
+      ],
+    };
+    Map<String, dynamic> theme(String name) => {
+      'changes': [
+        {'key': 'theme', 'value': name},
+      ],
+    };
+    final api = _ScriptedAgentApi([
+      act('换成抹茶牛奶。', 'settings.update', theme('抹茶牛奶'), more: true),
+      act('主题换好了，统计也打开了。', 'page.open', {'page': '统计', 'month': '2026-11'}),
+      act('主题改好了。', 'settings.update', theme('不存在')),
+      act('改用自己的 AI。', 'settings.update', {
+        'changes': [
+          {'key': 'ai_channel', 'value': '自己的 AI'},
+        ],
+      }),
+    ]);
+    _assistantFactory.api = api;
+    await _openAssistant(tester);
+    Future<AssistantMessage> say(String text) async {
+      await tester.enterText(find.byKey(const ValueKey('assistant-input')), text);
+      await tester.pump();
+      await tester.tap(find.byKey(const ValueKey('assistant-send')));
+      await _waitIdle(tester, h);
+      await tester.pumpAndSettle();
+      return h.container.read(assistantProvider).last;
+    }
+
+    final before = h.container.read(themeControllerProvider).themeId;
+    final done = await say('换成抹茶主题，再打开上个月的统计');
+    expect(h.container.read(themeControllerProvider).themeId, 'matcha-milk', reason: '没有点确认');
+    expect(api.bodies, hasLength(2), reason: '直接做完后自己接着问下一步');
+    expect(jsonEncode(api.bodies.last), contains('已改好'), reason: '把做好的结果告诉 AI');
+    expect([for (final a in done.actions) a.action.id], ['act_1', 'act_1_2'], reason: '同一条回复里编号不能重复');
+    expect(done.text, '主题换好了，统计也打开了。');
+    expect(find.text('11月支出'), findsOneWidget, reason: '已经在统计页');
+
+    // 按系统返回键还是刚才的对话，卡片上能撤销。
+    await tester.binding.handlePopRoute();
+    await tester.pumpAndSettle();
+    expect(find.byKey(const ValueKey('assistant-input')), findsOneWidget);
+    final undo = find.byKey(ValueKey('assistant-action-${done.id}-act_1-undo'));
+    await tester.ensureVisible(undo);
+    await tester.tap(undo);
+    await _advance(tester, 400);
+    expect(h.container.read(themeControllerProvider).themeId, before);
+    final logs = (await tester.runAsync(() => h.db.select(h.db.aiActionLogs).get()))!;
+    expect([for (final l in logs) l.name], ['settings.update'], reason: '打开页面不算修改');
+
+    // 写错了会把原因告诉 AI 重来，之前说的「改好了」不给用户看；
+    // 会把文字发到别处的设置，照旧要点确认。
+    final asked = await say('换个主题，再改用我自己的 AI');
+    expect(jsonEncode(api.bodies.last), contains('只能选'));
+    expect(asked.text, isNot(contains('改好了')));
+    expect(asked.actions.single.status.name, 'pending');
+    expect(asked.text, contains('请确认下面的操作'));
+  });
+
   testWidgets('AI 助手：查到的账单能点开、能接着说「这些」批量改、去掉几笔、撤销；重启后对话还在', (tester) async {
     final bills = <int>[];
     final h = await _pumpAiApp(

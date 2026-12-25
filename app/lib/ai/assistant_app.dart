@@ -1,0 +1,484 @@
+import 'dart:async';
+
+import 'package:flutter_riverpod/flutter_riverpod.dart';
+
+import '../core/services/app_info_service.dart';
+import '../core/services/screenshot_capture_service.dart';
+import '../core/theme/app_themes.dart';
+import '../core/theme/theme_controller.dart';
+import '../data/cloud_backup/cloud_backup_controller.dart';
+import '../data/ledgers/ledger_contracts.dart';
+import '../data/ledgers/ledger_providers.dart';
+import '../data/providers.dart';
+import '../p2p/p2p_contracts.dart';
+import '../sync/sync_backend.dart';
+import '../sync/sync_providers.dart';
+import 'agent_actions.dart';
+import 'ai_channel.dart';
+import 'ai_import_models.dart';
+import 'ai_preferences.dart';
+import 'ai_reflection.dart';
+import 'ai_trial.dart';
+
+/// 助手能看、能改的一项设置。界面上加了新设置，也要加到 [assistantSettings]。
+class AssistantSetting {
+  const AssistantSetting(
+    this.key,
+    this.name, {
+    required this.read,
+    required this.write,
+    this.choices,
+    this.maxLength = 0,
+    this.direct = false,
+    this.note = '',
+    this.unavailable,
+  });
+
+  final String key;
+  final String name;
+
+  /// 能选的值，写给人看的那种说法；空表示是开关（[maxLength] 大于 0 时是文字）。
+  final List<String>? choices;
+  final int maxLength;
+
+  /// true：改错了点一下就能改回，不用先确认。
+  final bool direct;
+
+  /// 告诉 AI 和用户这一项管什么。
+  final String note;
+
+  /// 现在不能改的原因；能改时返回空。
+  final String? Function(Ref ref)? unavailable;
+  final Future<Object> Function(Ref ref) read;
+
+  /// 返回的话会接在结果后面，例如还差哪一步。
+  final Future<String?> Function(Ref ref, Object value) write;
+
+  /// 把 AI 给的值变成 true / false、[choices] 里的一个或一段文字。
+  Object parse(Object? raw) {
+    final text = '${raw ?? ''}'.trim();
+    if (choices case final list?) {
+      for (final c in list) {
+        if (c == text) return c;
+      }
+      throw AgentActionException('「$name」只能选：${list.join('、')}');
+    }
+    if (maxLength > 0) {
+      if (text.isEmpty || text.length > maxLength) {
+        throw AgentActionException('「$name」要写 1 到 $maxLength 个字');
+      }
+      return text;
+    }
+    if (raw is bool) return raw;
+    if (text == 'true') return true;
+    if (text == 'false') return false;
+    throw AgentActionException('「$name」只能是 true 或 false');
+  }
+
+  static String show(Object value) => value == true ? '开' : (value == false ? '关' : '$value');
+}
+
+const _hideSeconds = {5: '5 秒', 10: '10 秒', 15: '15 秒', 30: '30 秒', 60: '60 秒', 0: '不隐藏'};
+
+String? _needCapture(Ref ref) =>
+    ref.read(screenshotCaptureServiceProvider).isSupported ? null : '截屏记账只有安卓手机能用';
+
+Future<String?> _capture(Future<bool> change, Object value) async =>
+    await change == value ? null : throw const AgentActionException('手机没有改成，请到「截屏记账」里试试');
+
+({AiPreferencesRepository repo, String owner}) _habits(Ref ref) => (
+  repo: AiPreferencesRepository(ref.read(appDatabaseProvider)),
+  owner: ref.read(ledgerIdentityProvider).ownerKey,
+);
+
+Future<AiProfileData> _profile(Ref ref) async {
+  final (:repo, :owner) = _habits(ref);
+  final ledger = await ref.read(ledgerRepositoryProvider).getDefaultLedger();
+  return repo.readProfile(ledgerId: ledger.id, owner: owner);
+}
+
+Future<String?> _saveProfile(Ref ref, AiProfileData Function(AiProfileData) change) async {
+  final (:repo, :owner) = _habits(ref);
+  final ledger = await ref.read(ledgerRepositoryProvider).getDefaultLedger();
+  final now = await repo.readProfile(ledgerId: ledger.id, owner: owner);
+  await repo.saveProfile(ledgerId: ledger.id, owner: owner, data: change(now));
+  return null;
+}
+
+Future<String?> _saveP2p(Ref ref, P2pSettings Function(P2pSettings) change) async {
+  final node = ref.read(p2pNodeServiceProvider);
+  await node.updateSettings(change(node.settings));
+  return null;
+}
+
+String _signalName(P2pSettings s) => s.signalUrl.isEmpty ? '不用' : (s.builtInSignal ? '作者的' : '自己填的');
+
+/// 助手能改的设置。每次由手机现查现发，不写在提示词里。
+final List<AssistantSetting> assistantSettings = [
+  AssistantSetting(
+    'theme',
+    '主题',
+    direct: true,
+    choices: [for (final t in appThemes) t.name],
+    read: (ref) async => themeSpecById(ref.read(themeControllerProvider).themeId).name,
+    write: (ref, v) async {
+      await ref
+          .read(themeControllerProvider.notifier)
+          .setTheme(appThemes.firstWhere((t) => t.name == v).id);
+      return ref.read(themeControllerProvider).followSystem ? '现在跟随系统深色，系统是深色时看不出变化' : null;
+    },
+  ),
+  AssistantSetting(
+    'theme_follow_system',
+    '跟随系统深色模式',
+    direct: true,
+    read: (ref) async => ref.read(themeControllerProvider).followSystem,
+    write: (ref, v) async {
+      await ref.read(themeControllerProvider.notifier).setFollowSystem(v as bool);
+      return null;
+    },
+  ),
+  AssistantSetting(
+    'capture_enabled',
+    '截屏记账',
+    note: '在微信、支付宝等应用的账单页显示悬浮球，点一下截图记账',
+    unavailable: _needCapture,
+    read: (ref) => ref.read(screenshotCaptureServiceProvider).isCaptureEnabled(),
+    write: (ref, v) async {
+      final service = ref.read(screenshotCaptureServiceProvider);
+      await _capture(service.setCaptureEnabled(v as bool), v);
+      return v && !await service.isAccessibilityEnabled() ? '还要在系统设置里打开无障碍权限才会出现悬浮球' : null;
+    },
+  ),
+  AssistantSetting(
+    'capture_ocr_only',
+    '截屏记账只用本机认字',
+    note: '开：不读其他应用页面上的文字，只看截图；关：读页面文字来判断是不是账单页，更快',
+    unavailable: _needCapture,
+    read: (ref) => ref.read(screenshotCaptureServiceProvider).isOcrOnly(),
+    write: (ref, v) => _capture(ref.read(screenshotCaptureServiceProvider).setOcrOnly(v as bool), v),
+  ),
+  AssistantSetting(
+    'capture_always_show',
+    '悬浮球一直显示',
+    direct: true,
+    note: '开：在支持的应用里一直显示；关：只在账单页出现',
+    unavailable: _needCapture,
+    read: (ref) => ref.read(screenshotCaptureServiceProvider).isAlwaysShow(),
+    write: (ref, v) => _capture(ref.read(screenshotCaptureServiceProvider).setAlwaysShow(v as bool), v),
+  ),
+  AssistantSetting(
+    'capture_auto_hide',
+    '悬浮球多久没点就隐藏',
+    direct: true,
+    choices: [..._hideSeconds.values],
+    unavailable: _needCapture,
+    read: (ref) async {
+      final s = await ref.read(screenshotCaptureServiceProvider).getAutoHideSeconds();
+      return _hideSeconds[s] ?? '$s 秒';
+    },
+    write: (ref, v) async {
+      final s = _hideSeconds.entries.firstWhere((e) => e.value == v).key;
+      final done = await ref.read(screenshotCaptureServiceProvider).setAutoHideSeconds(s);
+      if (done != s) throw const AgentActionException('手机没有改成，请到「截屏记账」里试试');
+      return null;
+    },
+  ),
+  AssistantSetting(
+    'capture_sampling',
+    '记录最近打开的页面',
+    note: '用来挑选悬浮球的触发页，会把支持的应用里打开过的页面文字存在本机',
+    unavailable: _needCapture,
+    read: (ref) => ref.read(screenshotCaptureServiceProvider).isSamplingEnabled(),
+    write: (ref, v) => _capture(ref.read(screenshotCaptureServiceProvider).setSamplingEnabled(v as bool), v),
+  ),
+  AssistantSetting(
+    'ai_note_level',
+    '备注写多细',
+    direct: true,
+    choices: [for (final l in aiLevels) aiLevelLabel(l)],
+    note: '截图记账时 AI 写备注的详细程度',
+    read: (ref) async => aiLevelLabel((await _profile(ref)).level),
+    write: (ref, v) => _saveProfile(
+      ref,
+      (p) => p.copyWith(level: aiLevels.firstWhere((l) => aiLevelLabel(l) == v)),
+    ),
+  ),
+  AssistantSetting(
+    'ai_use_memory',
+    '参考以前的账',
+    direct: true,
+    note: '识别时带上记住的店和几笔相似的旧账',
+    read: (ref) async => (await _profile(ref)).memoryOn,
+    write: (ref, v) => _saveProfile(ref, (p) => p.copyWith(memoryOn: v as bool)),
+  ),
+  AssistantSetting(
+    'ai_daily_reflect',
+    '每天总结我的修改',
+    direct: true,
+    note: '把用户改过的 AI 账单归纳成经验',
+    read: (ref) => ref.read(aiReflectionProvider.notifier).enabled(),
+    write: (ref, v) async {
+      await ref.read(aiReflectionProvider.notifier).setEnabled(v as bool);
+      return null;
+    },
+  ),
+  AssistantSetting(
+    'ai_channel',
+    '用哪个 AI',
+    choices: ['服务器的 AI', '自己的 AI'],
+    note: '自己的 AI 要用户先在「AI 渠道」页面填好密钥',
+    read: (ref) async =>
+        AiChannelSettings.load(ref.read(sharedPreferencesProvider)).isCustom ? '自己的 AI' : '服务器的 AI',
+    write: (ref, v) async {
+      final prefs = ref.read(sharedPreferencesProvider);
+      final next = AiChannelSettings.load(prefs).copyWith(mode: v == '自己的 AI' ? 'custom' : 'server');
+      if (next.isCustom && !next.customConfigured) {
+        throw const AgentActionException('还没填自己的 AI 密钥，请用户到「AI 渠道」页面填好');
+      }
+      await next.save(prefs);
+      ref.invalidate(aiChannelSettingsProvider);
+      return null;
+    },
+  ),
+  AssistantSetting(
+    'p2p_originals_on_wifi',
+    '连 Wi-Fi 时自动传原图',
+    direct: true,
+    note: '设备直连的账本用',
+    read: (ref) async => ref.read(p2pNodeServiceProvider).settings.originalsOnWifi,
+    write: (ref, v) => _saveP2p(ref, (s) => s.copyWith(originalsOnWifi: v as bool)),
+  ),
+  AssistantSetting(
+    'p2p_keep_alive',
+    '在后台保持同步',
+    note: '设备直连的账本用；开着时通知栏会一直有一条通知',
+    read: (ref) async => ref.read(p2pNodeServiceProvider).settings.keepAlive,
+    write: (ref, v) => _saveP2p(ref, (s) => s.copyWith(keepAlive: v as bool)),
+  ),
+  AssistantSetting(
+    'p2p_start_on_boot',
+    '开机后自动开始同步',
+    note: '设备直连的账本用，要先打开后台同步',
+    read: (ref) async => ref.read(p2pNodeServiceProvider).settings.startOnBoot,
+    write: (ref, v) => _saveP2p(ref, (s) => s.copyWith(startOnBoot: v as bool)),
+  ),
+  AssistantSetting(
+    'p2p_signal',
+    '发现服务',
+    choices: ['作者的', '不用'],
+    note: '不在同一个 Wi-Fi 时帮两台手机找到对方；不用的话只能在同一个 Wi-Fi 下同步。填自己搭的要用户到「设备直连设置」页面',
+    read: (ref) async => _signalName(ref.read(p2pNodeServiceProvider).settings),
+    write: (ref, v) {
+      final url = v == '不用' ? '' : ref.read(p2pNodeServiceProvider).builtInSignalUrl;
+      if (v != '不用' && url.isEmpty) throw const AgentActionException('这个安装包没有自带发现服务');
+      return _saveP2p(ref, (s) => s.copyWith(signalUrl: url, signalAccessKey: ''));
+    },
+  ),
+  AssistantSetting(
+    'device_name',
+    '这台手机的名字',
+    direct: true,
+    maxLength: 20,
+    note: '配对过的手机会看到',
+    unavailable: (ref) => ref.read(p2pLedgerServiceProvider) == null ? '这本账没有用设备直连' : null,
+    read: (ref) async =>
+        ref.read(p2pLedgerServiceProvider)!.devices.where((d) => d.isSelf).firstOrNull?.name ?? '',
+    write: (ref, v) async {
+      await ref.read(p2pLedgerServiceProvider)!.renameThisDevice(v as String);
+      return null;
+    },
+  ),
+  AssistantSetting(
+    'cloud_backup',
+    '网盘自动备份这本账',
+    note: '打开 App 时每天自动备份一次',
+    read: (ref) async => (await ref.read(cloudBackupProvider.notifier).refresh()).on,
+    write: (ref, v) async {
+      final backup = ref.read(cloudBackupProvider.notifier);
+      if (v == true && (await backup.refresh()).config == null) {
+        throw const AgentActionException('还没连接网盘，请用户到「网盘自动备份」页面填好');
+      }
+      await backup.setEnabled(v as bool);
+      return null;
+    },
+  ),
+];
+
+AssistantSetting assistantSetting(Object? key) =>
+    assistantSettings.where((s) => s.key == '${key ?? ''}'.trim()).firstOrNull ??
+    (throw AgentActionException('没有「$key」这项设置，先用 app.get 看看有哪些'));
+
+/// 助手能直接替用户按下的按钮；没有可撤销的内容。
+const Map<String, String> assistantTasks = {
+  'sync': '立即同步',
+  'cloud_backup': '备份到网盘',
+  'check_update': '检查更新',
+  'reflect': '总结我的修改',
+};
+
+/// 助手和 App 本身打交道的地方：设置、状态、立即执行的事。
+class AssistantApp {
+  const AssistantApp(this.ref);
+
+  final Ref ref;
+
+  static String _time(DateTime? t) {
+    if (t == null) return '还没有过';
+    String two(int n) => '$n'.padLeft(2, '0');
+    return '${t.year}-${two(t.month)}-${two(t.day)} ${two(t.hour)}:${two(t.minute)}';
+  }
+
+  Future<Object?> value(AssistantSetting s) async =>
+      s.unavailable?.call(ref) == null ? await s.read(ref) : null;
+
+  Future<List<Map<String, dynamic>>> settings() async => [
+    for (final s in assistantSettings)
+      if (await value(s) case final now?)
+        {
+          'key': s.key,
+          'name': s.name,
+          'value': now,
+          if (s.choices != null) 'choices': s.choices,
+          if (s.note.isNotEmpty) 'about': s.note,
+          if (!s.direct) 'confirm': true,
+        },
+  ];
+
+  /// 同步：每本账怎么同步，正在用的这本现在什么情况。
+  Future<Map<String, dynamic>> sync() async {
+    final manager = ref.read(ledgerManagerProvider);
+    final status = ref.read(syncBackendProvider).status;
+    final p2p = ref.read(p2pLedgerServiceProvider);
+    return {
+      'ledgers': [
+        for (final l in manager.ledgers)
+          {
+            'name': l.name,
+            'mode': ledgerModeLabel(l.mode),
+            if (l.localId == manager.current.localId) 'in_use': true,
+            if (!l.writable) 'read_only': true,
+          },
+      ],
+      'this_ledger': {
+        'state': syncPhaseLabel(status.phase),
+        'last_sync': _time(status.lastSyncAt),
+        'waiting_to_sync': status.pendingCount,
+        if ((status.message ?? '').isNotEmpty) 'reason': status.message,
+      },
+      if (p2p != null) ...{
+        'devices': [
+          for (final d in p2p.devices)
+            {
+              'name': d.name,
+              if (d.isSelf) 'this_phone': true else ...{'online': d.online, 'last_sync': _time(d.lastSyncAt)},
+            },
+        ],
+        'conflicts': p2p.conflicts.length,
+        'new_conflicts': p2p.conflicts.where((c) => c.state == ConflictState.fresh).length,
+      },
+    };
+  }
+
+  Future<Map<String, dynamic>> backup() async {
+    final status = await ref.read(cloudBackupProvider.notifier).refresh();
+    final others = await AiPreferencesRepository(ref.read(appDatabaseProvider)).otherBackups();
+    final s = status.state;
+    return {
+      'cloud_connected': status.config != null,
+      'cloud_auto': status.on,
+      if (status.on) ...{
+        'cloud_last_ok': _time(s?.lastOk),
+        'images_waiting': s?.pending ?? 0,
+        if ((s?.lastError ?? '').isNotEmpty) 'cloud_last_error': s!.lastError,
+      },
+      if (others.isNotEmpty)
+        'other_phones': [
+          for (final o in others) {'who': o.who, 'last_ok': _time(o.at)},
+        ],
+    };
+  }
+
+  Future<Map<String, dynamic>> account() async {
+    final account = ref.read(serverAccountProvider);
+    final info = await ref.read(appInfoServiceProvider).load();
+    final credentials = account.credentials;
+    final data = <String, dynamic>{
+      'version': info.versionLabel,
+      'signed_in': credentials != null && !account.expired,
+      if (account.expired) 'expired': true,
+    };
+    if (credentials != null && !account.expired) {
+      final api = ref.read(syncApiFactoryProvider).create(baseUrl: credentials.serverUrl, token: credentials.token);
+      try {
+        final plan = await api.serverPlan();
+        if (plan.aiLimit > 0) {
+          data['ai_tokens_today'] = {'used': plan.aiUsed, 'limit': plan.aiLimit, 'shared': plan.aiShared};
+        }
+        if (plan.storageLimit > 0) {
+          data['image_space_mb'] = {
+            'used': plan.storageUsed ~/ (1024 * 1024),
+            'limit': plan.storageLimit ~/ (1024 * 1024),
+          };
+        }
+      } catch (_) {
+        data['plan'] = '服务器没有回应';
+      } finally {
+        api.close();
+      }
+    } else if (await ref.read(aiTrialStatusProvider.future) case final trial?) {
+      data['free_trial'] = {'left': trial.left, 'total': trial.limit};
+    }
+    return data;
+  }
+
+  /// 做一件马上能做的事，返回给用户看的结果。
+  Future<String> run(String task) async {
+    switch (task) {
+      case 'sync':
+        final backend = ref.read(syncBackendProvider);
+        if (backend.mode == LedgerMode.local) throw const AgentActionException('这本账只在这台手机上，不用同步');
+        try {
+          await backend.syncNow().timeout(const Duration(seconds: 20));
+        } on TimeoutException {
+          return '还在同步，可以先做别的';
+        }
+        final status = backend.status;
+        final why = status.message ?? '';
+        return '${syncPhaseLabel(status.phase)}${why.isEmpty ? '' : '：$why'}'
+            '${status.pendingCount > 0 ? '，还有 ${status.pendingCount} 条没同步' : ''}';
+      case 'cloud_backup':
+        final backup = ref.read(cloudBackupProvider.notifier);
+        final status = await backup.refresh();
+        if (status.config == null) throw const AgentActionException('还没连接网盘，请用户到「网盘自动备份」页面填好');
+        if (!status.on) throw const AgentActionException('这本账还没打开网盘自动备份，要先改设置 cloud_backup');
+        if (status.running) return '正在备份，不用再点';
+        final wifi = await ref.read(unmeteredNetworkProvider)();
+        // 图片多时要好几分钟，让它在后台做；失败会记下来，下次问状态能看到。
+        unawaited(backup.run(withImages: wifi).catchError((Object _) {}));
+        return wifi ? '已经开始备份，账单和图片都传' : '已经开始备份。现在用的是流量，只传账单，图片等连上 Wi-Fi 再传';
+      case 'check_update':
+        final info = ref.read(appInfoServiceProvider);
+        final now = await info.load();
+        try {
+          final latest = await info.latestRelease();
+          if (latest == null) return '还没有发布过安装包';
+          return latest.isNewerThan(now.version)
+              ? '有新版本 v${latest.version}，到「关于橙团记账」里下载'
+              : '已经是最新版本 ${now.versionLabel}';
+        } catch (_) {
+          throw const AgentActionException('没连上 GitHub，等会儿再试');
+        }
+      case 'reflect':
+        try {
+          final done = await ref.read(aiReflectionProvider.notifier).runNow();
+          if (done == null) return '还没有新的修改可以总结';
+          return done.added == 0 ? '看了 ${done.changes} 笔修改，没发现新规律' : '看了 ${done.changes} 笔修改，学到 ${done.added} 条';
+        } on AiImportException catch (e) {
+          throw AgentActionException(e.message);
+        }
+      default:
+        throw AgentActionException('没有「$task」这件事，只能是 ${assistantTasks.keys.join('、')}');
+    }
+  }
+}

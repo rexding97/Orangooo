@@ -332,6 +332,21 @@ class P2pSettings {
 
   /// true = Wi-Fi 下自动传原图；false = 点开才传。
   final bool originalsOnWifi;
+
+  P2pSettings copyWith({
+    String? signalUrl,
+    String? signalAccessKey,
+    bool? keepAlive,
+    bool? startOnBoot,
+    bool? originalsOnWifi,
+  }) => P2pSettings(
+    signalUrl: signalUrl ?? this.signalUrl,
+    signalAccessKey: signalAccessKey ?? this.signalAccessKey,
+    builtInSignal: builtInSignal,
+    keepAlive: keepAlive ?? this.keepAlive,
+    startOnBoot: startOnBoot ?? this.startOnBoot,
+    originalsOnWifi: originalsOnWifi ?? this.originalsOnWifi,
+  );
 }
 
 /// 全 App 一个：设备身份、发现服务连接、后台常驻。

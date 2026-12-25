@@ -11,11 +11,13 @@ import '../data/repositories/bill_repository.dart';
 import '../data/repositories/budget_repository.dart';
 import '../data/repositories/ledger_repository.dart';
 import '../data/repositories/refund_repository.dart';
+import 'agent_app_actions.dart';
 import 'agent_config_actions.dart';
 import 'ai_preferences.dart';
 import 'ai_rule_service.dart';
 import 'ai_time.dart';
 import 'assistant_api.dart';
+import 'assistant_app.dart';
 import 'assistant_query_runner.dart';
 import 'import/import_workspace.dart';
 
@@ -71,6 +73,8 @@ class AgentPreparedAction {
     required this.normalized,
     this.warning = '',
     this.canUndo = true,
+    this.direct = false,
+    this.location = '',
   });
 
   final AgentAction action;
@@ -87,6 +91,12 @@ class AgentPreparedAction {
   final String warning;
   final bool canUndo;
 
+  /// 不用确认，直接做。由手机按内容判断，AI 说了不算；只给改错了也没损失的事。
+  final bool direct;
+
+  /// 要打开的页面地址；空表示不是打开页面。
+  final String location;
+
   /// 批量修改 / 删除涉及的账单；其他动作为空。
   List<int> get billIds => [
         for (final id in (action.arguments['bill_ids'] as List? ?? const [])) (id as num).toInt(),
@@ -98,6 +108,7 @@ class AgentPreparedAction {
         'diff': [for (final d in diff) d.toJson()],
         'warning': warning,
         'can_undo': canUndo,
+        if (location.isNotEmpty) 'location': location,
       };
 }
 
@@ -127,7 +138,11 @@ class AgentActionExecutor {
     this.resolveSet,
     this.fileOf,
     this.saveImport,
+    this.app,
   });
+
+  /// 改 App 设置、看状态用；只操作账本时可以不给。
+  final AssistantApp? app;
 
   final AppDatabase db;
   final SharedPreferences? prefs;
@@ -378,6 +393,8 @@ class AgentActionExecutor {
         return _runBillQuery(action);
       case 'config.get':
         return runConfigGet(action);
+      case 'app.get':
+        return runAppGet(action);
       default:
         throw AgentActionException('动作 ${action.name} 不是只读动作');
     }
@@ -519,6 +536,12 @@ class AgentActionExecutor {
         return _prepareImport(action);
       case 'config.update':
         return prepareConfigUpdate(action);
+      case 'settings.update':
+        return prepareSettings(action);
+      case 'app.run':
+        return prepareTask(action);
+      case 'page.open':
+        return preparePage(action);
       default:
         throw AgentActionException(
           action.name == 'bill.find' || action.name == 'bill.query'
@@ -1299,6 +1322,12 @@ class AgentActionExecutor {
         return _executeImport(prep);
       case 'config.update':
         return executeConfigUpdate(prep);
+      case 'settings.update':
+        return executeSettings(prep);
+      case 'app.run':
+        return executeTask(prep);
+      case 'page.open':
+        return const AgentExecution(cardSummary: '', observationSummary: '页面已经打开', undo: {});
       default:
         throw AgentActionException('不支持执行动作：${prep.action.name}');
     }
@@ -1775,6 +1804,8 @@ class AgentActionExecutor {
         return '已恢复原来的要求';
       case 'config.update':
         return undoConfigUpdate(undo);
+      case 'settings.update':
+        return undoSettings(undo);
       default:
         throw AgentActionException('未知的撤销动作：$action');
     }

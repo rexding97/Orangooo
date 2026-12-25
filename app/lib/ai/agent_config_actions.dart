@@ -1,8 +1,12 @@
 import 'dart:convert';
 
 import 'package:drift/drift.dart';
+import 'package:flutter/foundation.dart' show listEquals;
+import 'package:flutter/widgets.dart' show StringCharacters;
 
+import '../core/icons/icon_catalog.dart';
 import '../core/utils/money.dart';
+import '../core/utils/tag_color.dart';
 import '../data/database/app_database.dart';
 import '../data/database/tables.dart';
 import '../data/recurring/recurring_schedule.dart';
@@ -19,6 +23,38 @@ import 'assistant_api.dart';
 
 /// 一次最多调整多少项配置。
 const int _maxConfigChanges = 40;
+
+/// 只影响显示的改动：直接做，能撤销。
+const Set<String> directConfigChanges = {
+  'category.sort',
+  'category.icon',
+  'tag.sort',
+  'tag.style',
+  'account.sort',
+  'account.color',
+  'item_type.sort',
+};
+
+/// 账户能选几种颜色，和 AccountKindIcon.colorCount 一致。
+const int _accountColors = 4;
+
+const List<String> _configSections = ['categories', 'tags', 'accounts', 'budgets', 'recurring', 'savings', 'items'];
+
+/// 少用的几类怎么写，AI 查配置时才告诉它，免得每次提问都带着。
+const Map<String, String> configHow = {
+  'budgets': '预算新建和修改用 budget.set；删除：{"do":"budget.delete","period":"monthly|yearly","category":"一级分类，空字符串是总预算"}',
+  'recurring': '周期记账（rule 写规则标题；type 用 expense|income|transfer）：'
+      '{"do":"recurring.add",…} 还可以写 end_date、note、merchant、tags；'
+      '{"do":"recurring.update","rule":"房租","amount_cents":320000} 只写要改的字段，可改 title、amount_cents、type、frequency、every_n、start_date、end_date、category、account、note、merchant、tags；'
+      '{"do":"recurring.pause","rule":"健身卡","paused":true}，恢复写 false；{"do":"recurring.delete","rule":"…"}',
+  'savings': '存钱目标（goal 写目标名称，金额单位是分）：'
+      '{"do":"savings.add","name":"旅行","target_cents":500000,"deadline":"2027-06-01","note":""}；'
+      '{"do":"savings.update","goal":"旅行","target_cents":600000} 只写要改的字段，可改 name、target_cents、deadline、note；'
+      '{"do":"savings.delete","goal":"…"}',
+  'items': '物品（type 写类型名，item 写物品名）：'
+      '{"do":"item_type.add","name":"玩具"}、{"do":"item_type.rename","type":"…","name":"…"}、{"do":"item_type.delete","type":"…"}、'
+      '{"do":"item_type.sort","first":["排在最前面的类型"]}、{"do":"item.rename","item":"…","name":"…"}、{"do":"item.delete","item":"…"}',
+};
 
 const _accountKindLabels = {
   AccountKind.wechat: '微信',
@@ -196,28 +232,39 @@ extension AgentConfigActions on AgentActionExecutor {
       if (items.isNotEmpty) '物品 ${items.length} 个',
     ];
 
+    final raw = action.arguments['about'];
+    final about = {for (final a in raw is List ? raw : [?raw]) '$a'.trim()};
+    if (about.isEmpty) about.addAll(_configSections);
+    for (final a in about) {
+      if (!_configSections.contains(a)) {
+        throw AgentActionException('没有「$a」这一类，about 只能是 ${_configSections.join('、')}');
+      }
+    }
     return AgentObservation(
       action: action.name,
       summary: summaryParts.join('、'),
       data: {
-        'expense_categories': catTree(CategoryKind.expense),
-        'income_categories': catTree(CategoryKind.income),
-        'tags': tagTree,
-        'accounts': accountList,
-        'budgets': budgetList,
-        'recurring': recurringList,
-        'savings': savingsList,
-        'item_types': itemTypeList,
-        'items': [
-          for (final item in shownItems)
-            {
-              'name': item.name,
-              'type': item.typeId == null
-                  ? '未分类'
-                  : (typeNameById[item.typeId] ?? '未分类'),
-            },
-        ],
-        if (items.length > shownItems.length) 'items_more': items.length - shownItems.length,
+        if (about.contains('categories')) ...{
+          'expense_categories': catTree(CategoryKind.expense),
+          'income_categories': catTree(CategoryKind.income),
+        },
+        if (about.contains('tags')) 'tags': tagTree,
+        if (about.contains('accounts')) 'accounts': accountList,
+        if (about.contains('budgets')) 'budgets': budgetList,
+        if (about.contains('recurring')) 'recurring': recurringList,
+        if (about.contains('savings')) 'savings': savingsList,
+        if (about.contains('items')) ...{
+          'item_types': itemTypeList,
+          'items': [
+            for (final item in shownItems)
+              {
+                'name': item.name,
+                'type': item.typeId == null ? '未分类' : (typeNameById[item.typeId] ?? '未分类'),
+              },
+          ],
+          if (items.length > shownItems.length) 'items_more': items.length - shownItems.length,
+        },
+        'how': [for (final a in about) ?configHow[a]],
       },
     );
   }
@@ -273,6 +320,7 @@ extension AgentConfigActions on AgentActionExecutor {
       normalized: {'changes': changes},
       warning: r.hasDelete ? '删除和合并不能撤销，请看清楚再确认。' : '',
       canUndo: !r.hasDelete,
+      direct: changes.every((c) => directConfigChanges.contains(c['do'])),
     );
   }
 
@@ -323,6 +371,12 @@ extension AgentConfigActions on AgentActionExecutor {
     }
     return '已撤销 $restored 项${kept > 0 ? '，$kept 项后来已经在用，没有动' : ''}';
   }
+
+  Future<Tag?> findTagByName(String name) async =>
+      _findTag(await _activeTags(db, await _defaultLedgerId(db)), name);
+
+  Future<Account?> findAccountByName(String name) async =>
+      _findAccount(await _activeAccounts(db, await _defaultLedgerId(db)), name);
 }
 
 // ---------------------------------------------------------------------------
@@ -426,7 +480,7 @@ Map<String, dynamic> _normalizeChange(Object? raw) {
         }
         out['archived'] = map['archived'];
       }
-      if (out.length == 1) {
+      if (out.length == 2) {
         throw const AgentActionException('没有要修改的字段（name、kind 或 archived）');
       }
       return out;
@@ -484,7 +538,7 @@ Map<String, dynamic> _normalizeChange(Object? raw) {
       if (map.containsKey('note')) out['note'] = '${map['note'] ?? ''}'.trim();
       if (map.containsKey('merchant')) out['merchant'] = '${map['merchant'] ?? ''}'.trim();
       if (map.containsKey('tags')) out['tags'] = _parseTextList(map['tags'], '标签');
-      if (out.length == 1) {
+      if (out.length == 2) {
         throw const AgentActionException(
           '没有要修改的字段（title、amount_cents、type、frequency、every_n、start_date、end_date、category、account、note、merchant 或 tags）',
         );
@@ -523,7 +577,7 @@ Map<String, dynamic> _normalizeChange(Object? raw) {
         out['deadline'] = _optionalDateText(map['deadline'], '截止日');
       }
       if (map.containsKey('note')) out['note'] = '${map['note'] ?? ''}'.trim();
-      if (out.length == 1) {
+      if (out.length == 2) {
         throw const AgentActionException('没有要修改的字段（name、target_cents、deadline 或 note）');
       }
       return out;
@@ -559,6 +613,50 @@ Map<String, dynamic> _normalizeChange(Object? raw) {
         'do': doName,
         'item': _requireText(map['item'], '物品'),
       };
+    case 'category.sort':
+      return {
+        'do': doName,
+        'kind': _parseCategoryKind(map['kind']).name,
+        'parent': _optionalText(map['parent']),
+        'first': _requireNames(map['first']),
+      };
+    case 'tag.sort':
+      return {'do': doName, 'parent': _optionalText(map['parent']), 'first': _requireNames(map['first'])};
+    case 'account.sort':
+    case 'item_type.sort':
+      return {'do': doName, 'first': _requireNames(map['first'])};
+    case 'category.icon':
+      final icon = _requireText(map['icon'], '图标');
+      final found = builtinIcons.where((i) => i.name == icon || i.ref == icon).firstOrNull;
+      if (found == null) {
+        throw AgentActionException('没有「$icon」图标，只能选：${[for (final i in builtinIcons) i.name].join('、')}');
+      }
+      return {
+        'do': doName,
+        'kind': _parseCategoryKind(map['kind']).name,
+        'category': _requireText(map['category'], '分类'),
+        'icon': found.ref,
+      };
+    case 'tag.style':
+      final color = _optionalText(map['color']);
+      if (color != null && normalizeTagColorHex(color).isEmpty) {
+        throw const AgentActionException('颜色写成 #RRGGBB');
+      }
+      final emoji = _optionalText(map['emoji']);
+      if (color == null && emoji == null) throw const AgentActionException('要给 color 或 emoji');
+      if (emoji != null && emoji.characters.length > 1) throw const AgentActionException('emoji 只能是一个表情');
+      return {
+        'do': doName,
+        'tag': _requireText(map['tag'], '标签'),
+        'color': ?(color == null ? null : normalizeTagColorHex(color)),
+        'emoji': ?emoji,
+      };
+    case 'account.color':
+      final color = map['color'] is num ? (map['color'] as num).toInt() : int.tryParse('${map['color']}');
+      if (color == null || color < 1 || color > _accountColors) {
+        throw const AgentActionException('账户颜色只能是 1 到 $_accountColors');
+      }
+      return {'do': doName, 'account': _requireText(map['account'], '账户'), 'color': color - 1};
     default:
       throw AgentActionException('不支持的操作「$doName」');
   }
@@ -568,6 +666,12 @@ String _requireText(Object? raw, String what) {
   final text = '${raw ?? ''}'.trim();
   if (text.isEmpty) throw AgentActionException('$what不能为空');
   return text;
+}
+
+List<String> _requireNames(Object? raw) {
+  final names = _parseTextList(raw, 'first');
+  if (names.isEmpty) throw const AgentActionException('first 要写排在最前面的名字');
+  return names;
 }
 
 String? _optionalText(Object? raw) {
@@ -707,6 +811,99 @@ Future<void> _applyConfigChange(
 }) async {
   final doName = change['do'] as String;
   switch (doName) {
+    case 'category.sort':
+      final kind = CategoryKind.values.byName(change['kind'] as String);
+      final parentName = change['parent'] as String?;
+      final all = await _activeCategories(db, ledgerId);
+      final parent = parentName == null ? null : _findTopCategory(all, kind: kind, name: parentName);
+      if (parentName != null && parent == null) throw AgentActionException('找不到分类「$parentName」');
+      final level = {
+        for (final c in all)
+          if (c.kind == kind && c.parentId == parent?.id) c.id: c.name,
+      };
+      await _reorder(db, change, level, result, recordUndo, parentId: parent?.id);
+      return;
+
+    case 'tag.sort':
+      final parentName = change['parent'] as String?;
+      final all = await _activeTags(db, ledgerId);
+      final parent = parentName == null ? null : _findTopTag(all, parentName);
+      if (parentName != null && parent == null) throw AgentActionException('找不到标签「$parentName」');
+      final level = {for (final t in all) if (t.parentId == parent?.id) t.id: t.name};
+      await _reorder(db, change, level, result, recordUndo, parentId: parent?.id);
+      return;
+
+    case 'account.sort':
+      final level = {for (final a in await _activeAccounts(db, ledgerId)) if (!a.archived) a.id: a.name};
+      await _reorder(db, change, level, result, recordUndo);
+      return;
+
+    case 'item_type.sort':
+      final level = {for (final t in await _activeItemTypes(db, ledgerId)) t.id: t.name};
+      await _reorder(db, change, level, result, recordUndo);
+      return;
+
+    case 'category.icon':
+      final kind = CategoryKind.values.byName(change['kind'] as String);
+      final rawCategory = change['category'] as String;
+      final all = await _activeCategories(db, ledgerId);
+      final cat = _findCategory(all, kind: kind, raw: rawCategory);
+      if (cat == null) throw AgentActionException('找不到分类「$rawCategory」');
+      final icon = builtinIconByRef[change['icon']]!;
+      if (cat.iconType == 'builtin' && cat.iconRef == icon.ref) {
+        throw AgentActionException('分类「${cat.name}」已经是这个图标了');
+      }
+      await CategoryRepository(db).updateCategory(
+        id: cat.id,
+        iconType: 'builtin',
+        iconRef: icon.ref,
+        colorSlot: icon.colorSlot,
+      );
+      result.diff.add(AgentDiffLine(
+        '${_categoryPath(all, cat)}的图标',
+        cat.iconType == 'builtin' ? resolveBuiltinIcon(cat.iconRef).name : '自己上传的',
+        icon.name,
+      ));
+      if (recordUndo) {
+        result.undo.add({
+          'do': doName,
+          'id': cat.id,
+          'type': cat.iconType,
+          'ref': cat.iconRef,
+          'slot': cat.colorSlot,
+        });
+      }
+      return;
+
+    case 'tag.style':
+      final all = await _activeTags(db, ledgerId);
+      final tag = _findTag(all, change['tag'] as String);
+      if (tag == null) throw AgentActionException('找不到标签「${change['tag']}」');
+      final color = change['color'] as String? ?? tag.color;
+      final emoji = change['emoji'] as String? ?? tag.emoji;
+      if (color == tag.color && emoji == tag.emoji) throw AgentActionException('标签「${tag.name}」已经是这样了');
+      await TagRepository(db).renameTag(id: tag.id, name: tag.name, emoji: emoji, color: color);
+      String show(String color, String emoji) =>
+          [if (emoji.isNotEmpty) emoji, if (color.isNotEmpty) color].join(' ');
+      result.diff.add(AgentDiffLine(
+        '标签「${tag.name}」',
+        tag.color.isEmpty && tag.emoji.isEmpty ? '默认' : show(tag.color, tag.emoji),
+        show(color, emoji),
+      ));
+      if (recordUndo) result.undo.add({'do': doName, 'id': tag.id, 'color': tag.color, 'emoji': tag.emoji});
+      return;
+
+    case 'account.color':
+      final rawAccount = change['account'] as String;
+      final account = _findAccount(await _activeAccounts(db, ledgerId), rawAccount);
+      if (account == null) throw AgentActionException('找不到账户「$rawAccount」');
+      final color = change['color'] as int;
+      if (account.colorSlot == color) throw AgentActionException('账户「${account.name}」已经是这个颜色了');
+      await _setAccountColor(db, account, color);
+      result.diff.add(AgentDiffLine('账户「${account.name}」', '颜色 ${account.colorSlot + 1}', '颜色 ${color + 1}'));
+      if (recordUndo) result.undo.add({'do': doName, 'id': account.id, 'color': account.colorSlot});
+      return;
+
     case 'category.add':
       final kind = CategoryKind.values.byName(change['kind'] as String);
       final name = change['name'] as String;
@@ -1418,11 +1615,119 @@ Future<void> _applyConfigChange(
 // 撤销
 // ---------------------------------------------------------------------------
 
+/// 把 `first` 里的名字排到最前面，其他的保持原来的先后。
+Future<void> _reorder(
+  AppDatabase db,
+  Map<String, dynamic> change,
+  Map<int, String> level,
+  _ConfigBatchResult result,
+  bool recordUndo, {
+  int? parentId,
+}) async {
+  final first = <int>[];
+  for (final name in (change['first'] as List).cast<String>()) {
+    final id = level.entries.where((e) => e.value == name.split('/').last).firstOrNull?.key;
+    if (id == null) throw AgentActionException('同一级里没有「$name」');
+    if (!first.contains(id)) first.add(id);
+  }
+  final old = [...level.keys];
+  final next = [...first, for (final id in old) if (!first.contains(id)) id];
+  if (listEquals(old, next)) throw const AgentActionException('已经是这个顺序了');
+  final what = change['do'] as String;
+  await _writeOrder(db, what, next, kind: change['kind'] as String?, parentId: parentId);
+  String show(List<int> ids) {
+    final n = first.length < 3 ? 3 : first.length;
+    return '${[for (final id in ids.take(n)) level[id]].join('、')}${ids.length > n ? '…' : ''}';
+  }
+
+  result.diff.add(AgentDiffLine('${_sortLabels[what]}顺序', show(old), show(next)));
+  if (recordUndo) {
+    result.undo.add({'do': what, 'order': old, 'kind': change['kind'], 'parent_id': parentId});
+  }
+}
+
+const _sortLabels = {'category.sort': '分类', 'tag.sort': '标签', 'account.sort': '账户', 'item_type.sort': '物品类型'};
+
+Future<void> _writeOrder(AppDatabase db, String what, List<int> ids, {String? kind, int? parentId}) =>
+    switch (what) {
+      'category.sort' => CategoryRepository(db).reorderSiblings(
+          kind: CategoryKind.values.byName(kind!),
+          parentId: parentId,
+          orderedIds: ids,
+        ),
+      'tag.sort' => TagRepository(db).reorderSiblings(parentId: parentId, orderedIds: ids),
+      'account.sort' => AccountRepository(db).reorderAccounts(ids),
+      _ => ItemRepository(db).reorderTypes(ids),
+    };
+
+/// 恢复原来的顺序；这期间新增的排在后面，删掉的跳过。
+Future<bool> _undoOrder(AppDatabase db, Map<String, dynamic> entry) async {
+  final what = entry['do'] as String;
+  final kind = entry['kind'] as String?;
+  final parentId = (entry['parent_id'] as num?)?.toInt();
+  final ledgerId = await _defaultLedgerId(db);
+  final now = switch (what) {
+    'category.sort' => [
+        for (final c in await _activeCategories(db, ledgerId))
+          if (c.kind.name == kind && c.parentId == parentId) c.id,
+      ],
+    'tag.sort' => [for (final t in await _activeTags(db, ledgerId)) if (t.parentId == parentId) t.id],
+    'account.sort' => [for (final a in await _activeAccounts(db, ledgerId)) if (!a.archived) a.id],
+    _ => [for (final t in await _activeItemTypes(db, ledgerId)) t.id],
+  };
+  final old = [for (final id in entry['order'] as List) (id as num).toInt()];
+  await _writeOrder(
+    db,
+    what,
+    [...old.where(now.contains), ...now.where((id) => !old.contains(id))],
+    kind: kind,
+    parentId: parentId,
+  );
+  return true;
+}
+
+Future<void> _setAccountColor(AppDatabase db, Account a, int color) => AccountRepository(db).updateAccount(
+      id: a.id,
+      name: a.name,
+      kind: a.kind,
+      note: a.note,
+      memberId: a.memberId,
+      initialBalanceCents: a.initialBalance,
+      colorSlot: color,
+    );
+
 Future<bool> _undoConfigEntry(AppDatabase db, Map<String, dynamic> entry) async {
   final doName = '${entry['do'] ?? ''}';
+  if (_sortLabels.containsKey(doName)) return _undoOrder(db, entry);
   final id = (entry['id'] as num?)?.toInt();
   if (id == null) return false;
   switch (doName) {
+    case 'category.icon':
+      await CategoryRepository(db).updateCategory(
+        id: id,
+        iconType: entry['type'] as String,
+        iconRef: entry['ref'] as String,
+        colorSlot: (entry['slot'] as num?)?.toInt(),
+      );
+      return true;
+
+    case 'tag.style':
+      final tag = await _tagById(db, id);
+      if (tag == null) return false;
+      await TagRepository(db).renameTag(
+        id: id,
+        name: tag.name,
+        emoji: entry['emoji'] as String,
+        color: entry['color'] as String,
+      );
+      return true;
+
+    case 'account.color':
+      final account = await AccountRepository(db).getAccount(id);
+      if (account == null) return false;
+      await _setAccountColor(db, account, (entry['color'] as num).toInt());
+      return true;
+
     case 'category.add':
       final cat = await _categoryById(db, id);
       if (cat == null) return true;

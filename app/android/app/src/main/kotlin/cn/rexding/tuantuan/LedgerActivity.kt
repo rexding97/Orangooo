@@ -7,7 +7,7 @@ import io.flutter.embedding.android.FlutterActivity
 import io.flutter.embedding.engine.FlutterEngine
 
 /** 只负责显示界面；引擎和原生功能都归 [ChengtuanApplication]，关掉界面后继续运行。 */
-class MainActivity : FlutterActivity() {
+class LedgerActivity : FlutterActivity() {
     companion object {
         const val ACTION_SCREENSHOT_CAPTURE = "cn.rexding.chengtuan.ACTION_SCREENSHOT_CAPTURE"
     }

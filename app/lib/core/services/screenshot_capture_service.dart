@@ -3,6 +3,39 @@ import 'dart:io';
 import 'package:flutter/services.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 
+/// 悬浮团子的大小（dp）、不透明度（%）和中心点在屏幕上的位置（%）。
+class BubbleLook {
+  const BubbleLook({this.size = 52, this.opacity = 100, this.x, this.y});
+
+  static const minSize = 36, maxSize = 72, minOpacity = 30;
+
+  final int size;
+  final int opacity;
+
+  /// 都为空是默认位置：右边、靠上三分之一。
+  final int? x;
+  final int? y;
+
+  factory BubbleLook.fromMap(Map<Object?, Object?> m) => BubbleLook(
+    size: m['size'] as int? ?? 52,
+    opacity: m['opacity'] as int? ?? 100,
+    x: m['x'] as int?,
+    y: m['y'] as int?,
+  );
+
+  Map<String, int> toMap() => {'size': size, 'opacity': opacity, 'x': ?x, 'y': ?y};
+
+  /// 拖到哪儿是用户自己摆的，不算改过样子。
+  bool get plain => size == 52 && opacity == 100;
+
+  @override
+  bool operator ==(Object other) =>
+      other is BubbleLook && other.size == size && other.opacity == opacity && other.x == x && other.y == y;
+
+  @override
+  int get hashCode => Object.hash(size, opacity, x, y);
+}
+
 /// 截屏记账（Android 无障碍服务 + 悬浮截屏条）的 Flutter 侧通道。
 ///
 /// 原生侧在用户点「确定」后把截图路径写进待处理文件并拉起 MainActivity，
@@ -160,6 +193,30 @@ class ScreenshotCaptureService {
       return seconds;
     } on PlatformException {
       return -1;
+    }
+  }
+
+  /// 悬浮团子的样子；没有原生实现时返回 null。
+  Future<BubbleLook?> getBubbleLook() async {
+    try {
+      final raw = await _channel.invokeMapMethod<String, int>('getBubbleLook');
+      return raw == null ? null : BubbleLook.fromMap(raw);
+    } on MissingPluginException {
+      return null;
+    } on PlatformException {
+      return null;
+    }
+  }
+
+  /// 返回手机上实际生效的样子。
+  Future<BubbleLook?> setBubbleLook(BubbleLook look) async {
+    try {
+      final raw = await _channel.invokeMapMethod<String, int>('setBubbleLook', look.toMap());
+      return raw == null ? null : BubbleLook.fromMap(raw);
+    } on MissingPluginException {
+      return null;
+    } on PlatformException {
+      return null;
     }
   }
 
@@ -325,3 +382,6 @@ String captureAppName(String pkg) => _captureApps[pkg] ?? (pkg.isEmpty ? '—' :
 final screenshotCaptureServiceProvider = Provider<ScreenshotCaptureService>(
   (ref) => ScreenshotCaptureService(),
 );
+
+/// 悬浮团子的样子；改过以后 invalidate。
+final bubbleLookProvider = FutureProvider<BubbleLook?>((ref) => ref.watch(screenshotCaptureServiceProvider).getBubbleLook());

@@ -27,7 +27,7 @@ extension AgentAppActions on AgentActionExecutor {
         'capture' => await _app.capture(),
         'backup' => await _app.backup(),
         'account' => await _app.account(),
-        'look' => _app.look(),
+        'look' => await _app.look(),
         'icons' => await icons(),
         _ => throw AgentActionException('没有「$a」，about 只能是 settings、look、icons、sync、capture、backup、account'),
       };

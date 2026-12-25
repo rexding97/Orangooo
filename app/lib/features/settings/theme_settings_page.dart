@@ -5,10 +5,13 @@ import 'package:material_ui/material_ui.dart';
 import '../../ai/assistant_controller.dart';
 import '../../core/icons/category_icon.dart';
 import '../../core/router/app_router.dart';
+import '../../core/services/app_info_service.dart';
+import '../../core/services/screenshot_capture_service.dart';
 import '../../core/theme/app_colors.dart';
 import '../../core/theme/app_themes.dart';
 import '../../core/theme/app_tints.dart';
 import '../../core/theme/custom_theme.dart';
+import '../../core/theme/home_layout.dart';
 import '../../core/theme/theme_controller.dart';
 import '../../core/widgets/candy_widgets.dart';
 import '../../core/widgets/themed_svg.dart';
@@ -45,6 +48,39 @@ class ThemeSettingsPage extends ConsumerWidget {
           if (wearing) await controller.setTheme(theme.id);
         },
       );
+    }
+
+    void ask(String draft) {
+      final chat = ref.read(assistantProvider.notifier);
+      if (chat.inputDraft.trim().isEmpty) chat.inputDraft = draft;
+      context.push(AppRoutes.assistant);
+    }
+
+    Future<void> changeIcon(LauncherIcon icon, LauncherIcon now) async {
+      if (icon == now) return;
+      final done = await ref.read(appInfoServiceProvider).setLauncherIcon(icon);
+      ref.invalidate(launcherIconProvider);
+      if (!context.mounted) return;
+      showAppSnack(
+        context,
+        done == icon ? '换成「${icon.label}」了，桌面上过几秒会变；有的手机要到桌面重新摆一下图标' : '手机没有换成',
+      );
+    }
+
+    Future<void> resetLook() async {
+      final layout = ref.read(homeLayoutProvider);
+      final capture = ref.read(screenshotCaptureServiceProvider);
+      final bubble = await capture.getBubbleLook();
+      Future<void> put(HomeLayout home, BubbleLook? look) async {
+        await ref.read(homeLayoutProvider.notifier).setLayout(home);
+        if (look != null) await capture.setBubbleLook(look);
+        ref.invalidate(bubbleLookProvider);
+      }
+
+      // 拖到哪儿是用户自己摆的，留着。
+      await put(const HomeLayout(), bubble == null ? null : BubbleLook(x: bubble.x, y: bubble.y));
+      if (!context.mounted) return;
+      showAppSnack(context, '已恢复原样', actionLabel: '撤销', onAction: () => put(layout, bubble));
     }
 
     // 两列手排：卡片高度随字号自适应，不用固定宽高比（大字号下会溢出）。
@@ -162,13 +198,10 @@ class ThemeSettingsPage extends ConsumerWidget {
                   Padding(
                     padding: const EdgeInsets.symmetric(horizontal: 16),
                     child: _AskAssistant(
+                      key: const ValueKey('theme-ask-assistant'),
                       title: '让助手配一套颜色',
                       hint: '说说想要的感觉，比如「海边的早晨」「再淡一点」，也能照着一张照片配',
-                      onTap: () {
-                        final chat = ref.read(assistantProvider.notifier);
-                        if (chat.inputDraft.trim().isEmpty) chat.inputDraft = '帮我配一套颜色：';
-                        context.push(AppRoutes.assistant);
-                      },
+                      onTap: () => ask('帮我配一套颜色：'),
                     ),
                   ),
                   Container(
@@ -257,10 +290,106 @@ class ThemeSettingsPage extends ConsumerWidget {
                       ],
                     ),
                   ),
+                  if (ref.watch(launcherIconProvider).value case final now?) ...[
+                    Padding(
+                      padding: const EdgeInsets.fromLTRB(18, 16, 18, 8),
+                      child: Text(
+                        '桌面图标',
+                        style: TextStyle(fontSize: 13.5, fontWeight: FontWeight.w800, color: c.text),
+                      ),
+                    ),
+                    Padding(
+                      padding: const EdgeInsets.symmetric(horizontal: 16),
+                      child: Row(
+                        children: [
+                          for (final icon in LauncherIcon.values)
+                            Expanded(
+                              child: _LauncherIconCell(icon: icon, selected: icon == now, onTap: () => changeIcon(icon, now)),
+                            ),
+                        ],
+                      ),
+                    ),
+                  ],
+                  Padding(
+                    padding: const EdgeInsets.fromLTRB(18, 16, 18, 8),
+                    child: Text(
+                      '界面',
+                      style: TextStyle(fontSize: 13.5, fontWeight: FontWeight.w800, color: c.text),
+                    ),
+                  ),
+                  Padding(
+                    padding: const EdgeInsets.symmetric(horizontal: 16),
+                    child: _AskAssistant(
+                      key: const ValueKey('look-ask-assistant'),
+                      title: '让助手改界面',
+                      hint: '首页放什么、怎么排，悬浮团子多大、多透明，说一声就改；还能给分类画图标',
+                      onTap: () => ask('首页'),
+                    ),
+                  ),
+                  if (ref.watch(homeLayoutProvider) != const HomeLayout() || !(ref.watch(bubbleLookProvider).value?.plain ?? true))
+                    Align(
+                      alignment: Alignment.centerLeft,
+                      child: Padding(
+                        padding: const EdgeInsets.fromLTRB(16, 4, 16, 0),
+                        child: TextButton.icon(
+                          key: const ValueKey('look-reset'),
+                          onPressed: resetLook,
+                          icon: const Icon(Icons.restart_alt_rounded, size: 18),
+                          label: const Text('首页和悬浮团子恢复原样'),
+                        ),
+                      ),
+                    ),
                 ],
               ),
             ),
           ],
+        ),
+      ),
+    );
+  }
+}
+
+class _LauncherIconCell extends StatelessWidget {
+  const _LauncherIconCell({required this.icon, required this.selected, required this.onTap});
+
+  final LauncherIcon icon;
+  final bool selected;
+  final VoidCallback onTap;
+
+  @override
+  Widget build(BuildContext context) {
+    final c = context.colors;
+    return Semantics(
+      button: true,
+      selected: selected,
+      label: '桌面图标：${icon.label}',
+      excludeSemantics: true,
+      child: InkWell(
+        key: ValueKey('launcher-icon-${icon.id}'),
+        borderRadius: BorderRadius.circular(16),
+        onTap: onTap,
+        child: Padding(
+          padding: const EdgeInsets.symmetric(vertical: 6),
+          child: Column(
+            children: [
+              Container(
+                padding: const EdgeInsets.all(3),
+                decoration: BoxDecoration(
+                  borderRadius: BorderRadius.circular(19),
+                  border: Border.all(color: selected ? c.primary : Colors.transparent, width: 2.5),
+                ),
+                child: ClipRRect(
+                  borderRadius: BorderRadius.circular(14),
+                  child: Image.asset(icon.asset, width: 54, height: 54, cacheWidth: 192),
+                ),
+              ),
+              const SizedBox(height: 4),
+              Text(
+                icon.label,
+                style: TextStyle(fontSize: 11, fontWeight: FontWeight.w800, color: selected ? c.pInk : c.text2),
+              ),
+            ],
+          ),
         ),
       ),
     );
@@ -376,7 +505,7 @@ class _ThemePreviewCard extends StatelessWidget {
 
 /// 点一下带着开头的话去找助手。
 class _AskAssistant extends StatelessWidget {
-  const _AskAssistant({required this.title, required this.hint, required this.onTap});
+  const _AskAssistant({super.key, required this.title, required this.hint, required this.onTap});
 
   final String title;
   final String hint;
@@ -388,7 +517,6 @@ class _AskAssistant extends StatelessWidget {
     return Semantics(
       button: true,
       child: GestureDetector(
-        key: const ValueKey('theme-ask-assistant'),
         behavior: HitTestBehavior.opaque,
         onTap: onTap,
         child: Container(

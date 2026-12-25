@@ -4,6 +4,7 @@ import 'package:material_ui/material_ui.dart';
 import '../../../core/icons/category_icon.dart';
 import '../../../core/theme/app_colors.dart';
 import '../../../core/theme/app_tints.dart';
+import '../../../core/theme/home_layout.dart';
 import '../../../core/utils/money.dart';
 import '../../../core/utils/tag_style.dart';
 import '../../../core/widgets/candy_widgets.dart';
@@ -26,6 +27,8 @@ class BillCard extends ConsumerWidget {
     this.selected = false,
     this.selectionMode = false,
     this.showDate = false,
+    this.images = HomeImages.large,
+    this.showTags = true,
   });
 
   final BillListItem item;
@@ -40,6 +43,10 @@ class BillCard extends ConsumerWidget {
 
   /// 在分类那一行显示日期（搜索结果、标签/账户详情这类不按天分组的列表用）。
   final bool showDate;
+
+  /// 首页可以把图片改小、收起来，或者不显示标签。
+  final HomeImages images;
+  final bool showTags;
 
   String _dateText(DateTime d) {
     final now = DateTime.now();
@@ -84,16 +91,20 @@ class BillCard extends ConsumerWidget {
     final note = bill.note.trim();
     final category = item.category;
     final member = item.member;
-    final tags = item.tags.take(3).toList();
-    final hiddenTags = item.tags.length - tags.length;
+    final tags = showTags ? item.tags.take(3).toList() : const <Tag>[];
+    final hiddenTags = showTags ? item.tags.length - tags.length : 0;
     final reimburseStatus = bill.reimburseStatus;
+    final folded = images == HomeImages.none && item.attachments.isNotEmpty;
     final showStatusRow =
         tags.isNotEmpty ||
         item.hasRefund ||
         reimburseStatus != ReimburseStatus.none ||
-        bill.recurringRuleId != null;
+        bill.recurringRuleId != null ||
+        folded;
     final attachments = item.attachments;
     final extra = attachments.length - 3;
+    final large = images == HomeImages.large;
+    final (thumbWidth, thumbHeight) = large ? (92.0, 70.0) : (58.0, 44.0);
 
     return Container(
       margin: const EdgeInsets.only(bottom: 10),
@@ -357,6 +368,7 @@ class BillCard extends ConsumerWidget {
                         ),
                       if (hiddenTags > 0)
                         CandyTag('+$hiddenTags', background: c.surface2),
+                      if (folded) CandyTag('${attachments.length} 张图', background: c.surface2),
                       if (bill.recurringRuleId != null)
                         CandyTag('周期', background: c.c1Tint),
                       if (reimburseStatus == ReimburseStatus.pending)
@@ -376,10 +388,10 @@ class BillCard extends ConsumerWidget {
                     ],
                   ),
                 ],
-                if (attachments.isNotEmpty) ...[
+                if (attachments.isNotEmpty && !folded) ...[
                   const SizedBox(height: 8),
                   SizedBox(
-                    height: 70,
+                    height: thumbHeight,
                     child: LayoutBuilder(
                       builder: (context, constraints) {
                         return Stack(
@@ -407,8 +419,8 @@ class BillCard extends ConsumerWidget {
                                               attachments[i].thumbPath,
                                             ),
                                             seed: attachments[i].sha256,
-                                            width: 92,
-                                            height: 70,
+                                            width: thumbWidth,
+                                            height: thumbHeight,
                                             radius: 11,
                                           ),
                                         ),
@@ -417,7 +429,7 @@ class BillCard extends ConsumerWidget {
                                 ),
                               ),
                             ),
-                            if (extra > 0)
+                            if (large && extra > 0)
                               Positioned(
                                 right: 2,
                                 top: 23,
@@ -465,8 +477,8 @@ class BillCard extends ConsumerWidget {
                       },
                     ),
                   ),
-                  const SizedBox(height: 5),
-                  Row(
+                  if (large) const SizedBox(height: 5),
+                  if (large) Row(
                     children: [
                       Expanded(
                         child: Text(

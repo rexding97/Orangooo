@@ -57,6 +57,19 @@ class AppRelease {
   }
 }
 
+/// 桌面图标。装在安装包里的几个，和 AndroidManifest、LauncherIcon.kt 对应。
+enum LauncherIcon {
+  standard('default', '默认'),
+  night('night', '夜里'),
+  line('line', '线条'),
+  book('book', '账本');
+
+  const LauncherIcon(this.id, this.label);
+  final String id;
+  final String label;
+  String get asset => 'assets/launcher/$id.png';
+}
+
 class AppInfoService {
   const AppInfoService();
 
@@ -81,6 +94,23 @@ class AppInfoService {
       return false;
     } on PlatformException {
       return false;
+    }
+  }
+
+  /// 桌面上现在是哪个图标；不能换的平台返回 null。
+  Future<LauncherIcon?> launcherIcon() => _launcher('getLauncherIcon');
+
+  /// 返回实际换成的那个。
+  Future<LauncherIcon?> setLauncherIcon(LauncherIcon icon) => _launcher('setLauncherIcon', icon.id);
+
+  Future<LauncherIcon?> _launcher(String method, [String? icon]) async {
+    try {
+      final id = await _channel.invokeMethod<String>(method, icon);
+      return LauncherIcon.values.where((i) => i.id == id).firstOrNull;
+    } on MissingPluginException {
+      return null;
+    } on PlatformException {
+      return null;
     }
   }
 
@@ -128,3 +158,6 @@ class AppInfoService {
 final appInfoServiceProvider = Provider<AppInfoService>((ref) => const AppInfoService());
 
 final appInfoProvider = FutureProvider<AppInfo>((ref) => ref.watch(appInfoServiceProvider).load());
+
+/// 桌面图标；换过以后 invalidate。
+final launcherIconProvider = FutureProvider<LauncherIcon?>((ref) => ref.watch(appInfoServiceProvider).launcherIcon());

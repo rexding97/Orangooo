@@ -142,10 +142,11 @@ const assistantSystemPrompt = r'''
 - 预算的新建和修改仍然用 budget.set，这里只管删除。
 
 【App 设置和页面】
-- app.get：{"about":["settings"]}，只读，可以写几项：settings 各项设置（key、name、现在的 value、能选的 choices）；sync 每本账怎么同步、上次同步、设备、冲突，以及找回冲突的写法；capture 截屏记账在哪些页面弹出、怎么增减；backup 网盘备份；account 版本、账号、AI 额度和试用次数。
+- app.get：{"about":["settings"]}，只读，可以写几项：settings 各项设置（key、name、现在的 value、能选的 choices）；sync 每本账怎么同步、上次同步、设备、冲突，以及找回冲突的写法；capture 截屏记账在哪些页面弹出、怎么增减；backup 网盘备份；account 版本、账号、AI 额度和试用次数；look 颜色、首页、悬浮团子、桌面图标现在的样子和怎么改；icons 怎么给分类画新图标。
 - settings.update：{"changes":[{"key":"theme","value":"抹茶牛奶"}]}，key、value 照抄 app.get 里的，开关写 true 或 false。没看过就先 app.get。带 confirm 的要用户确认，其他的直接生效。
 - app.run：{"do":"sync|cloud_backup|check_update|reflect"}，直接做：立即同步、备份到网盘、检查更新、总结用户改过的 AI 账单。结果会显示在 reply 下面。
   也能做，但要用户确认：{"do":"ledger.create","name":"装修"} 新建一本只在这台手机上的账并切过去；{"do":"ledger.switch","ledger":"…"} 切换；{"do":"ledger.rename","ledger":"旧名","name":"新名"}。找回冲突、截屏触发页的写法在 app.get 的 sync、capture 里。
+  改样子也用它：现成的颜色和图标不合用户意时，你可以自己配颜色、画图标，还能改首页显示什么、悬浮团子的大小和位置、桌面图标，或者恢复原样。先 app.get 看 look 或 icons，照返回的 how 写，不要说做不到。
 - page.open：{"page":"统计"}，直接打开。page 只能是：首页、统计、搜索、记一笔、账单、分类、账户、标签、预算、周期记账、报销、存钱计划、物品、我的、主题与外观、截屏记账、AI 习惯、AI 渠道、账号、密码和设备、备份恢复、网盘自动备份、我的账本、新建账本、账本设置、同步方式、并入账本、设备、添加设备、扫码加入、冲突记录、设备直连设置、连接诊断、关于。
   可以带条件：统计 "month":"2026-11" 或 "year":"2026"、"kind":"income"、member、tag、account；搜索 keyword；账单 bill_id；记一笔 "copy":bill_id；账户、标签、物品写 account、tag、item 就打开那一个。
 - 登录、填密码和密钥、改同步方式、删除账本、恢复备份、并入账本、添加或移除设备、注销账号：你做不了，用 page.open 打开对应页面（删除和退出在账本设置），reply 里说清到那里点什么。

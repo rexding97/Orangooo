@@ -1,5 +1,7 @@
 // 用真实的 AI 跑一遍助手调整配置，看提示词好不好用。平时不跑，要给环境变量：
 //
+// 没有账号时 token 写 trial:加 64 位十六进制，走免费试用。
+//
 //   LEDGER_AI_URL=http://127.0.0.1:50090 LEDGER_AI_TOKEN=登录拿到的 token \
 //     flutter test test/ai_real_assistant_test.dart
 //
@@ -11,14 +13,22 @@ import 'dart:io';
 import 'package:chengtuan_ledger/ai/agent_actions.dart';
 import 'package:chengtuan_ledger/ai/ai_context_builder.dart';
 import 'package:chengtuan_ledger/ai/assistant_api.dart';
+import 'package:chengtuan_ledger/ai/assistant_app.dart';
+import 'package:chengtuan_ledger/core/services/app_info_service.dart';
+import 'package:chengtuan_ledger/core/services/screenshot_capture_service.dart';
+import 'package:chengtuan_ledger/core/theme/home_layout.dart';
+import 'package:chengtuan_ledger/core/theme/theme_controller.dart';
 import 'package:chengtuan_ledger/data/database/app_database.dart';
 import 'package:chengtuan_ledger/data/database/tables.dart';
+import 'package:chengtuan_ledger/data/media/media_store.dart';
+import 'package:chengtuan_ledger/data/providers.dart';
 import 'package:chengtuan_ledger/data/repositories/bill_repository.dart';
 import 'package:chengtuan_ledger/data/repositories/category_repository.dart';
 import 'package:chengtuan_ledger/data/repositories/ledger_repository.dart';
 import 'package:chengtuan_ledger/data/seed/seed_data.dart';
 import 'package:drift/drift.dart' show driftRuntimeOptions;
 import 'package:drift/native.dart';
+import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
@@ -202,4 +212,92 @@ void main() {
     final budgets = [for (final b in await db.select(db.budgets).get()) if (b.deletedAt == null) b];
     expect(budgets, isEmpty);
   }, skip: skip, timeout: const Timeout(Duration(minutes: 5)));
+
+  group('改样子', () {
+    late ProviderContainer container;
+    late _Phone phone;
+
+    setUp(() async {
+      final prefs = await SharedPreferences.getInstance();
+      final dir = await Directory.systemTemp.createTemp('chengtuan_real_look_');
+      phone = _Phone();
+      container = ProviderContainer(
+        overrides: [
+          sharedPreferencesProvider.overrideWithValue(prefs),
+          appDatabaseProvider.overrideWithValue(db),
+          mediaStoreProvider.overrideWithValue(MediaStore(dir)),
+          screenshotCaptureServiceProvider.overrideWithValue(phone),
+          appInfoServiceProvider.overrideWithValue(const _Icons()),
+        ],
+      );
+      final app = Provider((ref) => AssistantApp(ref));
+      chat = _Chat(db, AgentActionExecutor(db, prefs: prefs, app: container.read(app)), chat.api);
+      addTearDown(() async {
+        container.dispose();
+        await dir.delete(recursive: true);
+      });
+    });
+
+    test('配颜色，再调淡', () async {
+      final before = container.read(themeControllerProvider).themeId;
+      await chat.say('帮我做一套海盐薄荷的颜色');
+      final made = container.read(themeControllerProvider);
+      expect(made.themeId, isNot(before));
+      expect(made.mine, hasLength(1));
+      await chat.say('底色再淡一点，按钮别那么绿，偏蓝一些');
+      expect(container.read(themeControllerProvider).mine, hasLength(1), reason: '是调整，不是又做一套');
+      expect(container.read(themeControllerProvider).mine.single, isNot(made.mine.single));
+    }, skip: skip, timeout: const Timeout(Duration(minutes: 3)));
+
+    test('一句话改好几处', () async {
+      await chat.say('首页别显示标签那排，汇总卡下面我想看今天花了多少和预算还剩多少。悬浮团子小一点、透明一点，放左边');
+      final home = container.read(homeLayoutProvider);
+      expect(home.shows(HomeBlock.tags), isFalse);
+      expect(home.shows(HomeBlock.members), isTrue, reason: '没说的不动');
+      expect(home.stats, containsAll([HomeStat.today, HomeStat.budget]));
+      expect(phone.bubble.size, lessThan(52));
+      expect(phone.bubble.opacity, lessThan(100));
+      expect(phone.bubble.x, lessThan(30));
+    }, skip: skip, timeout: const Timeout(Duration(minutes: 3)));
+
+    test('换桌面图标，再全部恢复原样', () async {
+      await chat.say('桌面上的 App 图标换成晚上那种');
+      expect(_Icons.now, LauncherIcon.night);
+      await chat.say('算了，样子全部恢复成原来的');
+      expect(_Icons.now, LauncherIcon.standard);
+    }, skip: skip, timeout: const Timeout(Duration(minutes: 3)));
+
+    test('画图标：一个分类给几个挑，几个分类一起换', () async {
+      await chat.say('宠物这个分类的图标换成一只胖胖的橘猫');
+      final cats = await CategoryRepository(db).getCategories();
+      expect(cats.firstWhere((c) => c.name == '宠物').iconType, 'custom');
+      await chat.say('把咖啡和奶茶的图标也重新画一下，两个风格要像一套');
+      final now = await CategoryRepository(db).getCategories();
+      for (final name in ['咖啡', '奶茶']) {
+        expect(now.firstWhere((c) => c.name == name).iconType, 'custom', reason: name);
+      }
+      if (Platform.environment['LEDGER_ICON_OUT'] case final out?) {
+        for (final c in now.where((c) => c.iconType == 'custom')) {
+          await container.read(mediaStoreProvider).iconFile(c.iconRef).copy('$out/${c.name}.png');
+        }
+      }
+    }, skip: skip, timeout: const Timeout(Duration(minutes: 3)));
+  });
+}
+
+class _Phone extends ScreenshotCaptureService {
+  BubbleLook bubble = const BubbleLook();
+  @override
+  Future<BubbleLook?> getBubbleLook() async => bubble;
+  @override
+  Future<BubbleLook?> setBubbleLook(BubbleLook look) async => bubble = look;
+}
+
+class _Icons extends AppInfoService {
+  const _Icons();
+  static LauncherIcon now = LauncherIcon.standard;
+  @override
+  Future<LauncherIcon?> launcherIcon() async => now;
+  @override
+  Future<LauncherIcon?> setLauncherIcon(LauncherIcon icon) async => now = icon;
 }

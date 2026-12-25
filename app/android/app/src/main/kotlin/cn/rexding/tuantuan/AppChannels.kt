@@ -101,6 +101,12 @@ class AppChannels(private val app: Application, messenger: BinaryMessenger) {
                     AutoBillAccessibilityService.setAutoHideSeconds(app, seconds)
                     result.success(AutoBillAccessibilityService.getAutoHideSeconds(app))
                 }
+                "getBubbleLook" ->
+                    result.success(AutoBillAccessibilityService.bubbleLook(app))
+                "setBubbleLook" -> {
+                    AutoBillAccessibilityService.setBubbleLook(app, call.arguments as? Map<*, *> ?: emptyMap<Any, Any>())
+                    result.success(AutoBillAccessibilityService.bubbleLook(app))
+                }
                 "getCaptureDiagnostics" ->
                     result.success(AutoBillAccessibilityService.diagnosticsSnapshot(app))
                 "isSamplingEnabled" ->
@@ -162,6 +168,8 @@ class AppChannels(private val app: Application, messenger: BinaryMessenger) {
                     val code = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) info.longVersionCode else info.versionCode.toLong()
                     result.success(mapOf("version" to (info.versionName ?: ""), "build" to code.toString()))
                 }
+                "getLauncherIcon" -> result.success(LauncherIcon.current(app))
+                "setLauncherIcon" -> result.success(LauncherIcon.set(app, call.arguments as? String ?: ""))
                 "getTrialDevice" -> result.success(trialDevice())
                 // 网盘备份只在不计流量的网络（Wi-Fi）下传图片。
                 "isUnmeteredNetwork" -> {

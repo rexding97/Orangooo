@@ -14,6 +14,8 @@ import 'package:chengtuan_ledger/core/router/app_router.dart';
 import 'package:chengtuan_ledger/core/services/app_info_service.dart';
 import 'package:chengtuan_ledger/core/services/gallery_service.dart';
 import 'package:chengtuan_ledger/core/services/screenshot_capture_service.dart';
+import 'package:chengtuan_ledger/core/theme/app_themes.dart';
+import 'package:chengtuan_ledger/core/theme/home_layout.dart';
 import 'package:chengtuan_ledger/core/theme/theme_controller.dart';
 import 'package:chengtuan_ledger/data/cloud_backup/cloud_backup_controller.dart';
 import 'package:chengtuan_ledger/data/database/app_database.dart';
@@ -75,6 +77,12 @@ class _Capture extends ScreenshotCaptureService {
   @override
   Future<void> clearPageSamples() async => samples = [];
 
+  BubbleLook? bubble = const BubbleLook();
+  @override
+  Future<BubbleLook?> getBubbleLook() async => bubble;
+  @override
+  Future<BubbleLook?> setBubbleLook(BubbleLook look) async => bubble = look;
+
   bool enabled = false, ocrOnly = false, always = false, sampling = false, allowed = false, refuses = false;
   int hide = 15;
 
@@ -115,6 +123,12 @@ class _Info extends AppInfoService {
   const _Info();
   @override
   Future<AppInfo> load() async => const AppInfo(version: '0.6.1', build: '125');
+
+  static LauncherIcon? icon = LauncherIcon.standard;
+  @override
+  Future<LauncherIcon?> launcherIcon() async => icon;
+  @override
+  Future<LauncherIcon?> setLauncherIcon(LauncherIcon next) async => icon = next;
 }
 
 final _appProvider = Provider((ref) => AssistantApp(ref));
@@ -273,6 +287,77 @@ void main() {
     expect(AiChannelSettings.load(prefs).isCustom, isFalse);
   });
 
+  ThemeState theme() => container.read(themeControllerProvider);
+  Future<AgentExecution> look(Map<String, dynamic> args) async {
+    final prep = await executor.prepare(action('app.run', args));
+    expect(prep.direct, isTrue, reason: '改样子不用确认');
+    return executor.execute(prep);
+  }
+
+  test('助手改首页、悬浮团子、桌面图标：只改说到的，能撤销，能恢复原样', () async {
+    HomeLayout home() => container.read(homeLayoutProvider);
+    _Info.icon = LauncherIcon.standard;
+    final first = await look({
+      'do': 'home.update',
+      'show': ['成员筛选', '汇总卡'],
+      'stats': ['今天支出', '预算还剩'],
+      'images': '小图',
+      'greeting': '',
+    });
+    expect(home().blocks, [HomeBlock.members, HomeBlock.summary, HomeBlock.bills], reason: '账单列表一定在');
+    expect(home().stats, [HomeStat.today, HomeStat.budget]);
+    expect((home().images, home().greeting, home().title, home().jar), (HomeImages.small, '', '橙团记账', true));
+    await look({'do': 'home.update', 'title': '小窝的账', 'jar': false});
+    expect((home().title, home().images), ('小窝的账', HomeImages.small));
+    // 重开还在。
+    container.invalidate(homeLayoutProvider);
+    expect(home().title, '小窝的账');
+    expect(await executor.undo(first.undo), contains('没有动'), reason: '后来又改过，不盖掉');
+    expect(home().title, '小窝的账');
+
+    final small = await look({'do': 'bubble.update', 'size': 40, 'opacity': 60});
+    await look({'do': 'bubble.update', 'x': 8});
+    expect(capture.bubble, const BubbleLook(size: 40, opacity: 60, x: 8, y: 40));
+    await look({'do': 'bubble.update', 'position': '默认'});
+    await executor.undo(small.undo);
+    expect(capture.bubble, const BubbleLook());
+    await look({'do': 'bubble.update', 'size': 60});
+
+    final icon = await look({'do': 'app.icon', 'icon': '夜里'});
+    expect(_Info.icon, LauncherIcon.night);
+    await executor.undo(icon.undo);
+    expect(_Info.icon, LauncherIcon.standard);
+    await look({'do': 'app.icon', 'icon': '账本'});
+    await look({'do': 'theme.create', 'name': '海边', 'colors': {'primary': '#5CC8B4', 'background': '#F3FBF9'}});
+
+    final data = (await executor.runRead(action('app.get', {'about': ['look']}))).data['look'] as Map;
+    expect((data['home'] as Map)['title'], '小窝的账');
+    expect(data['bubble'], {'size': 60, 'opacity': 100});
+    expect(data['app_icon'], '账本');
+
+    // 只恢复说到的那样。
+    await look({'do': 'look.reset', 'what': ['悬浮团子']});
+    expect((capture.bubble, home().title), (const BubbleLook(), '小窝的账'));
+    final reset = await look({'do': 'look.reset'});
+    expect((home(), _Info.icon, theme().themeId), (const HomeLayout(), LauncherIcon.standard, defaultThemeId));
+    expect(theme().mine.single.name, '海边', reason: '自己配的颜色还留着');
+    await executor.undo(reset.undo);
+    expect((home().title, _Info.icon, theme().spec.name), ('小窝的账', LauncherIcon.book, '海边'));
+    await look({'do': 'look.reset'});
+
+    await expectLater(look({'do': 'look.reset'}), fails('没有要恢复的'));
+    await expectLater(look({'do': 'home.update', 'show': ['天气']}), fails('汇总卡'));
+    await expectLater(look({'do': 'home.update', 'stats': ['收入', '净结余', '笔数', '待报销']}), fails('最多 3 个'));
+    await expectLater(look({'do': 'home.update', 'title': ''}), fails('10 个字'));
+    await expectLater(look({'do': 'bubble.update', 'size': 200}), fails('36 到 72'));
+    await expectLater(look({'do': 'app.icon', 'icon': '彩虹'}), fails('只能是'));
+    capture.bubble = null;
+    _Info.icon = null;
+    await expectLater(look({'do': 'bubble.update', 'size': 40}), fails('没有悬浮团子'));
+    await expectLater(look({'do': 'app.icon', 'icon': '夜里'}), fails('不能换'));
+    _Info.icon = LauncherIcon.standard;
+  });
+
   test('助手画图标：给几个挑，挑中才换；坏的点子去掉，全坏才让它重画；能撤销', () async {
     const good = "<rect x='14' y='24' width='36' height='26' rx='6' fill='white'/>";
     Future<Category> cat() async => (await (db.select(db.categories)..where((c) => c.name.equals('奶茶'))).get()).single;
@@ -316,13 +401,6 @@ void main() {
     expect(how['how'], contains('"do":"icon.draw"'));
     expect(how['built_in'], contains('奶茶'));
   });
-
-  ThemeState theme() => container.read(themeControllerProvider);
-  Future<AgentExecution> look(Map<String, dynamic> args) async {
-    final prep = await executor.prepare(action('app.run', args));
-    expect(prep.direct, isTrue, reason: '改样子不用确认');
-    return executor.execute(prep);
-  }
 
   test('助手配颜色：配好就换上，能接着调、能撤销，重开还在', () async {
     const colors = {

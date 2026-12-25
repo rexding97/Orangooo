@@ -1,0 +1,38 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1024" height="1024" viewBox="0 0 1024 1024"><defs>
+    <linearGradient id="bg" x1="0" y1="0" x2="1" y2="1"><stop offset="0" stop-color="#FFF6DC"/><stop offset="1" stop-color="#FFD98E"/></linearGradient>
+    <radialGradient id="orange" cx="0.35" cy="0.28" r="0.82">
+      <stop offset="0" stop-color="#FFD066"/>
+      <stop offset="0.55" stop-color="#FFA62B"/>
+      <stop offset="1" stop-color="#F27F16"/>
+    </radialGradient>
+    <radialGradient id="mochi" cx="0.38" cy="0.28" r="0.85">
+      <stop offset="0" stop-color="#FFFFFF"/>
+      <stop offset="0.68" stop-color="#FFFDF8"/>
+      <stop offset="1" stop-color="#FFEAD3"/>
+    </radialGradient>
+    <linearGradient id="leaf" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0" stop-color="#9BE077"/>
+      <stop offset="1" stop-color="#5EBE57"/>
+    </linearGradient>
+  </defs><rect width="1024" height="1024" fill="url(#bg)"/><circle cx="170" cy="168" r="225" fill="#FFFFFF" opacity="0.6"/><g stroke="#5C3B28" stroke-width="22" stroke-linejoin="round" stroke-linecap="round"><rect x="222" y="196" width="580" height="650" rx="70" fill="#FF8A5B"/><path d="M 300 196 v 650" /><rect x="372" y="300" width="350" height="150" rx="40" fill="#FFF7E8"/>
+<path d="M 512 332 l 35 42 l 35 -42 M 547 374 v 48 M 515 382 h 64" fill="none" stroke-width="18"/></g>
+<g transform="translate(560 700) scale(0.86) translate(-620 -640)"><!-- 团子（糯米团子）-->
+  <path d="M 620 418 C 742 418 818 510 818 628 C 818 740 736 818 620 818 C 504 818 422 740 422 628 C 422 510 498 418 620 418 Z"
+        fill="url(#mochi)" stroke="#5C3B28" stroke-width="22" stroke-linejoin="round"/>
+  <ellipse cx="548" cy="486" rx="54" ry="30" transform="rotate(-22 548 486)" fill="#FFFFFF" opacity="0.85"/>
+  <!-- 团子头顶小芽 -->
+  <path d="M 618 430 C 620 408 626 394 638 382" stroke="#6B4226" stroke-width="18" fill="none" stroke-linecap="round"/>
+  <path d="M 630 400 C 658 362 704 354 728 366 C 712 402 676 420 636 414 Z"
+        fill="url(#leaf)" stroke="#5C3B28" stroke-width="18" stroke-linejoin="round"/>
+  <path d="M 618 404 C 592 374 554 368 532 378 C 546 406 578 420 612 416 Z"
+        fill="url(#leaf)" stroke="#5C3B28" stroke-width="18" stroke-linejoin="round"/>
+  <!-- 脸 -->
+  <circle cx="562" cy="622" r="19" fill="#4A2E1F"/>
+  <circle cx="568" cy="615" r="6" fill="#FFFFFF"/>
+  <circle cx="672" cy="622" r="19" fill="#4A2E1F"/>
+  <circle cx="678" cy="615" r="6" fill="#FFFFFF"/>
+  <ellipse cx="512" cy="678" rx="34" ry="20" fill="#FFB3AF" opacity="0.8"/>
+  <ellipse cx="722" cy="678" rx="34" ry="20" fill="#FFB3AF" opacity="0.8"/>
+  <path d="M 590 664 Q 606 686 622 664 Q 638 686 654 664"
+        stroke="#5C3B28" stroke-width="16" fill="none" stroke-linecap="round" stroke-linejoin="round"/>
+  </g></svg>

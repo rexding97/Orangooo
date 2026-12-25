@@ -9,7 +9,7 @@ import android.widget.Toast
 /**
  * 接收从相册或其他应用分享进来的图片：复制到自己的缓存，再打开 App 走截图记账。
  *
- * 不让 MainActivity 直接接：它和后台服务共用一个 Flutter 引擎，分享会在对方的任务里再开一个界面。
+ * 不让 LedgerActivity 直接接：它和后台服务共用一个 Flutter 引擎，分享会在对方的任务里再开一个界面。
  * 对方给的读取权限只在这个界面活着时有效，所以复制完才关。
  */
 class ShareActivity : Activity() {
@@ -34,8 +34,8 @@ class ShareActivity : Activity() {
                 val skipped = uris.size - paths.size
                 if (skipped > 0) toast("有 $skipped 张没收到")
                 startActivity(
-                    Intent(this, MainActivity::class.java).apply {
-                        action = MainActivity.ACTION_SCREENSHOT_CAPTURE
+                    Intent(this, LedgerActivity::class.java).apply {
+                        action = LedgerActivity.ACTION_SCREENSHOT_CAPTURE
                         addFlags(
                             Intent.FLAG_ACTIVITY_NEW_TASK or
                                 Intent.FLAG_ACTIVITY_SINGLE_TOP or

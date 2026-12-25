@@ -1,0 +1,54 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1024" height="1024" viewBox="0 0 1024 1024"><defs>
+    <linearGradient id="bg" x1="0" y1="0" x2="1" y2="1"><stop offset="0" stop-color="#FFFFFF"/><stop offset="1" stop-color="#F3F3F3"/></linearGradient>
+    <radialGradient id="orange" cx="0.35" cy="0.28" r="0.82">
+      <stop offset="0" stop-color="#FFD066"/>
+      <stop offset="0.55" stop-color="#FFA62B"/>
+      <stop offset="1" stop-color="#F27F16"/>
+    </radialGradient>
+    <radialGradient id="mochi" cx="0.38" cy="0.28" r="0.85">
+      <stop offset="0" stop-color="#FFFFFF"/>
+      <stop offset="0.68" stop-color="#FFFDF8"/>
+      <stop offset="1" stop-color="#FFEAD3"/>
+    </radialGradient>
+    <linearGradient id="leaf" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0" stop-color="#9BE077"/>
+      <stop offset="1" stop-color="#5EBE57"/>
+    </linearGradient>
+  </defs><rect width="1024" height="1024" fill="url(#bg)"/><g transform="translate(512 512) scale(0.96) translate(-500 -538)">
+
+  <!-- 橙子 -->
+  <circle cx="405" cy="575" r="225" fill="#FFFFFF" stroke="#2B2B2B" stroke-width="22"/>
+  
+  
+  <path d="M 412 362 C 414 336 424 316 440 300" stroke="#2B2B2B" stroke-width="26" fill="none" stroke-linecap="round"/>
+  <path d="M 432 330 C 470 268 548 254 592 272 C 574 328 512 372 440 360 Z"
+        fill="#FFFFFF" stroke="#2B2B2B" stroke-width="20" stroke-linejoin="round"/>
+  <path d="M 466 320 C 500 300 536 286 566 281" stroke="#2B2B2B" stroke-width="10" fill="none" stroke-linecap="round"/>
+  <path d="M 410 330 C 388 280 342 262 300 270 C 316 318 356 354 408 350 Z"
+        fill="#FFFFFF" stroke="#2B2B2B" stroke-width="20" stroke-linejoin="round"/>
+  <!-- 团子（糯米团子）-->
+  <path d="M 620 418 C 742 418 818 510 818 628 C 818 740 736 818 620 818 C 504 818 422 740 422 628 C 422 510 498 418 620 418 Z"
+        fill="#FFFFFF" stroke="#2B2B2B" stroke-width="22" stroke-linejoin="round"/>
+  
+  <!-- 团子头顶小芽 -->
+  <path d="M 618 430 C 620 408 626 394 638 382" stroke="#2B2B2B" stroke-width="18" fill="none" stroke-linecap="round"/>
+  <path d="M 630 400 C 658 362 704 354 728 366 C 712 402 676 420 636 414 Z"
+        fill="#FFFFFF" stroke="#2B2B2B" stroke-width="18" stroke-linejoin="round"/>
+  <path d="M 618 404 C 592 374 554 368 532 378 C 546 406 578 420 612 416 Z"
+        fill="#FFFFFF" stroke="#2B2B2B" stroke-width="18" stroke-linejoin="round"/>
+  <!-- 脸 -->
+  <circle cx="562" cy="622" r="19" fill="#2B2B2B"/>
+  <circle cx="568" cy="615" r="6" fill="#FFFFFF"/>
+  <circle cx="672" cy="622" r="19" fill="#2B2B2B"/>
+  <circle cx="678" cy="615" r="6" fill="#FFFFFF"/>
+  
+  
+  <path d="M 590 664 Q 606 686 622 664 Q 638 686 654 664"
+        stroke="#2B2B2B" stroke-width="16" fill="none" stroke-linecap="round" stroke-linejoin="round"/>
+  <!-- 抱住橙子的小手 -->
+  <ellipse cx="426" cy="642" rx="42" ry="30" transform="rotate(-18 426 642)"
+           fill="#FFFFFF" stroke="#2B2B2B" stroke-width="18"/>
+  <ellipse cx="452" cy="716" rx="38" ry="27" transform="rotate(-6 452 716)"
+           fill="#FFFFFF" stroke="#2B2B2B" stroke-width="18"/>
+
+  </g></svg>

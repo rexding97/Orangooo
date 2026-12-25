@@ -34,13 +34,14 @@ import org.json.JSONObject
 import java.io.File
 import java.io.FileOutputStream
 import kotlin.math.abs
+import kotlin.math.roundToInt
 
 /**
  * 截屏记账：
  * - 只在无障碍配置里列出的应用（微信 / 支付宝等）中监听窗口变化；
  * - 页面文字命中「支付成功 / 账单详情」等关键词时，显示一个悬浮的「📸 截屏记账」按钮；
  * - 用户点击按钮才调用 takeScreenshot（Android 11+），可以连续截多张，点「确定」后
- *   把图片路径交给 Flutter（MainActivity -> MethodChannel），复用现有 AI 识别与确认页。
+ *   把图片路径交给 Flutter（LedgerActivity -> MethodChannel），复用现有 AI 识别与确认页。
  *
  * 无障碍服务本身不解析、不上传任何屏幕文字，只在本机做关键词匹配。
  */
@@ -77,7 +78,9 @@ open class AutoBillAccessibilityService : AccessibilityService() {
         const val KEY_POS_Y = "pos_y_frac"
         const val KEY_SAMPLING_ENABLED = "sampling_enabled"
         const val DEFAULT_AUTO_HIDE_SECONDS = 15
-        const val OVERLAY_BUBBLE_DP = 52
+        const val KEY_BUBBLE_DP = "bubble_dp"
+        const val KEY_BUBBLE_OPACITY = "bubble_opacity"
+        const val DEFAULT_BUBBLE_DP = 52
         // 与 App 默认主题（cream-strawberry）保持一致的配色。
         val THEME_PRIMARY = 0xFFFF8A80.toInt()
         val THEME_PRIMARY_SOFT = 0xFFFFE1DC.toInt()
@@ -154,6 +157,38 @@ open class AutoBillAccessibilityService : AccessibilityService() {
                 .putInt(KEY_AUTO_HIDE_SECONDS, normalized)
                 .apply()
             instance?.onSettingsChanged()
+        }
+
+        /** 悬浮团子的样子：大小（dp）、不透明度（%）、中心点在屏幕上的位置（%，没动过就没有）。 */
+        fun bubbleLook(context: Context): Map<String, Int> {
+            val prefs = context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+            return buildMap {
+                put("size", prefs.getInt(KEY_BUBBLE_DP, DEFAULT_BUBBLE_DP).coerceIn(36, 72))
+                put("opacity", prefs.getInt(KEY_BUBBLE_OPACITY, 100).coerceIn(30, 100))
+                if (prefs.contains(KEY_POS_X) && prefs.contains(KEY_POS_Y)) {
+                    put("x", (prefs.getFloat(KEY_POS_X, 0f) * 100).roundToInt())
+                    put("y", (prefs.getFloat(KEY_POS_Y, 0f) * 100).roundToInt())
+                }
+            }
+        }
+
+        /** [look] 和 [bubbleLook] 同一个写法，没写位置就回到默认位置。 */
+        fun setBubbleLook(context: Context, look: Map<*, *>) {
+            fun number(key: String) = (look[key] as? Number)?.toInt()
+            context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE).edit().apply {
+                putInt(KEY_BUBBLE_DP, (number("size") ?: DEFAULT_BUBBLE_DP).coerceIn(36, 72))
+                putInt(KEY_BUBBLE_OPACITY, (number("opacity") ?: 100).coerceIn(30, 100))
+                val x = number("x")
+                val y = number("y")
+                if (x == null || y == null) {
+                    remove(KEY_POS_X)
+                    remove(KEY_POS_Y)
+                } else {
+                    putFloat(KEY_POS_X, x.coerceIn(0, 100) / 100f)
+                    putFloat(KEY_POS_Y, y.coerceIn(0, 100) / 100f)
+                }
+            }.apply()
+            instance?.onBubbleLookChanged()
         }
 
         fun diagnosticsSnapshot(context: Context): Map<String, Any> {
@@ -767,6 +802,17 @@ open class AutoBillAccessibilityService : AccessibilityService() {
             scheduleAutoHide()
         }
     }
+
+    /** 正显示着就马上换成新的样子；正在截图确认时不打断。 */
+    fun onBubbleLookChanged() {
+        if (overlayView == null || captures.isNotEmpty()) return
+        hideOverlay()
+        showOverlay()
+    }
+
+    /** 没在拖动、没在截图时的不透明度。 */
+    private fun idleAlpha(): Float =
+        if (captures.isEmpty()) bubbleLook(this).getValue("opacity") / 100f else 1f
 
     fun onSamplingChanged() {
         mainHandler.removeCallbacks(samplingPoll)
@@ -1523,13 +1569,15 @@ open class AutoBillAccessibilityService : AccessibilityService() {
     }
 
     private fun buildIdlePill(): View {
+        val look = bubbleLook(this)
         val bubble = ImageView(this).apply {
             // 和首页「图记」按钮同一个团子（由 assets/brand/tuji.svg 导出）。
             setImageResource(R.drawable.ic_tuji)
             scaleType = ImageView.ScaleType.FIT_CENTER
             adjustViewBounds = true
-            maxWidth = dp(OVERLAY_BUBBLE_DP)
-            maxHeight = dp(OVERLAY_BUBBLE_DP)
+            maxWidth = dp(look.getValue("size"))
+            maxHeight = dp(look.getValue("size"))
+            alpha = idleAlpha()
             setPadding(dp(2), dp(2), dp(2), dp(2))
             background = pillBackground(Color.WHITE)
             elevation = dp(6).toFloat()
@@ -1671,7 +1719,7 @@ open class AutoBillAccessibilityService : AccessibilityService() {
                     true
                 }
                 MotionEvent.ACTION_UP -> {
-                    overlayView?.alpha = 1f
+                    overlayView?.alpha = idleAlpha()
                     if (inHideZone) {
                         suppressUntilPageChange = true
                         hideOverlay()
@@ -1688,7 +1736,7 @@ open class AutoBillAccessibilityService : AccessibilityService() {
                     true
                 }
                 MotionEvent.ACTION_CANCEL -> {
-                    overlayView?.alpha = 1f
+                    overlayView?.alpha = idleAlpha()
                     resetAutoHideFromTouch()
                     true
                 }
@@ -1822,8 +1870,8 @@ open class AutoBillAccessibilityService : AccessibilityService() {
         suppressUntilPageChange = false
         hideOverlay()
         try {
-            val intent = Intent(this, MainActivity::class.java).apply {
-                action = MainActivity.ACTION_SCREENSHOT_CAPTURE
+            val intent = Intent(this, LedgerActivity::class.java).apply {
+                action = LedgerActivity.ACTION_SCREENSHOT_CAPTURE
                 addFlags(
                     Intent.FLAG_ACTIVITY_NEW_TASK or
                         Intent.FLAG_ACTIVITY_SINGLE_TOP or

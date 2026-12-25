@@ -14,7 +14,7 @@ import android.os.IBinder
 import android.os.PowerManager
 import android.os.SystemClock
 import cn.rexding.tuantuan.ChengtuanApplication
-import cn.rexding.tuantuan.MainActivity
+import cn.rexding.tuantuan.LedgerActivity
 import cn.rexding.tuantuan.R
 
 /**
@@ -140,7 +140,7 @@ class P2pService : Service() {
             this,
             0,
             packageManager.getLaunchIntentForPackage(packageName)
-                ?: Intent(this, MainActivity::class.java).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK),
+                ?: Intent(this, LedgerActivity::class.java).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK),
             PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE,
         )
         return builder

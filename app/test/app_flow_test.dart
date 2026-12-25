@@ -16,6 +16,7 @@ import 'package:chengtuan_ledger/core/widgets/candy_widgets.dart';
 import 'package:chengtuan_ledger/core/widgets/svg_asset_cache.dart';
 import 'package:chengtuan_ledger/core/theme/app_colors.dart';
 import 'package:chengtuan_ledger/core/theme/custom_theme.dart';
+import 'package:chengtuan_ledger/core/theme/home_layout.dart';
 import 'package:chengtuan_ledger/core/theme/theme_controller.dart';
 import 'package:chengtuan_ledger/data/database/app_database.dart';
 import 'package:chengtuan_ledger/data/database/tables.dart';
@@ -662,6 +663,69 @@ void main() {
     expect(find.text('帮我配一套颜色：'), findsOneWidget);
   });
 
+  testWidgets('首页可以换排法：块的顺序和显示、汇总数字、图片大小、名字；能一键恢复', (tester) async {
+    final h = await _pumpApp(tester);
+    final layouts = h.container.read(homeLayoutProvider.notifier);
+    Future<void> use(HomeLayout layout) async {
+      await tester.runAsync(() => layouts.setLayout(layout));
+      await tester.pumpAndSettle();
+      expect(tester.takeException(), isNull);
+    }
+
+    double top(Finder f) => tester.getTopLeft(f.first).dy;
+    final tags = find.byKey(const ValueKey('tag-filter-all')), members = find.text('全部成员');
+    final month = find.byKey(const ValueKey('home-month-pill'));
+    expect(top(month), lessThan(top(members)));
+    // 先选一个标签，再把标签那一排收起来：选过的条件不能还在偷偷起作用。
+    final all = tester.widgetList(find.textContaining('共 6 笔')).length;
+    await tester.tap(find.textContaining('工作日').first);
+    await tester.pumpAndSettle();
+    expect(find.textContaining('共 6 笔'), findsNothing);
+    await use(const HomeLayout(
+      blocks: [HomeBlock.members, HomeBlock.summary, HomeBlock.bills],
+      stats: [HomeStat.today, HomeStat.budget, HomeStat.count],
+      images: HomeImages.small,
+      title: '小窝的账',
+      greeting: '',
+    ));
+    expect(tags, findsNothing);
+    expect(find.textContaining('共 6 笔'), findsNWidgets(all));
+    expect(top(members), lessThan(top(month)));
+    expect(find.text('小窝的账'), findsOneWidget);
+    expect(find.textContaining('一起记下小日子'), findsNothing);
+    for (final label in ['今天支出', '预算还剩', '6 笔']) {
+      expect(find.text(label), findsOneWidget);
+    }
+    expect(find.text('退款返还'), findsNothing);
+    await _capture(tester, h.boundaryKey, 'home_layout_1.png');
+
+    // 只留账单：月份还能换。
+    await use(const HomeLayout(blocks: [HomeBlock.bills], images: HomeImages.none, cardTags: false));
+    expect(members, findsNothing);
+    expect(find.byKey(const ValueKey('home-prev-month')), findsOneWidget);
+    expect(find.textContaining('张图'), findsWidgets);
+    await _capture(tester, h.boundaryKey, 'home_layout_2.png');
+    await tester.tap(find.byKey(const ValueKey('home-prev-month')));
+    await tester.pumpAndSettle();
+    expect(tester.takeException(), isNull);
+    // 账单放在最上面也行，没账单的月份也不出错。
+    await use(const HomeLayout(blocks: [HomeBlock.bills, HomeBlock.summary, HomeBlock.tags, HomeBlock.members], stats: [], jar: false));
+
+    h.container.read(appRouterProvider).push(AppRoutes.settingsTheme);
+    await tester.pumpAndSettle();
+    final reset = find.byKey(const ValueKey('look-reset'));
+    await tester.scrollUntilVisible(reset, 200, scrollable: find.byType(Scrollable).first);
+    await tester.ensureVisible(reset);
+    await tester.pumpAndSettle();
+    await _capture(tester, h.boundaryKey, 'home_layout_3.png');
+    await tester.tap(reset);
+    await _realAsync(tester);
+    expect(h.container.read(homeLayoutProvider), const HomeLayout());
+    await tester.tap(find.text('撤销'));
+    await _realAsync(tester);
+    expect(h.container.read(homeLayoutProvider).jar, isFalse);
+  });
+
   testWidgets('性能烟测：主页 106 条账单（额外 100 条各 5 图）可渲染并可快速滚动', (tester) async {
     final sw = Stopwatch()..start();
     final h = await _pumpApp(tester, extraBills: 100);
@@ -942,3 +1006,8 @@ Future<void> _settleUi(WidgetTester tester) async {
   await tester.pumpAndSettle();
 }
 
+/// 等手机那边回话（测试里没有原生实现，也要转一圈才知道）。
+Future<void> _realAsync(WidgetTester tester) async {
+  await tester.runAsync(() => Future<void>.delayed(const Duration(milliseconds: 50)));
+  await tester.pumpAndSettle();
+}

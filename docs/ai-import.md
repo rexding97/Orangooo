@@ -207,7 +207,8 @@ m49 起，提示词、上下文拼装、脱敏和结果检查都在 App 的 `app
 
 原则：人在界面上能做的，助手都要能做，由 `app/test/assistant_parity_test.dart` 守着——界面上新增了会改东西的操作却没登记助手怎么做，测试就会失败。
 
-- **直接做，能撤销**：主题、排序、标签颜色、分类图标等。由手机判断，AI 自己说「不用确认」不算数。
+- **直接做，能撤销**：主题、排序、标签颜色、分类图标、配新颜色、改首页、悬浮团子和桌面图标等。由手机判断，AI 自己说「不用确认」不算数。
+- **先挑再换**：新画的分类图标，全家都能看到，用户挑中才换。
 - **先确认**：账单、退款、图片、存取钱、物品、账户、隐私词、账本的新建和切换、冲突找回、会影响隐私或耗电的设置。
 - **只打开页面**：删账本、恢复备份、注销账号、填密码和密钥。
 
@@ -216,9 +217,15 @@ m49 起，提示词、上下文拼装、脱敏和结果检查都在 App 的 `app
 | `app.get`、`settings.update`、`app.run`、`page.open` | 看状态、改设置、立即执行、打开页面 | `assistant_app.dart`、`assistant_pages.dart`、`agent_app_actions.dart` |
 | `bill.get`、`refund.update`、`refund.delete`、`bill.images` | 看一笔、改退款、调整图片 | `agent_bill_actions.dart` |
 | `config.update` | 分类、标签、账户、预算、周期、存钱目标、物品、隐私词 | `agent_config_actions.dart`、`agent_config_more.dart` |
+| `app.run` 里的 `theme.*`、`home.update`、`bubble.update`、`app.icon`、`look.reset` | 配颜色、改首页、悬浮团子、桌面图标、恢复原样，写法在 `app.get` 的 `look` 里 | `agent_look_actions.dart` |
+| `app.run` 里的 `icon.draw` | 给分类画图标，写法在 `app.get` 的 `icons` 里 | `agent_icon_actions.dart` |
 | `app.run` 里的账本、冲突、触发页 | 换账本要等结果存好再离开 | `agent_ledger_actions.dart` |
 
 少用的写法不放在提示词里，AI 查 `config.get`、`app.get`、`bill.get` 时由手机随结果发过去（`how` 字段），提示词不会越来越长。确认卡里的改动明细只给用户看，发给 AI 的只有一句概要。
+
+**配颜色**：AI 只定主色、底色和点缀色，其余颜色由手机推算（`core/theme/custom_theme.dart`），并保证文字对比度，所以 AI 给什么颜色都看得清。照着照片配时，颜色在手机上取，照片不发给 AI。
+
+**画图标**：AI 只画圆底上面的图形，手机用白名单检查标签、属性和颜色（`core/icons/drawn_icon.dart`），再垫圆底、加描边。存成普通 PNG，图形写在 PNG 的文字块里：新版 App 读出来按主题上色，旧版照常显示图片，同步和备份不用另外处理。
 
 ## 12. 导入账单文件
 

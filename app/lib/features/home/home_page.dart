@@ -13,6 +13,7 @@ import '../../core/services/image_picker_service.dart';
 import '../../core/services/screenshot_capture_service.dart';
 import '../../core/theme/app_colors.dart';
 import '../../core/theme/app_tints.dart';
+import '../../core/theme/home_layout.dart';
 import '../../core/utils/tag_style.dart';
 import '../../core/utils/format.dart';
 import '../../core/utils/money.dart';
@@ -26,6 +27,7 @@ import '../../data/database/app_database.dart';
 import '../../data/database/tables.dart';
 import '../../data/ledgers/ledger_providers.dart';
 import '../../data/providers.dart';
+import '../../data/repositories/budget_repository.dart';
 import '../../data/repositories/models.dart';
 import '../../sync/member_label.dart';
 import '../../sync/sync_backend.dart';
@@ -375,11 +377,14 @@ class _HomePageState extends ConsumerState<HomePage>
     final now = DateTime.now();
     final range = monthRange(_shownMonth);
     final tags = ref.watch(tagsProvider).value ?? const <Tag>[];
-    final effectiveTagId = tags.any((t) => t.id == _tagId) ? _tagId : null;
+    final layout = ref.watch(homeLayoutProvider);
+    // 哪一排筛选不显示了，它选过的条件也不算数，免得少了账单又看不出原因。
+    final effectiveTagId = layout.shows(HomeBlock.tags) && tags.any((t) => t.id == _tagId) ? _tagId : null;
+    final byMember = layout.shows(HomeBlock.members);
     final arg = (
       start: range.$1,
       end: range.$2,
-      memberId: _memberId,
+      memberId: byMember ? _memberId : null,
       tagId: effectiveTagId,
     );
     final billsAsync = ref.watch(monthBillsProvider(arg));
@@ -396,7 +401,7 @@ class _HomePageState extends ConsumerState<HomePage>
       0,
       (sum, it) => sum + it.bill.amount,
     );
-    final items = _pendingReimburseOnly ? pendingItems : baseItems;
+    final items = byMember && _pendingReimburseOnly ? pendingItems : baseItems;
     final summary = summarizeBillItems(items);
     final rows = _buildRows(items);
 
@@ -449,127 +454,45 @@ class _HomePageState extends ConsumerState<HomePage>
                     SliverToBoxAdapter(child: AiJobsStrip(onOpen: _openAiJob)),
                     // 多选时概览和筛选照常显示（「已选 N 笔」条放到底部操作栏上），
                     // 避免列表上方内容高度突变、刚长按的那张卡片被顶出屏幕。
-                    SliverToBoxAdapter(
-                      child: _SummaryCard(
-                        summary: summary,
-                        monthLabel: _monthLabel(_shownMonth),
-                        isCurrentMonth: _isCurrentMonth,
-                        onPickMonth: _pickMonth,
-                        onPrevMonth: () => _shiftMonth(-1),
-                        onNextMonth: _isCurrentMonth
-                            ? null
-                            : () => _shiftMonth(1),
-                      ),
-                    ),
-                    SliverToBoxAdapter(
-                      child: _buildFilters(
-                        context,
-                        members,
-                        tags,
-                        items.length,
-                        effectiveTagId,
-                        pendingReimburseTotal: pendingReimburseTotal,
-                      ),
-                    ),
-                    if (billsAsync.hasError)
-                      SliverFillRemaining(
-                        hasScrollBody: false,
-                        child: Center(
-                          child: Padding(
-                            padding: const EdgeInsets.all(24),
-                            child: Text(
-                              '账单加载失败：${billsAsync.error}',
-                              textAlign: TextAlign.center,
-                              style: TextStyle(color: c.text2, fontSize: 12),
-                            ),
-                          ),
-                        ),
-                      )
-                    else if (items.isEmpty && billsAsync.isLoading)
-                      SliverFillRemaining(
-                        hasScrollBody: false,
-                        child: Center(
-                          child: SizedBox(
-                            width: 26,
-                            height: 26,
-                            child: CircularProgressIndicator(
-                              strokeWidth: 3,
-                              color: c.primary,
-                            ),
-                          ),
-                        ),
-                      )
-                    else if (items.isEmpty && readOnly == null && ref.watch(hasBillsProvider).value == false)
+                    if (!layout.shows(HomeBlock.summary))
                       SliverToBoxAdapter(
-                        child: FirstSteps(
-                          onPick: _startAiImport,
-                          onManual: () => context.push(AppRoutes.billNew),
-                        ),
-                      )
-                    else if (items.isEmpty)
-                      SliverFillRemaining(
-                        hasScrollBody: false,
-                        child: _EmptyState(
-                          onAiAdd: readOnly == null ? _startAiImport : null,
-                          onManualAdd: readOnly == null
-                              ? () => context.push(AppRoutes.billNew)
-                              : null,
-                        ),
-                      )
-                    else
-                      SliverPadding(
-                        padding: const EdgeInsets.symmetric(horizontal: 16),
-                        sliver: SliverList.builder(
-                          itemCount: rows.length,
-                          itemBuilder: (context, index) {
-                            final row = rows[index];
-                            if (row.isHeader) {
-                              return _DayHeader(
-                                day: row.day!,
-                                expenseCents: row.dayExpense!,
-                                incomeCents: row.dayIncome,
-                              );
-                            }
-                            final item = row.item!;
-                            final highlighted =
-                                _highlightBillId == item.bill.id;
-                            final card = BillCard(
-                              key: ValueKey('bill-${item.bill.id}'),
-                              item: item,
-                              categoryPath: _categoryPath(item, categoryById),
-                              selected:
-                                  (_selecting &&
-                                      _selectedIds.contains(item.bill.id)) ||
-                                  highlighted,
-                              selectionMode: _selecting,
-                              onTap: () => _selecting
-                                  ? _toggleSelected(item.bill.id)
-                                  : context.push(
-                                      AppRoutes.billDetailPath(item.bill.id),
-                                    ),
-                              onLongPress: _selecting
-                                  ? null
-                                  : () => _enterSelection(item.bill.id),
-                              onThumbTap: _selecting
-                                  ? null
-                                  : (i) => openImageViewer(
-                                      context,
-                                      attachments: item.attachments,
-                                      mediaStore: ref.read(mediaStoreProvider),
-                                      initialIndex: i,
-                                    ),
-                            );
-                            if (_pendingJumpBillId == item.bill.id ||
-                                highlighted) {
-                              return KeyedSubtree(
-                                key: _jumpBillKey,
-                                child: card,
-                              );
-                            }
-                            return card;
-                          },
+                        child: Padding(
+                          padding: const EdgeInsets.fromLTRB(16, 0, 16, 4),
+                          child: _monthNav(),
                         ),
                       ),
+                    for (final (i, block) in layout.blocks.indexed)
+                      switch (block) {
+                        HomeBlock.summary => SliverToBoxAdapter(
+                          child: Padding(
+                            padding: EdgeInsets.only(top: i > 0 && layout.blocks[i - 1] != HomeBlock.bills ? 11 : 0),
+                            child: _SummaryCard(
+                              summary: summary,
+                              monthLabel: _monthLabel(_shownMonth),
+                              isCurrentMonth: _isCurrentMonth,
+                              monthNav: _monthNav(),
+                              jar: layout.jar,
+                              stats: [
+                                for (final s in layout.stats)
+                                  (s.label, _statText(s, summary, items, pendingReimburseTotal, filtered: items != baseItems || arg.memberId != null || arg.tagId != null)),
+                              ],
+                            ),
+                          ),
+                        ),
+                        HomeBlock.members => SliverToBoxAdapter(
+                          child: Padding(
+                            padding: EdgeInsets.only(top: _filterGap(layout, i)),
+                            child: _memberFilters(context, members, items.length, pendingReimburseTotal),
+                          ),
+                        ),
+                        HomeBlock.tags => SliverToBoxAdapter(
+                          child: Padding(
+                            padding: EdgeInsets.only(top: _filterGap(layout, i)),
+                            child: _tagFilters(context, tags, effectiveTagId),
+                          ),
+                        ),
+                        HomeBlock.bills => _billsSliver(context, billsAsync, items, rows, categoryById, layout, readOnly),
+                      },
                     const SliverToBoxAdapter(child: SizedBox(height: 18)),
                   ],
                 ),
@@ -1134,6 +1057,166 @@ class _HomePageState extends ConsumerState<HomePage>
     }
   }
 
+  Widget _billsSliver(
+    BuildContext context,
+    AsyncValue<List<BillListItem>> billsAsync,
+    List<BillListItem> items,
+    List<_FeedRow> rows,
+    Map<int, Category> categoryById,
+    HomeLayout layout,
+    String? readOnly,
+  ) {
+    final c = context.colors;
+    if (billsAsync.hasError) {
+      return SliverFillRemaining(
+        hasScrollBody: false,
+        child: Center(
+          child: Padding(
+            padding: const EdgeInsets.all(24),
+            child: Text(
+              '账单加载失败：${billsAsync.error}',
+              textAlign: TextAlign.center,
+              style: TextStyle(color: c.text2, fontSize: 12),
+            ),
+          ),
+        ),
+      );
+    }
+    if (items.isEmpty && billsAsync.isLoading) {
+      return SliverFillRemaining(
+        hasScrollBody: false,
+        child: Center(
+          child: SizedBox(
+            width: 26,
+            height: 26,
+            child: CircularProgressIndicator(
+              strokeWidth: 3,
+              color: c.primary,
+            ),
+          ),
+        ),
+      );
+    }
+    if (items.isEmpty && readOnly == null && ref.watch(hasBillsProvider).value == false) {
+      return SliverToBoxAdapter(
+        child: FirstSteps(
+          onPick: _startAiImport,
+          onManual: () => context.push(AppRoutes.billNew),
+        ),
+      );
+    }
+    if (items.isEmpty) {
+      return SliverFillRemaining(
+        hasScrollBody: false,
+        child: _EmptyState(
+          onAiAdd: readOnly == null ? _startAiImport : null,
+          onManualAdd: readOnly == null
+              ? () => context.push(AppRoutes.billNew)
+              : null,
+        ),
+      );
+    }
+    return SliverPadding(
+        padding: const EdgeInsets.symmetric(horizontal: 16),
+        sliver: SliverList.builder(
+          itemCount: rows.length,
+          itemBuilder: (context, index) {
+            final row = rows[index];
+            if (row.isHeader) {
+              return _DayHeader(
+                day: row.day!,
+                expenseCents: row.dayExpense!,
+                incomeCents: row.dayIncome,
+              );
+            }
+            final item = row.item!;
+            final highlighted =
+                _highlightBillId == item.bill.id;
+            final card = BillCard(
+              key: ValueKey('bill-${item.bill.id}'),
+              item: item,
+              images: layout.images,
+              showTags: layout.cardTags,
+              categoryPath: _categoryPath(item, categoryById),
+              selected:
+                  (_selecting &&
+                      _selectedIds.contains(item.bill.id)) ||
+                  highlighted,
+              selectionMode: _selecting,
+              onTap: () => _selecting
+                  ? _toggleSelected(item.bill.id)
+                  : context.push(
+                      AppRoutes.billDetailPath(item.bill.id),
+                    ),
+              onLongPress: _selecting
+                  ? null
+                  : () => _enterSelection(item.bill.id),
+              onThumbTap: _selecting
+                  ? null
+                  : (i) => openImageViewer(
+                      context,
+                      attachments: item.attachments,
+                      mediaStore: ref.read(mediaStoreProvider),
+                      initialIndex: i,
+                    ),
+            );
+            if (_pendingJumpBillId == item.bill.id ||
+                highlighted) {
+              return KeyedSubtree(
+                key: _jumpBillKey,
+                child: card,
+              );
+            }
+            return card;
+          },
+        ),
+      );
+  }
+
+  /// 两排筛选挨着时留一点空。
+  double _filterGap(HomeLayout layout, int i) => switch (i == 0 ? null : layout.blocks[i - 1]) {
+    HomeBlock.members || HomeBlock.tags => 6,
+    _ => 0,
+  };
+
+  Widget _monthNav() => _MonthNav(
+    label: _monthLabel(_shownMonth),
+    onPick: _pickMonth,
+    onPrev: () => _shiftMonth(-1),
+    onNext: _isCurrentMonth ? null : () => _shiftMonth(1),
+  );
+
+  String _statText(HomeStat stat, MonthSummary summary, List<BillListItem> items, int pendingReimburse, {required bool filtered}) {
+    final now = DateTime.now();
+    switch (stat) {
+      case HomeStat.income:
+        return formatCents(summary.incomeCents, withSymbol: true);
+      case HomeStat.refunded:
+        return '+${formatCents(summary.refundedCents, withSymbol: true)}';
+      case HomeStat.balance:
+        return _money(summary.balanceCents);
+      case HomeStat.count:
+        return '${summary.billCount} 笔';
+      case HomeStat.reimburse:
+        return formatCents(pendingReimburse, withSymbol: true);
+      case HomeStat.today:
+        if (!_isCurrentMonth) return '—';
+        return _money(
+          budgetSpentCents(items.where((it) => DateUtils.isSameDay(it.bill.occurredAt, now)), null, const []),
+        );
+      case HomeStat.daily:
+        final days = _isCurrentMonth ? now.day : DateUtils.getDaysInMonth(_shownMonth.year, _shownMonth.month);
+        return _money((summary.expenseNetCents / days).round());
+      case HomeStat.budget:
+        // 只看某个人、某个标签时，和总预算对不上。
+        final budget = (ref.watch(budgetsProvider).value ?? const <Budget>[])
+            .where((b) => b.categoryId == null && budgetPeriodFrom(b.period) == BudgetPeriod.monthly)
+            .firstOrNull;
+        if (budget == null) return '没设预算';
+        return filtered ? '—' : _money(budget.amount - summary.expenseNetCents);
+    }
+  }
+
   Widget _buildHeader(BuildContext context, DateTime now) {
     final c = context.colors;
     return Padding(
@@ -1158,7 +1241,7 @@ class _HomePageState extends ConsumerState<HomePage>
                           fit: BoxFit.scaleDown,
                           alignment: Alignment.centerLeft,
                           child: Text(
-                            '橙团记账',
+                            ref.watch(homeLayoutProvider).title,
                             maxLines: 1,
                             style: TextStyle(
                               fontSize: 18,
@@ -1175,7 +1258,10 @@ class _HomePageState extends ConsumerState<HomePage>
                           builder: (context, down, _) => Text(
                             down
                                 ? '点这里回到最上面 ↑'
-                                : '${friendlyDate(now)} · 一起记下小日子',
+                                : [
+                                    friendlyDate(now),
+                                    if (ref.watch(homeLayoutProvider).greeting case final g when g.isNotEmpty) g,
+                                  ].join(' · '),
                             maxLines: 1,
                             overflow: TextOverflow.ellipsis,
                             style: TextStyle(
@@ -1244,50 +1330,10 @@ class _HomePageState extends ConsumerState<HomePage>
     );
   }
 
-  Widget _buildFilters(
-    BuildContext context,
-    List<Member> members,
-    List<Tag> tags,
-    int count,
-    int? selectedTagId, {
-    int pendingReimburseTotal = 0,
-  }) {
+  Widget _memberFilters(BuildContext context, List<Member> members, int count, int pendingReimburseTotal) {
     final c = context.colors;
     final myMemberUuid = ref.watch(ledgerIdentityProvider).memberUuid;
-    final idSet = {for (final t in tags) t.id};
-    final tops = tags
-        .where((t) => t.parentId == null || !idSet.contains(t.parentId))
-        .toList();
-    Tag? selectedTag;
-    for (final t in tags) {
-      if (t.id == selectedTagId) {
-        selectedTag = t;
-        break;
-      }
-    }
-    Tag? activeTop;
-    final selected = selectedTag;
-    if (selected != null) {
-      if (selected.parentId == null) {
-        activeTop = selected;
-      } else {
-        for (final t in tops) {
-          if (t.id == selected.parentId) {
-            activeTop = t;
-            break;
-          }
-        }
-      }
-    }
-    final top = activeTop;
-    final topChildren = top == null
-        ? const <Tag>[]
-        : tags.where((t) => t.parentId == top.id).toList();
-
-    return Column(
-      crossAxisAlignment: CrossAxisAlignment.stretch,
-      children: [
-        SizedBox(
+    return SizedBox(
           height: 30,
           child: Row(
             children: [
@@ -1341,9 +1387,45 @@ class _HomePageState extends ConsumerState<HomePage>
               ),
             ],
           ),
-        ),
-        if (tops.isNotEmpty) ...[
-          const SizedBox(height: 6),
+        );
+  }
+
+  Widget _tagFilters(BuildContext context, List<Tag> tags, int? selectedTagId) {
+    final c = context.colors;
+    final idSet = {for (final t in tags) t.id};
+    final tops = tags
+        .where((t) => t.parentId == null || !idSet.contains(t.parentId))
+        .toList();
+    Tag? selectedTag;
+    for (final t in tags) {
+      if (t.id == selectedTagId) {
+        selectedTag = t;
+        break;
+      }
+    }
+    Tag? activeTop;
+    final selected = selectedTag;
+    if (selected != null) {
+      if (selected.parentId == null) {
+        activeTop = selected;
+      } else {
+        for (final t in tops) {
+          if (t.id == selected.parentId) {
+            activeTop = t;
+            break;
+          }
+        }
+      }
+    }
+    final top = activeTop;
+    final topChildren = top == null
+        ? const <Tag>[]
+        : tags.where((t) => t.parentId == top.id).toList();
+
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.stretch,
+      children: [
+        if (tops.isNotEmpty)
           SizedBox(
             height: 30,
             child: ListView(
@@ -1371,7 +1453,6 @@ class _HomePageState extends ConsumerState<HomePage>
               ],
             ),
           ),
-        ],
         if (top != null && topChildren.isNotEmpty) ...[
           const SizedBox(height: 6),
           SizedBox(
@@ -1599,17 +1680,19 @@ class _SummaryCard extends StatelessWidget {
     required this.summary,
     required this.monthLabel,
     required this.isCurrentMonth,
-    required this.onPickMonth,
-    required this.onPrevMonth,
-    required this.onNextMonth,
+    required this.monthNav,
+    required this.stats,
+    required this.jar,
   });
 
   final MonthSummary summary;
   final String monthLabel;
   final bool isCurrentMonth;
-  final VoidCallback onPickMonth;
-  final VoidCallback onPrevMonth;
-  final VoidCallback? onNextMonth;
+  final Widget monthNav;
+  final List<(String, String)> stats;
+
+  /// 右边的存钱罐。
+  final bool jar;
 
   @override
   Widget build(BuildContext context) {
@@ -1656,59 +1739,7 @@ class _SummaryCard extends StatelessWidget {
           Column(
             crossAxisAlignment: CrossAxisAlignment.start,
             children: [
-              Row(
-                mainAxisSize: MainAxisSize.min,
-                children: [
-                  _MonthArrow(
-                    key: const ValueKey('home-prev-month'),
-                    icon: Icons.chevron_left_rounded,
-                    alignment: Alignment.centerLeft,
-                    onTap: onPrevMonth,
-                  ),
-                  // 箭头和月份胶囊看起来小，点击区域放大到 36dp 高。
-                  GestureDetector(
-                    key: const ValueKey('home-month-pill'),
-                    behavior: HitTestBehavior.opaque,
-                    onTap: onPickMonth,
-                    child: Container(
-                      height: 36,
-                      alignment: Alignment.center,
-                      child: Container(
-                        height: 26,
-                        padding: const EdgeInsets.symmetric(horizontal: 9),
-                        decoration: BoxDecoration(
-                          color: c.surface.withValues(alpha: 0.72),
-                          borderRadius: BorderRadius.circular(999),
-                          border: Border.all(color: c.pLine),
-                        ),
-                        child: Row(
-                          mainAxisSize: MainAxisSize.min,
-                          children: [
-                            Text(
-                              monthLabel,
-                              style: TextStyle(
-                                fontSize: 10.5,
-                                fontWeight: FontWeight.w800,
-                                color: c.text2,
-                              ),
-                            ),
-                            Icon(
-                              Icons.expand_more_rounded,
-                              size: 14,
-                              color: c.text2,
-                            ),
-                          ],
-                        ),
-                      ),
-                    ),
-                  ),
-                  _MonthArrow(
-                    key: const ValueKey('home-next-month'),
-                    icon: Icons.chevron_right_rounded,
-                    onTap: onNextMonth,
-                  ),
-                ],
-              ),
+              monthNav,
               const SizedBox(height: 2),
               Text(
                 '${isCurrentMonth ? '本月' : monthLabel}支出（已扣退款/报销）',
@@ -1729,47 +1760,98 @@ class _SummaryCard extends StatelessWidget {
                   color: c.text,
                 ),
               ),
-              const SizedBox(height: 7),
-              Padding(
-                padding: const EdgeInsets.only(right: 78),
-                child: Row(
-                  children: [
-                    Expanded(
-                      child: _SummaryStat(
-                        label: '收入',
-                        value: formatCents(
-                          summary.incomeCents,
-                          withSymbol: true,
-                        ),
-                      ),
-                    ),
-                    const SizedBox(width: 8),
-                    Expanded(
-                      child: _SummaryStat(
-                        label: '退款返还',
-                        value:
-                            '+${formatCents(summary.refundedCents, withSymbol: true)}',
-                      ),
-                    ),
-                    const SizedBox(width: 8),
-                    Expanded(
-                      child: _SummaryStat(
-                        label: '净结余',
-                        value: _money(summary.balanceCents),
-                      ),
-                    ),
-                  ],
+              if (stats.isNotEmpty) ...[
+                const SizedBox(height: 7),
+                Padding(
+                  padding: EdgeInsets.only(right: jar ? 78 : 0),
+                  child: Row(
+                    children: [
+                      for (final (i, (label, value)) in stats.indexed) ...[
+                        if (i > 0) const SizedBox(width: 8),
+                        Expanded(child: _SummaryStat(label: label, value: value)),
+                      ],
+                    ],
+                  ),
                 ),
-              ),
+              ],
             ],
           ),
-          Positioned(
-            right: 10,
-            top: 34,
-            child: IgnorePointer(child: JarIllustration(size: 86)),
-          ),
+          if (jar)
+            Positioned(
+              right: 10,
+              top: 34,
+              child: IgnorePointer(child: JarIllustration(size: 86)),
+            ),
         ],
       ),
+    );
+  }
+}
+
+/// 换月份：前一月、点月份挑、后一月。
+class _MonthNav extends StatelessWidget {
+  const _MonthNav({required this.label, required this.onPick, required this.onPrev, required this.onNext});
+
+  final String label;
+  final VoidCallback onPick;
+  final VoidCallback onPrev;
+  final VoidCallback? onNext;
+
+  @override
+  Widget build(BuildContext context) {
+    final c = context.colors;
+    return Row(
+      mainAxisSize: MainAxisSize.min,
+      children: [
+        _MonthArrow(
+          key: const ValueKey('home-prev-month'),
+          icon: Icons.chevron_left_rounded,
+          alignment: Alignment.centerLeft,
+          onTap: onPrev,
+        ),
+        // 箭头和月份胶囊看起来小，点击区域放大到 36dp 高。
+        GestureDetector(
+          key: const ValueKey('home-month-pill'),
+          behavior: HitTestBehavior.opaque,
+          onTap: onPick,
+          child: Container(
+            height: 36,
+            alignment: Alignment.center,
+            child: Container(
+              height: 26,
+              padding: const EdgeInsets.symmetric(horizontal: 9),
+              decoration: BoxDecoration(
+                color: c.surface.withValues(alpha: 0.72),
+                borderRadius: BorderRadius.circular(999),
+                border: Border.all(color: c.pLine),
+              ),
+              child: Row(
+                mainAxisSize: MainAxisSize.min,
+                children: [
+                  Text(
+                    label,
+                    style: TextStyle(
+                      fontSize: 10.5,
+                      fontWeight: FontWeight.w800,
+                      color: c.text2,
+                    ),
+                  ),
+                  Icon(
+                    Icons.expand_more_rounded,
+                    size: 14,
+                    color: c.text2,
+                  ),
+                ],
+              ),
+            ),
+          ),
+        ),
+        _MonthArrow(
+          key: const ValueKey('home-next-month'),
+          icon: Icons.chevron_right_rounded,
+          onTap: onNext,
+        ),
+      ],
     );
   }
 }

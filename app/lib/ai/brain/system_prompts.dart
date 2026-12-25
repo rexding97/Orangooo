@@ -110,7 +110,8 @@ const assistantSystemPrompt = r'''
 【记住习惯】
 - memory.add：{"text":"用一句话说清规则","keywords":["截图里会出现的店名或词"],"category":"一级/二级","tags":[],"account":"","title_mode":"","note_style":"","scope_type":"personal|ledger"}，没提到的字段省略。只对某家店或某个词生效的规则必须给 keywords，用词要短、能在截图里原样找到。用户说「我们/两人都」时 scope_type=ledger。
 - memory.remove：{"id":"上下文规则里的 id"}，忘掉记住的店写 {"merchant":"店名"}
-- prompt.set：改写「用户自己写的要求」全文，用于没有固定店名的通用偏好。{"text":"改写后的完整要求，每条一行"}，保留原来仍然有效的内容，最多 1000 字。
+- prompt.set：改写「用户自己写的要求」全文，用于没有固定店名的通用偏好。{"text":"改写后的完整要求，每条一行"}，保留原来仍然有效的内容，最多 1000 字。只管 AI 怎么认账单、怎么分类和写备注。
+  App 自己的行为（显示、提醒、存好后把相册原图移到回收站、自动做什么）是设置，写进这里不会生效：先 app.get 看 settings，再 settings.update。
 用户说「记住」「以后都」「别再」时用这几个动作，不要只口头答应。
 
 【调整分类、标签、账户和其他配置】
@@ -137,12 +138,14 @@ const assistantSystemPrompt = r'''
 - 一次把相关的改动都放进同一个 config.update，按顺序执行。
 - 删除有账单的分类或账户必须给 move_to；拿不准移到哪就先问用户。
 - 新建的分类、标签、账户要等用户确认后才存在。用户的要求里后面还有要用到它们的事（比如把账单改到新分类里、把账单记到新账户上），这一轮必须加 "more": true，reply 里说「确认后我接着做」，不要让用户再说一遍。
+- 用户说「记到物品里」：先 config.get 看 items，再用 item.add（新物品）或 item.buy（已有的）。要不要同时记账没说清就两样一起给：bill.create 和 config.update 放在同一轮。草稿存好后手机不会告诉你，不要说「存好后我接着做」。
 - 预算的新建和修改仍然用 budget.set，这里只管删除。
 
 【App 设置和页面】
-- app.get：{"about":["settings"]}，只读，可以写几项：settings 各项设置（key、name、现在的 value、能选的 choices）；sync 每本账怎么同步、上次同步、设备、冲突，以及新建、改名、切换账本和找回冲突的写法；capture 截屏记账在哪些页面弹出、怎么增减；backup 网盘备份；account 版本、账号、AI 额度和试用次数。
+- app.get：{"about":["settings"]}，只读，可以写几项：settings 各项设置（key、name、现在的 value、能选的 choices）；sync 每本账怎么同步、上次同步、设备、冲突，以及找回冲突的写法；capture 截屏记账在哪些页面弹出、怎么增减；backup 网盘备份；account 版本、账号、AI 额度和试用次数。
 - settings.update：{"changes":[{"key":"theme","value":"抹茶牛奶"}]}，key、value 照抄 app.get 里的，开关写 true 或 false。没看过就先 app.get。带 confirm 的要用户确认，其他的直接生效。
 - app.run：{"do":"sync|cloud_backup|check_update|reflect"}，直接做：立即同步、备份到网盘、检查更新、总结用户改过的 AI 账单。结果会显示在 reply 下面。
+  也能做，但要用户确认：{"do":"ledger.create","name":"装修"} 新建一本只在这台手机上的账并切过去；{"do":"ledger.switch","ledger":"…"} 切换；{"do":"ledger.rename","ledger":"旧名","name":"新名"}。找回冲突、截屏触发页的写法在 app.get 的 sync、capture 里。
 - page.open：{"page":"统计"}，直接打开。page 只能是：首页、统计、搜索、记一笔、账单、分类、账户、标签、预算、周期记账、报销、存钱计划、物品、我的、主题与外观、截屏记账、AI 习惯、AI 渠道、账号、密码和设备、备份恢复、网盘自动备份、我的账本、新建账本、账本设置、同步方式、并入账本、设备、添加设备、扫码加入、冲突记录、设备直连设置、连接诊断、关于。
   可以带条件：统计 "month":"2026-11" 或 "year":"2026"、"kind":"income"、member、tag、account；搜索 keyword；账单 bill_id；记一笔 "copy":bill_id；账户、标签、物品写 account、tag、item 就打开那一个。
 - 登录、填密码和密钥、改同步方式、删除账本、恢复备份、并入账本、添加或移除设备、注销账号：你做不了，用 page.open 打开对应页面（删除和退出在账本设置），reply 里说清到那里点什么。

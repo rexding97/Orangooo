@@ -52,6 +52,7 @@ class BillCollectionView extends ConsumerStatefulWidget {
 }
 
 class _BillCollectionViewState extends ConsumerState<BillCollectionView> {
+  List<BillListItem> _shown = const [];
   bool _allTime = false;
 
   @override
@@ -68,7 +69,8 @@ class _BillCollectionViewState extends ConsumerState<BillCollectionView> {
       accountId: widget.accountId,
     );
     final billsAsync = ref.watch(collectionBillsProvider(arg));
-    final items = billsAsync.value ?? const <BillListItem>[];
+    // 切「本月 / 全部」时新的一份读好之前先留着原来的，不闪一下 0 笔。
+    final items = _shown = billsAsync.value ?? (billsAsync.isLoading ? _shown : const []);
     final summary = summarizeBillItems(items);
     final categories =
         ref.watch(categoriesProvider).value ?? const <Category>[];

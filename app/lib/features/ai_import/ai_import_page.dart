@@ -1088,6 +1088,7 @@ class _AiImportPageState extends ConsumerState<AiImportPage> {
             builder: (_) => RefundTargetPickerPage(
               amountCents: d.amountCents,
               title: _draftTitle(d),
+              merchant: d.merchant,
               occurredAt: d.occurredAt,
             ),
           ),

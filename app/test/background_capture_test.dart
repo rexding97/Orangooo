@@ -28,7 +28,7 @@ import 'package:shared_preferences/shared_preferences.dart';
 import 'test_fonts.dart';
 
 class _Api implements AiImportApi {
-  Completer<AiRecognizeResponse> answer = Completer();
+  Completer<AiRecognizeResponse> answer = Completer()..future.ignore();
 
   @override
   Future<AiRecognizeResponse> recognize({

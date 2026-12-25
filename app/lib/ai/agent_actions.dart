@@ -929,40 +929,10 @@ class AgentActionExecutor {
     final bills = await BillRepository(db).getBillsByIds(ids);
     if (bills.isEmpty) throw const AgentActionException('这些账单不存在或已删除');
     final snapshots = <Map<String, dynamic>>[];
-    final refundIds = <int>[];
-    final attachmentIds = <int>[];
     final diff = <AgentDiffLine>[];
     for (final b in bills) {
       final tags = await _billTagIds(b.id);
       snapshots.add(_billSnapshot(b, tags));
-      final refunds = await (db.select(db.refunds)
-            ..where((r) => r.billId.equals(b.id) & r.deletedAt.isNull()))
-          .get();
-      final billRefundIds = <int>[];
-      for (final r in refunds) {
-        refundIds.add(r.id);
-        billRefundIds.add(r.id);
-      }
-      if (billRefundIds.isNotEmpty) {
-        final refundAtts = await (db.select(db.attachments)
-              ..where((a) =>
-                  a.deletedAt.isNull() &
-                  a.ownerType.equalsValue(AttachmentOwnerType.refund) &
-                  a.ownerId.isIn(billRefundIds)))
-            .get();
-        for (final a in refundAtts) {
-          attachmentIds.add(a.id);
-        }
-      }
-      final billAtts = await (db.select(db.attachments)
-            ..where((a) =>
-                a.deletedAt.isNull() &
-                a.ownerType.equalsValue(AttachmentOwnerType.bill) &
-                a.ownerId.equals(b.id)))
-          .get();
-      for (final a in billAtts) {
-        attachmentIds.add(a.id);
-      }
       diff.add(AgentDiffLine(
         _billTitleOf(look, b),
         '${_dateTimeText(b.occurredAt)} · ${formatCents(b.amount, withSymbol: true)}',
@@ -981,8 +951,6 @@ class AgentActionExecutor {
       diff: diff,
       normalized: {
         'bills': snapshots,
-        'refund_ids': refundIds,
-        'attachment_ids': attachmentIds,
       },
     );
   }
@@ -1593,8 +1561,6 @@ class AgentActionExecutor {
       undo: {
         'action': 'bill.delete',
         'bill_ids': ids,
-        'refund_ids': norm['refund_ids'],
-        'attachment_ids': norm['attachment_ids'],
       },
       observationData: {'bill_ids': ids},
     );
@@ -1757,34 +1723,10 @@ class AgentActionExecutor {
         final kept = bills.length - restored;
         return '已恢复 $restored 笔账单${kept > 0 ? '，$kept 笔后来又改过或删掉了，没有动' : ''}';
       case 'bill.delete':
-        final billIds = [for (final id in (undo['bill_ids'] as List? ?? const [])) (id as num).toInt()];
-        final refundIds = [for (final id in (undo['refund_ids'] as List? ?? const [])) (id as num).toInt()];
-        final attIds = [for (final id in (undo['attachment_ids'] as List? ?? const [])) (id as num).toInt()];
-        final now = DateTime.now();
-        await db.transaction(() async {
-          for (final id in billIds) {
-            final row = await (db.select(db.bills)..where((b) => b.id.equals(id))).getSingleOrNull();
-            if (row == null || row.deletedAt == null) continue;
-            await (db.update(db.bills)..where((b) => b.id.equals(id))).write(
-              BillsCompanion(deletedAt: const Value(null), updatedAt: Value(now), rev: Value(row.rev + 1)),
-            );
-          }
-          for (final id in refundIds) {
-            final row = await (db.select(db.refunds)..where((r) => r.id.equals(id))).getSingleOrNull();
-            if (row == null || row.deletedAt == null) continue;
-            await (db.update(db.refunds)..where((r) => r.id.equals(id))).write(
-              RefundsCompanion(deletedAt: const Value(null), updatedAt: Value(now), rev: Value(row.rev + 1)),
-            );
-          }
-          for (final id in attIds) {
-            final row = await (db.select(db.attachments)..where((a) => a.id.equals(id))).getSingleOrNull();
-            if (row == null || row.deletedAt == null) continue;
-            await (db.update(db.attachments)..where((a) => a.id.equals(id))).write(
-              AttachmentsCompanion(deletedAt: const Value(null), updatedAt: Value(now), rev: Value(row.rev + 1)),
-            );
-          }
-        });
-        return '已恢复 ${billIds.length} 笔账单';
+        final restored = await BillRepository(db).restoreBills([
+          for (final id in undo['bill_ids'] as List? ?? const []) (id as num).toInt(),
+        ]);
+        return '已恢复 $restored 笔账单';
       case 'import.preview':
         final ids = [for (final id in undo['bill_ids'] as List) (id as num).toInt()];
         final left = await BillRepository(db).getBillsByIds(ids);

@@ -28,6 +28,7 @@ import '../../data/database/tables.dart';
 import '../../data/ledgers/ledger_providers.dart';
 import '../../data/providers.dart';
 import '../../data/repositories/budget_repository.dart';
+import '../../data/repositories/bill_repository.dart';
 import '../../data/repositories/models.dart';
 import '../../sync/member_label.dart';
 import '../../sync/sync_backend.dart';
@@ -124,9 +125,17 @@ class _HomePageState extends ConsumerState<HomePage>
   Future<void> _pickMonth() async {
     final c = context.colors;
     final cur = _currentMonth;
+    // 一直列到最早那笔账单的月份，导入过老账本的也翻得到；至少一年。
+    final first = await ref.read(billRepositoryProvider).getFirstBillDate();
+    if (!mounted) return;
+    final count = first == null ? 12 : (cur.year - first.year) * 12 + cur.month - first.month + 1;
     final months = [
-      for (var i = 0; i < 36; i++) DateTime(cur.year, cur.month - i),
+      for (var i = 0; i < (count < 12 ? 12 : count); i++) DateTime(cur.year, cur.month - i),
     ];
+    final at = months.indexOf(_shownMonth);
+    const rowHeight = 52.0;
+    // 打开时就停在正在看的月份附近。
+    final scroll = ScrollController(initialScrollOffset: at < 4 ? 0 : (at - 3) * rowHeight);
     final picked = await showModalBottomSheet<DateTime>(
       context: context,
       backgroundColor: c.surface,
@@ -134,32 +143,41 @@ class _HomePageState extends ConsumerState<HomePage>
       builder: (ctx) => SafeArea(
         child: SizedBox(
           height: 420,
-          child: ListView(
-            children: [
-              for (final m in months)
-                ListTile(
-                  key: ValueKey('month-option-${m.year}-${m.month}'),
-                  title: Text(
-                    m == cur
-                        ? '${_monthLabel(m)}（本月）'
-                        : '${m.year}年${m.month}月',
-                    style: TextStyle(
-                      fontWeight: FontWeight.w700,
-                      color:
-                          (m.year == _shownMonth.year &&
-                              m.month == _shownMonth.month)
-                          ? c.pInk
-                          : c.text,
-                    ),
+          child: ListView.builder(
+            controller: scroll,
+            itemExtent: rowHeight,
+            itemCount: months.length,
+            itemBuilder: (_, i) {
+              final m = months[i];
+              return ListTile(
+                key: ValueKey('month-option-${m.year}-${m.month}'),
+                title: Text(
+                  m == cur ? '${_monthLabel(m)}（本月）' : '${m.year}年${m.month}月',
+                  style: TextStyle(
+                    fontWeight: FontWeight.w700,
+                    color: i == at ? c.pInk : c.text,
                   ),
-                  onTap: () => Navigator.of(ctx).pop(m),
                 ),
-            ],
+                onTap: () => Navigator.of(ctx).pop(m),
+              );
+            },
           ),
         ),
       ),
     );
     if (picked != null && mounted) _setMonth(picked);
+  }
+
+  BillRepository? _shownRepo;
+  AsyncValue<List<BillListItem>>? _shown;
+
+  /// 换月份、换筛选时，新的一份读好之前（几毫秒）先留着原来的，
+  /// 不然会闪一下 ¥0.00 和转圈。换了账本就不留。
+  AsyncValue<List<BillListItem>> _keepShown(BillRepository repo, AsyncValue<List<BillListItem>> bills) {
+    final kept = identical(repo, _shownRepo) ? _shown : null;
+    if (kept != null && bills.isLoading && !bills.hasValue) return kept;
+    _shownRepo = repo;
+    return _shown = bills;
   }
 
   final Set<int> _selectedIds = <int>{};
@@ -407,7 +425,7 @@ class _HomePageState extends ConsumerState<HomePage>
       memberId: byMember ? _memberId : null,
       tagId: effectiveTagId,
     );
-    final billsAsync = ref.watch(monthBillsProvider(arg));
+    final billsAsync = _keepShown(ref.watch(billRepositoryProvider), ref.watch(monthBillsProvider(arg)));
     final members = ref.watch(membersProvider).value ?? const <Member>[];
     final categories =
         ref.watch(categoriesProvider).value ?? const <Category>[];
@@ -1052,7 +1070,7 @@ class _HomePageState extends ConsumerState<HomePage>
             ),
           ),
           content: Text(
-            '账单的退款和图片也会一起删除；同步后对方手机上也会消失。删除后不可恢复。',
+            '账单的退款和图片也会一起删除；同步后对方手机上也会消失。',
             style: TextStyle(fontSize: 12, color: c.text2, height: 1.5),
           ),
           actions: [
@@ -1077,10 +1095,16 @@ class _HomePageState extends ConsumerState<HomePage>
     );
     if (ok != true || !mounted) return;
     try {
-      await ref.read(billRepositoryProvider).batchDeleteBills(ids);
+      final repo = ref.read(billRepositoryProvider);
+      await repo.batchDeleteBills(ids);
       if (!mounted) return;
       _exitSelection();
-      showAppSnack(context, '已删除 ${ids.length} 笔账单');
+      showAppSnack(
+        context,
+        '已删除 ${ids.length} 笔账单',
+        actionLabel: '撤销',
+        onAction: () => repo.restoreBills(ids),
+      );
     } catch (e) {
       if (mounted) showAppSnack(context, '批量删除失败：$e');
     }

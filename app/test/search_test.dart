@@ -114,7 +114,7 @@ void main() {
       DateTime? end,
       BillType? type,
     }) async {
-      final list = await repo.searchBills(query: q, start: start, end: end, type: type);
+      final list = filterBills(await repo.getAllItems(), await db.select(db.categories).get(), query: q, start: start, end: end, type: type);
       return {for (final it in list) it.bill.merchant};
     }
 
@@ -127,6 +127,9 @@ void main() {
     expect(await search('¥23.50'), {'星巴克咖啡'});
     expect(await search('8000'), {'本月工资'});
     expect(await search('不存在的词'), isEmpty);
+    expect(await search('下午茶 23.5'), {'星巴克咖啡'}, reason: '几个词分别在备注和金额里');
+    expect(await search('  超市   支付宝 '), {'超市采购'});
+    expect(await search('下午茶 支付宝'), isEmpty, reason: '每个词都要对得上');
 
     expect(await search('', type: BillType.expense), {'星巴克咖啡', '超市采购'});
     expect(await search('', type: BillType.income), {'本月工资'});

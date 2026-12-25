@@ -1022,7 +1022,9 @@ void main() {
       DateTime? end,
       BillType? type,
     }) async {
-      final list = await repo.searchBills(
+      final list = filterBills(
+        await repo.getAllItems(),
+        await db.select(db.categories).get(),
         query: q,
         start: start,
         end: end,

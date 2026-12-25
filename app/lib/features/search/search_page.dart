@@ -11,30 +11,18 @@ import '../../core/widgets/candy_widgets.dart';
 import '../../data/database/app_database.dart';
 import '../../data/database/tables.dart';
 import '../../data/providers.dart';
+import '../../data/repositories/bill_repository.dart';
 import '../../data/repositories/models.dart';
 import '../home/widgets/bill_card.dart';
 import '../image_viewer/fullscreen_image_viewer.dart';
 
-typedef SearchQueryArg = ({
-  String query,
-  DateTime? start,
-  DateTime? end,
-  BillType? type,
-});
-
-final searchBillsProvider = StreamProvider.autoDispose
-    .family<List<BillListItem>, SearchQueryArg>(
-      (ref, arg) => ref
-          .watch(billRepositoryProvider)
-          .watchSearchBills(
-            query: arg.query,
-            start: arg.start,
-            end: arg.end,
-            type: arg.type,
-          ),
-    );
+/// 整本账，搜索时只读一次，边输边在里面找；离开搜索页就放掉。
+final allBillItemsProvider = StreamProvider.autoDispose<List<BillListItem>>(
+  (ref) => ref.watch(billRepositoryProvider).watchAllItems(),
+);
 
 /// 搜索账单：按备注 / 商户 / 分类名 / 标签名 / 账户名 / 金额（23.5 匹配 ¥23.50），
+/// 几个词用空格隔开；
 /// 支持日期范围和收 / 支筛选；结果顶部显示笔数和支出、收入合计。
 class SearchPage extends ConsumerStatefulWidget {
   const SearchPage({super.key, this.initialQuery = ''});
@@ -52,6 +40,19 @@ class _SearchPageState extends ConsumerState<SearchPage> {
   DateTime? _start;
   DateTime? _end;
   bool _monthOnly = false;
+
+  /// 上次找的条件和结果：条件没变就不再找一遍。
+  Object? _foundFor;
+  List<BillListItem> _found = const [];
+  MonthSummary _foundSummary = summarizeBillItems(const []);
+
+  void _find(List<BillListItem> all, List<Category> categories, DateTime? start, DateTime? end) {
+    final arg = (all, categories, _query.trim(), start, end, _type);
+    if (arg == _foundFor) return;
+    _foundFor = arg;
+    _found = filterBills(all, categories, query: _query, start: start, end: end, type: _type);
+    _foundSummary = summarizeBillItems(_found);
+  }
 
   @override
   void dispose() {
@@ -134,12 +135,12 @@ class _SearchPageState extends ConsumerState<SearchPage> {
               _end!.day,
             ).add(const Duration(days: 1));
     }
-    final arg = (query: _query.trim(), start: start, end: end, type: _type);
-    final resultAsync = ref.watch(searchBillsProvider(arg));
-    final items = resultAsync.value ?? const <BillListItem>[];
-    final summary = summarizeBillItems(items);
+    final resultAsync = ref.watch(allBillItemsProvider);
     final categories =
         ref.watch(categoriesProvider).value ?? const <Category>[];
+    _find(resultAsync.value ?? const [], categories, start, end);
+    final items = _found;
+    final summary = _foundSummary;
     final byId = {for (final cat in categories) cat.id: cat};
     final hasDateFilter = _monthOnly || _start != null || _end != null;
 
@@ -189,7 +190,7 @@ class _SearchPageState extends ConsumerState<SearchPage> {
                               decoration: InputDecoration(
                                 isDense: true,
                                 border: InputBorder.none,
-                                hintText: '搜备注、商户、分类、标签、账户、金额…',
+                                hintText: '搜备注、商户、分类、金额，可用空格隔开几个词',
                                 hintStyle: TextStyle(
                                   fontSize: 11.5,
                                   fontWeight: FontWeight.w600,
@@ -296,7 +297,7 @@ class _SearchPageState extends ConsumerState<SearchPage> {
                   children: [
                     Expanded(
                       child: Text(
-                        '共 ${items.length} 笔',
+                        resultAsync.hasValue ? '共 ${items.length} 笔' : '正在读账单…',
                         key: const ValueKey('search-total-count'),
                         style: TextStyle(
                           fontSize: 11.5,

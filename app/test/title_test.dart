@@ -61,11 +61,11 @@ void main() {
 
     // 搜索按 title 命中也命中（商户仍可搜）。
     expect(
-      (await repo.searchBills(query: '生椰')).map((it) => it.bill.id),
+      filterBills(await repo.getAllItems(), await db.select(db.categories).get(), query: '生椰').map((it) => it.bill.id),
       [withTitle],
     );
     expect(
-      (await repo.searchBills(query: '星巴克')).map((it) => it.bill.id),
+      filterBills(await repo.getAllItems(), await db.select(db.categories).get(), query: '星巴克').map((it) => it.bill.id),
       [noTitle],
     );
   });

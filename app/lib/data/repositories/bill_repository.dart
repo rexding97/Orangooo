@@ -331,6 +331,60 @@ class BillRepository {
     );
   }
 
+  /// 撤销 [softDeleteBill] / [batchDeleteBills]，返回恢复了几笔。
+  ///
+  /// 跟着账单一起删的退款、图片、标签用的是同一个删除时间，照这个找回来；
+  /// 删账单之前就单独删掉的不动，标签本身已经删掉的也不再挂上。
+  Future<int> restoreBills(Iterable<int> billIds) => db.transaction(() async {
+    var restored = 0;
+    for (final id in billIds.toSet()) {
+      final bill = await (db.select(db.bills)..where((b) => b.id.equals(id))).getSingleOrNull();
+      final deletedAt = bill?.deletedAt;
+      if (bill == null || deletedAt == null) continue;
+      final now = DateTime.now();
+      final refunds = await (db.select(db.refunds)
+            ..where((r) => r.billId.equals(id) & r.deletedAt.equals(deletedAt)))
+          .get();
+      for (final r in refunds) {
+        await (db.update(db.refunds)..where((t) => t.id.equals(r.id))).write(
+          RefundsCompanion(deletedAt: const Value(null), updatedAt: Value(now), rev: Value(r.rev + 1)),
+        );
+      }
+      final attachments = await (db.select(db.attachments)
+            ..where(
+              (a) =>
+                  a.deletedAt.equals(deletedAt) &
+                  ((a.ownerType.equalsValue(AttachmentOwnerType.bill) & a.ownerId.equals(id)) |
+                      (a.ownerType.equalsValue(AttachmentOwnerType.refund) &
+                          a.ownerId.isIn([for (final r in refunds) r.id]))),
+            ))
+          .get();
+      for (final a in attachments) {
+        await (db.update(db.attachments)..where((t) => t.id.equals(a.id))).write(
+          AttachmentsCompanion(deletedAt: const Value(null), updatedAt: Value(now), rev: Value(a.rev + 1)),
+        );
+      }
+      final links = await (db.select(db.billTags).join([
+        innerJoin(db.tags, db.tags.id.equalsExp(db.billTags.tagId)),
+      ])
+            ..where(
+              db.billTags.billId.equals(id) & db.billTags.deletedAt.equals(deletedAt) & db.tags.deletedAt.isNull(),
+            ))
+          .get();
+      for (final row in links) {
+        final link = row.readTable(db.billTags);
+        await (db.update(db.billTags)..where((t) => t.id.equals(link.id))).write(
+          BillTagsCompanion(deletedAt: const Value(null), updatedAt: Value(now), rev: Value(link.rev + 1)),
+        );
+      }
+      await (db.update(db.bills)..where((b) => b.id.equals(id))).write(
+        BillsCompanion(deletedAt: const Value(null), updatedAt: Value(now), rev: Value(bill.rev + 1)),
+      );
+      restored++;
+    }
+    return restored;
+  });
+
   // ---------------------------------------------------------------------------
   // 批量编辑：都在同一个事务里完成，所有写入自动进入同步队列
   // ---------------------------------------------------------------------------
@@ -590,6 +644,16 @@ class BillRepository {
     return query.watch().map((rows) => rows.isNotEmpty).distinct();
   }
 
+  /// 最早一笔账单的时间；没有账单时为空。
+  Future<DateTime?> getFirstBillDate() async {
+    final first = db.bills.occurredAt.min();
+    final row = await (db.selectOnly(db.bills)
+          ..addColumns([first])
+          ..where(db.bills.deletedAt.isNull()))
+        .getSingle();
+    return row.read(first);
+  }
+
   Stream<List<Bill>> watchBills({
     DateTime? start,
     DateTime? end,
@@ -619,6 +683,11 @@ class BillRepository {
         .toList();
   }
 
+  /// 只取 [ids] 里的。太多时不筛：SQLite 一条语句最多带三万多个参数，
+  /// 而且那时差不多就是整张表，多读的几行后面用不上就是了。
+  Expression<bool> _among(Expression<int> column, List<int> ids) =>
+      ids.length > 10000 ? const Constant(true) : column.isIn(ids);
+
   Future<List<BillListItem>> _buildItems(List<Bill> bills) async {
     if (bills.isEmpty) return const [];
     final ids = bills.map((b) => b.id).toList();
@@ -630,7 +699,7 @@ class BillRepository {
     final attachmentsByBill = await _attachmentsByOwner(AttachmentOwnerType.bill, ids);
 
     final refunds = await (db.select(db.refunds)
-          ..where((r) => r.deletedAt.isNull() & r.billId.isIn(ids)))
+          ..where((r) => r.deletedAt.isNull() & _among(r.billId, ids)))
         .get();
     final refundedByBill = <int, int>{};
     for (final refund in refunds) {
@@ -695,94 +764,10 @@ class BillRepository {
     );
   }
 
-  int? _parseAmountQuery(String raw) {
-    var s = raw
-        .trim()
-        .replaceAll('¥', '')
-        .replaceAll('￥', '')
-        .replaceAll(',', '')
-        .replaceAll('，', '');
-    if (s.endsWith('元')) s = s.substring(0, s.length - 1);
-    s = s.trim();
-    if (!RegExp(r'^\d+(\.\d{0,2})?$').hasMatch(s)) return null;
-    return parseYuanToCents(s);
-  }
+  /// 整本账，搜索页和选原账单时一次读好，再用 [filterBills] 边输边找。
+  Future<List<BillListItem>> getAllItems() async => _buildItems(await getBills());
 
-  /// 搜索账单：按备注、商户、分类名、标签名、账户名、金额匹配；
-  /// 金额支持输入 `23.5` / `¥23.50` 匹配 ¥23.50。可按日期范围与收支类型过滤。
-  Future<List<BillListItem>> searchBills({
-    String query = '',
-    DateTime? start,
-    DateTime? end,
-    BillType? type,
-    int? memberId,
-    int? tagId,
-    int? accountId,
-  }) async {
-    var bills = await getBills(start: start, end: end, memberId: memberId);
-    if (type != null) bills = bills.where((b) => b.type == type).toList();
-    if (tagId != null) {
-      final allowed = await _billIdsHavingTag(tagId);
-      bills = bills.where((b) => allowed.contains(b.id)).toList();
-    }
-    bills = await _filterByAccount(bills, accountId);
-    final items = await _buildItems(bills);
-    final trimmed = query.trim();
-    if (trimmed.isEmpty) return items;
-    final lower = trimmed.toLowerCase();
-    final amountTarget = _parseAmountQuery(trimmed);
-    final categories = await db.select(db.categories).get();
-    final catName = {for (final c in categories) c.id: c.name.toLowerCase()};
-    return items.where((item) {
-      final b = item.bill;
-      if (b.title.toLowerCase().contains(lower)) return true;
-      if (b.note.toLowerCase().contains(lower)) return true;
-      if (b.merchant.toLowerCase().contains(lower)) return true;
-      if (b.account.toLowerCase().contains(lower)) return true;
-      if (item.member?.name.toLowerCase().contains(lower) ?? false) return true;
-      final cat = item.category;
-      if (cat != null) {
-        if (cat.name.toLowerCase().contains(lower)) return true;
-        if (cat.parentId != null && (catName[cat.parentId] ?? '').contains(lower)) {
-          return true;
-        }
-      }
-      for (final t in item.tags) {
-        if (t.name.toLowerCase().contains(lower)) return true;
-      }
-      if (amountTarget != null) {
-        if (b.amount == amountTarget ||
-            item.netAmountCents == amountTarget ||
-            item.netAmountCents.abs() == amountTarget) {
-          return true;
-        }
-      }
-      return false;
-    }).toList();
-  }
-
-  Stream<List<BillListItem>> watchSearchBills({
-    String query = '',
-    DateTime? start,
-    DateTime? end,
-    BillType? type,
-    int? memberId,
-    int? tagId,
-    int? accountId,
-  }) {
-    return watchWithTableUpdates(
-      db,
-      () => searchBills(
-        query: query,
-        start: start,
-        end: end,
-        type: type,
-        memberId: memberId,
-        tagId: tagId,
-        accountId: accountId,
-      ),
-    );
-  }
+  Stream<List<BillListItem>> watchAllItems() => watchWithTableUpdates(db, getAllItems);
 
   /// 标签筛选命中的账单 id：一级标签自动带上它的二级标签。
   Future<Set<int>> _billIdsHavingTag(int tagId) async {
@@ -810,11 +795,10 @@ class BillRepository {
   /// 账单详情（含退款及各自图片）。
   /// 报销管理：所有设置了「待报销 / 已报销」的账单（不限月份），按发生时间倒序。
   Future<List<BillListItem>> getReimbursementItems() async {
-    final all = await getBills();
-    final bills = all
-        .where((b) => b.reimburseStatus != ReimburseStatus.none)
-        .toList();
-    return _buildItems(bills);
+    final query = db.select(db.bills)
+      ..where((b) => b.deletedAt.isNull() & b.reimburseStatus.equalsValue(ReimburseStatus.none).not())
+      ..orderBy([(b) => OrderingTerm.desc(b.occurredAt), (b) => OrderingTerm.desc(b.id)]);
+    return _buildItems(await query.get());
   }
 
   Stream<List<BillListItem>> watchReimbursementItems() =>
@@ -917,7 +901,7 @@ class BillRepository {
       innerJoin(db.tags, db.tags.id.equalsExp(db.billTags.tagId)),
     ])
           ..where(
-            db.billTags.billId.isIn(billIds) &
+            _among(db.billTags.billId, billIds) &
                 db.billTags.deletedAt.isNull() &
                 db.tags.deletedAt.isNull(),
           ))
@@ -946,7 +930,7 @@ class BillRepository {
           ..where(
             (a) =>
                 a.ownerType.equalsValue(ownerType) &
-                a.ownerId.isIn(ownerIds) &
+                _among(a.ownerId, ownerIds) &
                 a.deletedAt.isNull(),
           )
           ..orderBy([
@@ -960,4 +944,66 @@ class BillRepository {
     }
     return result;
   }
+}
+
+int? _parseAmountQuery(String raw) {
+  var s = raw
+      .trim()
+      .replaceAll('¥', '')
+      .replaceAll('￥', '')
+      .replaceAll(',', '')
+      .replaceAll('，', '');
+  if (s.endsWith('元')) s = s.substring(0, s.length - 1);
+  s = s.trim();
+  if (!RegExp(r'^\d+(\.\d{0,2})?$').hasMatch(s)) return null;
+  return parseYuanToCents(s);
+}
+
+/// 在已经读好的 [items] 里找账单：按标题、备注、商户、分类名、标签名、账户名、成员名、金额匹配，
+/// 金额 `23.5` / `¥23.50` 都能对上 ¥23.50。空格隔开的几个词都要对得上，
+/// 不要求在同一个地方，比如「瑞幸 23.5」。[start] 含，[end] 不含。
+List<BillListItem> filterBills(
+  List<BillListItem> items,
+  List<Category> categories, {
+  String query = '',
+  DateTime? start,
+  DateTime? end,
+  BillType? type,
+}) {
+  final words = [
+    for (final w in query.trim().toLowerCase().split(RegExp(r'\s+')))
+      if (w.isNotEmpty) (text: w, amount: _parseAmountQuery(w)),
+  ];
+  if (words.isEmpty && start == null && end == null && type == null) return items;
+  final catName = {for (final c in categories) c.id: c.name.toLowerCase()};
+  // 分类、成员、标签、账户就那么几个，几万笔账单里反复出现，换成小写只做一次。
+  final lowered = <String, String>{};
+  String low(String s) => s.isEmpty ? '' : lowered[s] ??= s.toLowerCase();
+
+  bool hit(BillListItem item, String w, int? amount) {
+    final b = item.bill;
+    if (b.title.toLowerCase().contains(w)) return true;
+    if (b.note.isNotEmpty && b.note.toLowerCase().contains(w)) return true;
+    if (b.merchant.isNotEmpty && b.merchant.toLowerCase().contains(w)) return true;
+    if (low(b.account).contains(w)) return true;
+    if (low(item.member?.name ?? '').contains(w)) return true;
+    final cat = item.category;
+    if (cat != null) {
+      if (low(cat.name).contains(w)) return true;
+      if (cat.parentId != null && (catName[cat.parentId] ?? '').contains(w)) return true;
+    }
+    for (final t in item.tags) {
+      if (low(t.name).contains(w)) return true;
+    }
+    return amount != null && (b.amount == amount || item.netAmountCents.abs() == amount);
+  }
+
+  return [
+    for (final item in items)
+      if ((type == null || item.bill.type == type) &&
+          (start == null || !item.bill.occurredAt.isBefore(start)) &&
+          (end == null || item.bill.occurredAt.isBefore(end)) &&
+          words.every((w) => hit(item, w.text, w.amount)))
+        item,
+  ];
 }

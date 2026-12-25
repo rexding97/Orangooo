@@ -1,3 +1,5 @@
+import 'dart:math' as math;
+
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:go_router/go_router.dart';
 import 'package:material_ui/material_ui.dart';
@@ -106,9 +108,14 @@ class _StatsPageState extends ConsumerState<StatsPage> {
     final c = context.colors;
     final now = DateTime.now();
     final current = StatsPeriod.current(_period.mode, now);
-    final options = _period.mode == StatsMode.month
-        ? [for (var i = 0; i < 36; i++) current.shift(-i)]
-        : [for (var i = 0; i < 10; i++) current.shift(-i)];
+    // 列到最早那笔账单为止，至少一年。
+    final first = await ref.read(billRepositoryProvider).getFirstBillDate();
+    if (!mounted) return;
+    final years = first == null ? 0 : now.year - first.year;
+    final count = _period.mode == StatsMode.month
+        ? math.max(12, first == null ? 0 : years * 12 + now.month - first.month + 1)
+        : math.max(1, years + 1);
+    final options = [for (var i = 0; i < count; i++) current.shift(-i)];
     final picked = await showModalBottomSheet<StatsPeriod>(
       context: context,
       backgroundColor: c.surface,

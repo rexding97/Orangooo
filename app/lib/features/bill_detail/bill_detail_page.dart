@@ -137,9 +137,10 @@ class _BillDetailPageState extends ConsumerState<BillDetailPage> {
       );
       if (confirmed != true || !mounted) return;
       try {
-        await ref.read(billRepositoryProvider).softDeleteBill(widget.billId);
+        final repo = ref.read(billRepositoryProvider);
+        await repo.softDeleteBill(widget.billId);
         if (!mounted) return;
-        showAppSnack(context, '账单已删除');
+        showAppSnack(context, '账单已删除', actionLabel: '撤销', onAction: () => repo.restoreBills([widget.billId]));
         _back();
       } catch (e) {
         if (mounted) showAppSnack(context, '删除失败：$e');

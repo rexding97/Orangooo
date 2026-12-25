@@ -173,7 +173,7 @@ const _notActions = {
   // 悬浮团子和 App 之间传话
   'takeOpenCapture', 'returnToPreviousApp', 'reportCapture',
   // 撤销刚做的
-  'restoreAttachment',
+  'restoreAttachment', 'restoreBills',
   // 记完账顺带学的、看过就算的
   'markNoticesRead', 'markUpdateSeen', 'skipNewer',
   'learnFromSavedBill', 'learnFromSavedBillId', 'record', 'markConflictsSeen',

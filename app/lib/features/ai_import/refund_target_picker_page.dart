@@ -7,9 +7,11 @@ import '../../core/utils/money.dart';
 import '../../core/widgets/candy_widgets.dart';
 import '../../data/database/app_database.dart';
 import '../../data/providers.dart';
+import '../../data/repositories/bill_repository.dart';
 import '../../data/repositories/models.dart';
 import '../home/widgets/bill_card.dart';
 import '../search/search_page.dart';
+import 'refund_candidates.dart';
 
 /// 为 `refund_of == null` 的退款草稿选一笔已有账单。
 ///
@@ -21,11 +23,13 @@ class RefundTargetPickerPage extends ConsumerStatefulWidget {
     super.key,
     required this.amountCents,
     required this.title,
+    this.merchant = '',
     this.occurredAt,
   });
 
   final int amountCents;
   final String title;
+  final String merchant;
   final DateTime? occurredAt;
 
   @override
@@ -54,16 +58,20 @@ class _RefundTargetPickerPageState
   @override
   Widget build(BuildContext context) {
     final c = context.colors;
-    final resultAsync = ref.watch(
-      searchBillsProvider((
-        query: _query.trim(),
-        start: null,
-        end: null,
-        type: null,
-      )),
-    );
-    final items = resultAsync.value ?? const <BillListItem>[];
+    final resultAsync = ref.watch(allBillItemsProvider);
     final categories = ref.watch(categoriesProvider).value ?? const <Category>[];
+    final all = resultAsync.value ?? const <BillListItem>[];
+    final ranked = rankRefundTargets(
+      all,
+      amountCents: widget.amountCents,
+      names: [widget.title, widget.merchant],
+      at: widget.occurredAt,
+    );
+    final items = _query.trim().isNotEmpty
+        ? filterBills(all, categories, query: _query)
+        : [...ranked.likely, ...ranked.others];
+    // 自己搜的时候照搜到的来，不再分「可能」和「其他」。
+    final likely = _query.trim().isEmpty ? ranked.likely.length : 0;
     final byId = {for (final cat in categories) cat.id: cat};
     final title = widget.title.trim().isEmpty ? '退款草稿' : widget.title.trim();
 
@@ -188,7 +196,7 @@ class _RefundTargetPickerPageState
                   : items.isEmpty
                       ? Center(
                           child: Text(
-                            '没有找到匹配的账单',
+                            _query.trim().isEmpty ? '没有够退这么多的账单，可以跳过这笔' : '没有找到匹配的账单',
                             style: TextStyle(
                               fontSize: 12,
                               fontWeight: FontWeight.w600,
@@ -201,12 +209,38 @@ class _RefundTargetPickerPageState
                           itemCount: items.length,
                           itemBuilder: (context, index) {
                             final item = items[index];
-                            return BillCard(
+                            final card = BillCard(
                               key: ValueKey('ai-refund-pick-${item.bill.id}'),
+                              showDate: true,
                               item: item,
                               categoryPath: _categoryPath(item, byId),
                               onTap: () =>
                                   Navigator.of(context).pop(item.bill.id),
+                            );
+                            final header = likely == 0
+                                ? null
+                                : index == 0
+                                ? '可能是'
+                                : index == likely
+                                ? '其他账单'
+                                : null;
+                            if (header == null) return card;
+                            return Column(
+                              crossAxisAlignment: CrossAxisAlignment.start,
+                              children: [
+                                Padding(
+                                  padding: const EdgeInsets.fromLTRB(2, 2, 2, 6),
+                                  child: Text(
+                                    header,
+                                    style: TextStyle(
+                                      fontSize: 12,
+                                      fontWeight: FontWeight.w800,
+                                      color: c.text2,
+                                    ),
+                                  ),
+                                ),
+                                card,
+                              ],
                             );
                           },
                         ),

@@ -408,10 +408,19 @@ void main() {
       risk: 'L2',
       arguments: {'bill_ids': [b1]},
     ));
+    Future<Set<String>> tagsOf(int id) async =>
+        {for (final t in (await BillRepository(s.db).getBillDetail(id))!.tags) t.name};
+    await BillRepository(s.db).batchAddTags([b1], [
+      for (final t in await s.db.select(s.db.tags).get())
+        if (t.name == '下午茶') t.id,
+    ]);
+    final before = await tagsOf(b1);
+    expect(before, isNotEmpty);
     final delExec = await executor.execute(del);
     expect(await BillRepository(s.db).getBill(b1), isNull);
     await executor.undo(delExec.undo);
     expect(await BillRepository(s.db).getBill(b1), isNotNull);
+    expect(await tagsOf(b1), before, reason: '标签也要跟着回来');
 
     // 退款超过上限被拒；合法退款 → 撤销。
     final tooMuch = AgentAction(

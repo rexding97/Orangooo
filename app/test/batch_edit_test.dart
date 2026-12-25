@@ -207,14 +207,32 @@ void main() {
     expect(r2.reimbursedAmount, 0);
     expect(r2.reimbursedAt, isNull);
 
+    // 删账单之前就单独删掉的退款和标签，撤销时不能跟着回来（时间只存到秒，往前挪一点）。
+    final earlier = Value(DateTime.now().subtract(const Duration(minutes: 5)));
+    await (db.update(db.billTags)..where((bt) => bt.deletedAt.isNotNull())).write(BillTagsCompanion(deletedAt: earlier));
+    final gone = await RefundRepository(db).addRefund(billId: b1, amountCents: 50, occurredAt: DateTime(2026, 12, 19), reason: '记错了');
+    await (db.update(db.refunds)..where((r) => r.id.equals(gone)))
+        .write(RefundsCompanion(deletedAt: earlier));
+
     // 批量删除：账单、退款一起软删，未选中的 b3 保留；都会进同步队列。
     await billRepo.batchDeleteBills([b1, b2]);
     final bills = await db.select(db.bills).get();
     expect(bills.firstWhere((b) => b.id == b1).deletedAt, isNotNull);
     expect(bills.firstWhere((b) => b.id == b2).deletedAt, isNotNull);
     expect(bills.firstWhere((b) => b.id == b3).deletedAt, isNull);
-    final refunds = await db.select(db.refunds).get();
-    expect(refunds.single.deletedAt, isNotNull);
+    var refunds = await db.select(db.refunds).get();
+    expect(refunds.every((r) => r.deletedAt != null), isTrue);
+    expect(await _activeTagIds(db, b1), isEmpty);
+
+    // 撤销：账单、一起删的退款和标签都回来；多撤一次、没删过的不受影响。
+    expect(await billRepo.restoreBills([b1, b2, b3]), 2);
+    expect(await billRepo.restoreBills([b1, b2]), 0);
+    expect(await billRepo.getBill(b1), isNotNull);
+    expect(await billRepo.getBill(b2), isNotNull);
+    expect(await _activeTagIds(db, b1), {tagB});
+    expect(await _activeTagIds(db, b2), {tagA, tagB});
+    refunds = await db.select(db.refunds).get();
+    expect(refunds.where((r) => r.deletedAt == null).single.reason, '部分退');
   });
 
   testWidgets('主页多选批量编辑：长按进入、全选、加/去标签、改分类/账户/成员/报销、删除', (tester) async {
@@ -371,6 +389,10 @@ void main() {
     expect(find.text('账单C'), findsNothing);
     expect(find.text('账单A'), findsOneWidget);
     expect(find.text('账单B'), findsOneWidget);
+    // 删错了：点提示上的「撤销」就回来。
+    await tester.tap(find.text('撤销'));
+    await _settle(tester);
+    expect(find.text('账单C'), findsOneWidget);
     // 账单列表重新可见，页面不是 AddBillPage。
     expect(find.byType(AddBillPage), findsNothing);
   });

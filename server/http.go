@@ -36,6 +36,9 @@ type api struct {
 	joinLimiter     *attemptLimiter
 	passwordLimiter *attemptLimiter
 	trialLimiter    *attemptLimiter
+	// 以下只在有等级文件时用。
+	aiGate     *aiGate
+	trialSlots chan struct{}
 }
 
 // newAPIHandler builds the full HTTP handler (routes + auth + logging).
@@ -65,6 +68,11 @@ func newAPIHandlerWithPlan(store *Store, logger *log.Logger, ai *AIService, plan
 	if plan != nil {
 		// 对陌生人开放注册的服务，同一个来源一小时最多注册 10 个账号。
 		a.registerLimiter = newAttemptLimiter(10, time.Hour)
+		a.aiGate = newAIGate()
+		a.trialSlots = make(chan struct{}, aiTrialConcurrentRequests)
+		if ai != nil {
+			ai.requests = make(chan struct{}, aiHostedConcurrentRequests)
+		}
 		if plan.Trial != nil {
 			a.trialLimiter = newAttemptLimiter(plan.Trial.newDevicesPerIP(), 24*time.Hour)
 		}
@@ -89,18 +97,20 @@ func newAPIHandlerWithPlan(store *Store, logger *log.Logger, ai *AIService, plan
 	mux.HandleFunc("POST /v1/ledgers/leave", a.withAuth(a.handleRemoveLedger(a.store.LeaveLedger)))
 	mux.HandleFunc("POST /v1/sync/push", a.withLedger(a.handlePush))
 	mux.HandleFunc("GET /v1/sync/pull", a.withLedger(a.handlePull))
-	mux.HandleFunc("POST /v1/ai/complete", a.withLedger(a.withAIQuota(a.handleAIComplete)))
+	mux.HandleFunc("POST /v1/ai/complete", a.withLedger(a.handleAIComplete))
 	mux.HandleFunc("POST /v1/ai/ocr", a.withLedger(a.handleAIOCR))
 	// 没有账号的手机试用 AI。
 	mux.HandleFunc("GET /v1/trial", a.withTrial(a.handleTrialStatus))
 	mux.HandleFunc("POST /v1/trial/complete", a.withTrial(a.handleTrialComplete))
-	// 以下给 m48 及更早的 App 用。
-	mux.HandleFunc("POST /v1/ai/recognize", a.withLedger(a.withAIQuota(a.handleAIRecognize)))
-	mux.HandleFunc("POST /v1/ai/recognize_text", a.withLedger(a.withAIQuota(a.handleAIRecognizeText)))
-	mux.HandleFunc("POST /v1/ai/chat", a.withLedger(a.withAIQuota(a.handleAIChat)))
-	mux.HandleFunc("POST /v1/ai/rule-propose", a.withLedger(a.withAIQuota(a.handleAIRulePropose)))
-	mux.HandleFunc("POST /v1/ai/agent", a.withLedger(a.withAIQuota(a.handleAIAgent)))
-	mux.HandleFunc("POST /v1/ai/reflect", a.withLedger(a.withAIQuota(a.handleAIReflect)))
+	// 以下给 m48 及更早的 App 用。对外开放的服务不提供：它们不走额度。
+	if plan == nil {
+		mux.HandleFunc("POST /v1/ai/recognize", a.withLedger(a.handleAIRecognize))
+		mux.HandleFunc("POST /v1/ai/recognize_text", a.withLedger(a.handleAIRecognizeText))
+		mux.HandleFunc("POST /v1/ai/chat", a.withLedger(a.handleAIChat))
+		mux.HandleFunc("POST /v1/ai/rule-propose", a.withLedger(a.handleAIRulePropose))
+		mux.HandleFunc("POST /v1/ai/agent", a.withLedger(a.handleAIAgent))
+		mux.HandleFunc("POST /v1/ai/reflect", a.withLedger(a.handleAIReflect))
+	}
 
 	mux.HandleFunc("PUT /v1/blobs/{sha}", a.withLedger(a.handleBlobPut(false)))
 	mux.HandleFunc("PUT /v1/blobs/{sha}/thumb", a.withLedger(a.handleBlobPut(true)))

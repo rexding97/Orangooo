@@ -157,6 +157,7 @@ class ServerAiModel implements AiModel {
         statusCode: status,
       ),
       403 when code == 'trial_unknown_app' => error('这个版本不能用免费试用了，请更新 App', code),
+      403 when code == 'ai_unknown_app' => error('这个版本不能用这台服务器的 AI 了，请更新 App', code),
       429 when code == 'trial_used_up' => error('免费试用用完了。登录账号，或填自己的 AI 就能接着用；手动记账不受影响。', code),
       429 when code == 'trial_busy' => error('今天免费试用的人太多，明天再来。登录账号或填自己的 AI 可以马上用。', code),
       404 => AiImportException('服务器版本太旧，请先更新家里的服务器', code: 'not_supported', statusCode: status),

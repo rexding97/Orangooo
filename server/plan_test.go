@@ -74,6 +74,8 @@ func TestLoadPlan(t *testing.T) {
 		{DefaultTier: "x", Tiers: map[string]Tier{"normal": {Name: "普通"}}},
 		{DefaultTier: "normal", Tiers: map[string]Tier{"normal": {}}},
 		{DefaultTier: "normal", Tiers: map[string]Tier{"normal": {Name: "普通", StorageMB: -1}}},
+		{DefaultTier: "normal", Tiers: map[string]Tier{"normal": {Name: "普通", AITokensPerDayTotal: -1}}},
+		{DefaultTier: "normal", Tiers: map[string]Tier{"normal": {Name: "普通", AITokensPerDay: 1, AIShared: true, AITokensPerDayTotal: 2}}},
 		{DefaultTier: "normal", DonateURL: "http://x", Tiers: map[string]Tier{"normal": {Name: "普通"}}},
 	}
 	for i, p := range bad {
@@ -108,6 +110,7 @@ func TestNoPlanMeansNoLimits(t *testing.T) {
 }
 
 func TestAIQuotaSharedAndPerUser(t *testing.T) {
+	allowTestPrompt(t)
 	chat := &fakeChat{fn: func(ctx context.Context, _, _ string) (string, error) {
 		addTokens(ctx, 150)
 		return `{}`, nil
@@ -124,7 +127,7 @@ func TestAIQuotaSharedAndPerUser(t *testing.T) {
 		t.Fatalf("没有这个用户应报错: %v", err)
 	}
 	ask := func(token string) (int, string) {
-		status, raw := postJSON(t, srv.Client(), srv.URL+"/v1/ai/complete", token, AICompleteRequest{System: "a", User: "b"})
+		status, raw := postJSON(t, srv.Client(), srv.URL+"/v1/ai/complete", token, AICompleteRequest{System: testTrialPrompt, User: "b"})
 		var e ErrorResponse
 		_ = json.Unmarshal(raw, &e)
 		return status, e.Error

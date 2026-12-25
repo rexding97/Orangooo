@@ -22,9 +22,12 @@ const (
 	maxAIRequestBytes       = maxAIImages*maxAIImageBytes + 8*1024*1024
 	aiRequestTimeout        = 90 * time.Second
 	aiMaxConcurrentRequests = 2
-	aiOCRParallelism        = 4
-	defaultDeepSeekBaseURL  = "https://api.deepseek.com"
-	defaultDeepSeekModel    = "deepseek-chat"
+	// 对外开放的服务同时处理几个，登录用户和试用各算各的。
+	aiHostedConcurrentRequests = 8
+	aiTrialConcurrentRequests  = 4
+	aiOCRParallelism           = 4
+	defaultDeepSeekBaseURL     = "https://api.deepseek.com"
+	defaultDeepSeekModel       = "deepseek-chat"
 )
 
 type AIConfig struct {
@@ -275,13 +278,22 @@ func (c *deepseekChat) Complete(ctx context.Context, systemPrompt, userPrompt st
 	req.Header.Set("Accept", "application/json")
 	req.Header.Set("Authorization", "Bearer "+c.apiKey)
 
+	// 问到一半人走了或等超时了，模型那边照样收费，但用量报不回来：按发出去的内容粗算。
+	// 不算的话，每次都赶在回答之前断开就能一直白用。
+	interrupted := func() {
+		if ctx.Err() != nil {
+			addTokens(ctx, int64(len(body))/3)
+		}
+	}
 	resp, err := c.client.Do(req)
 	if err != nil {
+		interrupted()
 		return "", err
 	}
 	defer resp.Body.Close()
 	respBody, err := io.ReadAll(io.LimitReader(resp.Body, 8<<20))
 	if err != nil {
+		interrupted()
 		return "", err
 	}
 	if resp.StatusCode < 200 || resp.StatusCode >= 300 {

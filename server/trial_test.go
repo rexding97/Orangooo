@@ -170,7 +170,7 @@ func TestTrialOnlyForwardsAppPrompts(t *testing.T) {
 	if code, _ := post(device, AICompleteRequest{System: testTrialPrompt, User: " "}); code != http.StatusBadRequest {
 		t.Fatalf("空内容: %d", code)
 	}
-	if code, e := post(device, AICompleteRequest{System: testTrialPrompt, User: strings.Repeat("a", maxTrialBytes)}); code != http.StatusRequestEntityTooLarge || e != "too_large" {
+	if code, e := post(device, AICompleteRequest{System: testTrialPrompt, User: strings.Repeat("a", maxHostedAIBytes)}); code != http.StatusRequestEntityTooLarge || e != "too_large" {
 		t.Fatalf("太长: %d %s", code, e)
 	}
 	for _, bad := range []string{"", "abc", strings.Repeat("g", 64)} {

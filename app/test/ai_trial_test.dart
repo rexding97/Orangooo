@@ -130,6 +130,16 @@ void main() {
     expect(s.requests, isEmpty);
   });
 
+  test('登录的服务器不认这个版本的提示词：让人更新 App', () async {
+    final s = await serve(403, {'error': 'ai_unknown_app'});
+    final model = ServerAiModel(baseUrl: s.url, token: 'signed-in');
+    addTearDown(model.close);
+    await expectLater(
+      model.complete('s', 'u'),
+      throwsA(isA<AiImportException>().having((e) => e.message, 'message', contains('更新 App'))),
+    );
+  });
+
   test('用完、当天名额满、没开放：各有说法', () async {
     for (final (status, error, code, text) in [
       (429, 'trial_used_up', 'trial_used_up', '用完了'),

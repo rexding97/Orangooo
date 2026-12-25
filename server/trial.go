@@ -2,7 +2,7 @@ package main
 
 // 试用：没有账号的手机装好 App 就能用几次 AI。只有等级文件里写了 trial 才开放。
 //
-// 接口不用登录，所以不能照 /v1/ai/complete 那样什么都转发，否则等于送人一个免费大模型：
+// 接口不用登录，不能什么都转发，否则等于送人一个免费大模型：
 // 系统提示词必须是 App 自带的（trial_prompts.txt），每部手机、每天全站、每个来源各有上限。
 
 import (
@@ -28,7 +28,6 @@ type Trial struct {
 const (
 	trialDeviceHeader = "X-Trial-Device"
 	trialScope        = "trial"
-	maxTrialBytes     = 192 << 10
 )
 
 //go:embed trial_prompts.txt
@@ -107,7 +106,7 @@ func (a *api) handleTrialComplete(w http.ResponseWriter, r *http.Request, device
 		a.logger.Printf("time=%s msg=trial_complete in=%d result=%s duration=%s",
 			start.UTC().Format(time.RFC3339Nano), len(req.User), status, time.Since(start).Round(time.Millisecond))
 	}()
-	if err := decodeJSONBody(w, r, &req, maxTrialBytes); err != nil {
+	if err := decodeJSONBody(w, r, &req, maxHostedAIBytes); err != nil {
 		var tooLarge *http.MaxBytesError
 		if errors.As(err, &tooLarge) {
 			status = "too_large"
@@ -135,16 +134,22 @@ func (a *api) handleTrialComplete(w http.ResponseWriter, r *http.Request, device
 		refuse(http.StatusTooManyRequests, "trial_used_up")
 		return
 	}
-	if a.store.AIUsage(planDay(start), trialScope) >= trial.TokensPerDay {
-		refuse(http.StatusTooManyRequests, "trial_busy")
+	if !a.aiReady(w) {
+		status = "unavailable"
 		return
 	}
-	ctx, release, ok := a.acquireAI(w, r)
+	// 试用有自己的名额，来多少人都占不到登录用户的。
+	ctx, release, ok := a.acquireAI(w, r, trialScope+":"+device, a.trialSlots)
 	if !ok {
 		status = "unavailable"
 		return
 	}
 	defer release()
+	limits := []aiLimit{{trialScope, trial.TokensPerDay}}
+	if !a.aiQuotaLeft(limits) {
+		refuse(http.StatusTooManyRequests, "trial_busy")
+		return
+	}
 	if !known && !a.trialLimiter.Allow(networkOf(requestClientIP(r))) {
 		refuse(http.StatusTooManyRequests, "trial_busy")
 		return
@@ -162,14 +167,11 @@ func (a *api) handleTrialComplete(w http.ResponseWriter, r *http.Request, device
 	meter := &tokenMeter{}
 	content, err := a.ai.chat.Complete(withTokenMeter(ctx, meter), req.System, req.User)
 	tokens := meter.used.Load()
-	if tokens > 0 {
-		if err := a.store.AddAIUsage(planDay(time.Now()), trialScope, tokens); err != nil {
-			a.logger.Printf("time=%s msg=ai_usage_error", time.Now().UTC().Format(time.RFC3339Nano))
-		}
-	}
+	a.recordAIUsage(limits, tokens)
 	if err != nil {
-		// 模型没答上来又没花钱（比如上游断了），这次不算；已经发出去、人先走了的要算。
-		if tokens == 0 && r.Context().Err() == nil {
+		// 模型没答上来又没花钱（比如上游断了），或者是服务器自己等超时了，这次不算；
+		// 已经发出去、人先走了的要算。
+		if r.Context().Err() == nil && (tokens == 0 || ctx.Err() != nil) {
 			a.store.ReturnTrial(device)
 		}
 		status = "llm_failed"

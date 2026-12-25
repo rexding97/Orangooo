@@ -198,7 +198,7 @@
 
 m49 起，提示词、上下文拼装、脱敏和结果检查都在 App 的 `app/lib/ai/brain/`，家庭服务器和自己的 AI 渠道用同一份。服务器只做转发：
 
-- `POST /v1/ai/complete`：`{"system":"…","user":"…"}` → `{"content":"模型原文","model":"…","elapsed_ms":1}`。需要登录；请求最大 1MB；和其他 AI 接口共用并发与 90 秒超时；日志只记长度和耗时。
+- `POST /v1/ai/complete`：`{"system":"…","user":"…"}` → `{"content":"模型原文","model":"…","elapsed_ms":1}`。需要登录；请求最大 1MB；和其他 AI 接口共用并发与 90 秒超时；日志只记账号名、长度和耗时。带了等级文件的公开服务器只转发 App 自带的提示词、最大 192 KB，并关闭第 1–10 节的老接口，见 [自托管](self-hosting.md)。
 - `POST /v1/ai/ocr`：multipart `images`（最多 30 张）→ `{"texts":["…"]}`。只在手机认不出文字时用，不经过模型，图片用完即删。
 
 第 1–10 节里的 `/v1/ai/recognize*`、`/agent`、`/chat`、`/rule-propose`、`/reflect` 留给 m48 及更早的 App，不再加新功能。`app/test/fixtures/ai_brain_golden.json` 由搬家前的服务端代码生成，用来保证两边一致。

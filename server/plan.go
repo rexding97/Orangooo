@@ -24,6 +24,9 @@ type Tier struct {
 	AITokensPerDay int64 `json:"ai_tokens_per_day"`
 	// AIShared 为 true 时，这个等级的所有用户合用一份额度；否则每人一份。
 	AIShared bool `json:"ai_shared"`
+	// AITokensPerDayTotal 是这个等级所有人加起来每天的上限，和每人一份的额度同时生效；
+	// 账号可以注册很多个，只限每个人就管不住总花费。
+	AITokensPerDayTotal int64 `json:"ai_tokens_per_day_total,omitempty"`
 	// StorageMB 是每人名下账本的图片空间上限。
 	StorageMB int64 `json:"storage_mb"`
 }
@@ -78,8 +81,11 @@ func (p *Plan) validate() error {
 		if strings.TrimSpace(key) == "" || strings.TrimSpace(t.Name) == "" {
 			return errors.New("plan file: every tier needs a key and a name")
 		}
-		if t.AITokensPerDay < 0 || t.StorageMB < 0 {
+		if t.AITokensPerDay < 0 || t.AITokensPerDayTotal < 0 || t.StorageMB < 0 {
 			return fmt.Errorf("plan file: tier %q has a negative limit", key)
+		}
+		if t.AIShared && t.AITokensPerDayTotal > 0 {
+			return fmt.Errorf("plan file: tier %q is already shared, ai_tokens_per_day_total is not needed", key)
 		}
 	}
 	if u := strings.TrimSpace(p.DonateURL); u != "" && !strings.HasPrefix(u, "https://") {
@@ -119,6 +125,50 @@ func aiScope(tierKey string, tier Tier, userID int64) string {
 	return fmt.Sprintf("user:%d", userID)
 }
 
+// aiLimit 是一份额度：用量记在 scope 名下，到 limit 为止。
+type aiLimit struct {
+	scope string
+	limit int64
+}
+
+// aiLimitsOf 返回这个用户同时受哪几份额度限制；没有上限的不列，也不记账。
+func (a *api) aiLimitsOf(userID int64) []aiLimit {
+	if a.plan == nil {
+		return nil
+	}
+	key, tier := a.plan.tierOf(a.store.UserTier(userID))
+	var out []aiLimit
+	if tier.AITokensPerDay > 0 {
+		out = append(out, aiLimit{aiScope(key, tier, userID), tier.AITokensPerDay})
+	}
+	if tier.AITokensPerDayTotal > 0 {
+		out = append(out, aiLimit{"tier:" + key, tier.AITokensPerDayTotal})
+	}
+	return out
+}
+
+func (a *api) aiQuotaLeft(limits []aiLimit) bool {
+	day := planDay(time.Now())
+	for _, l := range limits {
+		if a.store.AIUsage(day, l.scope) >= l.limit {
+			return false
+		}
+	}
+	return true
+}
+
+func (a *api) recordAIUsage(limits []aiLimit, tokens int64) {
+	if tokens <= 0 {
+		return
+	}
+	day := planDay(time.Now())
+	for _, l := range limits {
+		if err := a.store.AddAIUsage(day, l.scope, tokens); err != nil {
+			a.logger.Printf("time=%s msg=ai_usage_error", time.Now().UTC().Format(time.RFC3339Nano))
+		}
+	}
+}
+
 // tokenMeter 跟着一次请求走，模型每答一次就把用掉的额度记进来。
 type tokenMeter struct{ used atomic.Int64 }
 
@@ -131,36 +181,6 @@ func withTokenMeter(ctx context.Context, m *tokenMeter) context.Context {
 func addTokens(ctx context.Context, n int64) {
 	if m, _ := ctx.Value(tokenMeterKey{}).(*tokenMeter); m != nil && n > 0 {
 		m.used.Add(n)
-	}
-}
-
-// withAIQuota 包在所有会调用模型的接口外面：额度用完直接拒绝，用了多少事后记账。
-// 额度是先查后记，同时进来的几个请求可能一起超出一点，不影响大局。
-func (a *api) withAIQuota(next http.HandlerFunc) http.HandlerFunc {
-	if a.plan == nil {
-		return next
-	}
-	return func(w http.ResponseWriter, r *http.Request) {
-		auth := authFromRequest(r)
-		key, tier := a.plan.tierOf(a.store.UserTier(auth.User.ID))
-		if tier.AITokensPerDay <= 0 {
-			next(w, r)
-			return
-		}
-		scope := aiScope(key, tier, auth.User.ID)
-		if a.store.AIUsage(planDay(time.Now()), scope) >= tier.AITokensPerDay {
-			writeError(w, http.StatusTooManyRequests, "ai_quota_exceeded")
-			return
-		}
-		meter := &tokenMeter{}
-		defer func() {
-			if n := meter.used.Load(); n > 0 {
-				if err := a.store.AddAIUsage(planDay(time.Now()), scope, n); err != nil {
-					a.logger.Printf("time=%s msg=ai_usage_error", time.Now().UTC().Format(time.RFC3339Nano))
-				}
-			}
-		}()
-		next(w, r.WithContext(withTokenMeter(r.Context(), meter)))
 	}
 }
 

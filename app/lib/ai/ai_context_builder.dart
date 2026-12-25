@@ -17,10 +17,9 @@ const _maxHints = 8;
 /// （截图 OCR 文字 / 用户的话）相似的几条历史账单 hints。
 /// 「AI 记忆」关掉、或 [relevantTo] 为空时不带任何历史账单。
 ///
-/// 这里都是原文，由 `ai_brain.dart` 发送前统一遮挡；[privateWords] 只给遮挡用，不会写进提示词。
+/// 这里都是原文，由 `ai_brain.dart` 发送前统一遮挡；账本里的遮挡词只给遮挡用，不会写进提示词。
 Future<Map<String, dynamic>> buildAiImportContext(
   AppDatabase db, {
-  required List<String> privateWords,
   DateTime? now,
   String? myMemberUuid,
   String? ownerUsername,
@@ -123,6 +122,9 @@ Future<Map<String, dynamic>> buildAiImportContext(
       .get();
   final owner = (ownerUsername ?? '').trim();
   final prefs = AiPreferencesRepository(db);
+  final privateWords = ledgerRows.isEmpty
+      ? const <String>[]
+      : await prefs.privateWords(ledgerRows.first.id);
   final memoryOn = ledgerRows.isEmpty ||
       (await prefs.readProfile(ledgerId: ledgerRows.first.id, owner: owner)).memoryOn;
 

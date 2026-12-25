@@ -5,7 +5,7 @@ import '../../ai/ai_channel.dart';
 import '../../ai/ai_context_builder.dart';
 import '../../ai/ai_import_models.dart';
 import '../../ai/ai_preferences.dart';
-import '../../ai/ai_private_words.dart';
+import 'ai_ledger_sections.dart';
 import '../../ai/ai_reflection.dart';
 import '../../ai/ai_rule_service.dart';
 import '../../core/theme/app_colors.dart';
@@ -42,6 +42,7 @@ class _AiSettingsPageState extends ConsumerState<AiSettingsPage> {
   List<AiMemoryData> _memories = const [];
   bool _teaching = false;
   bool _reflectOn = true;
+  String _ledgerName = '';
   AiReflectionStatus? _reflectStatus;
   bool _showAll = false;
 
@@ -67,14 +68,16 @@ class _AiSettingsPageState extends ConsumerState<AiSettingsPage> {
     final profile = await _repo.readProfile(ledgerId: ledger.id, owner: owner);
     final rules = await _repo.listRules(ledgerId: ledger.id, owner: owner, includeDisabled: true);
     final memories = await _repo.listMemories(ledgerId: ledger.id, owner: owner);
+    final reflectOn = await ref.read(aiReflectionProvider.notifier).enabled();
     if (!mounted) return;
+    _ledgerName = ledger.name;
     setState(() {
       _ledgerId = ledger.id;
       _owner = owner;
       _profile = profile;
       _rules = rules;
       _memories = memories;
-      _reflectOn = ref.read(aiReflectionProvider.notifier).enabled;
+      _reflectOn = reflectOn;
       _reflectStatus = AiReflectionStatus.load(ref.read(sharedPreferencesProvider));
       _loading = false;
     });
@@ -151,7 +154,6 @@ class _AiSettingsPageState extends ConsumerState<AiSettingsPage> {
       final proposal = await const AiRuleProposeService().propose(
         context: await buildAiImportContext(
           ref.read(appDatabaseProvider),
-          privateWords: AiPrivateWords.load(ref.read(sharedPreferencesProvider)),
           myMemberUuid: ref.read(ledgerIdentityProvider).memberUuid,
           ownerUsername: _owner,
         ),
@@ -420,6 +422,14 @@ class _AiSettingsPageState extends ConsumerState<AiSettingsPage> {
           : ListView(
               padding: const EdgeInsets.fromLTRB(16, 4, 16, 32),
               children: [
+                Padding(
+                  padding: const EdgeInsets.only(left: 4, top: 4),
+                  child: Text(
+                    '这些都存在「$_ledgerName」这本账里。',
+                    key: const ValueKey('ai-habit-scope'),
+                    style: TextStyle(fontSize: 12, color: c.text2),
+                  ),
+                ),
                 aiSettingsSection(c, '备注写多细', [
                   SizedBox(
                     width: double.infinity,
@@ -549,6 +559,8 @@ class _AiSettingsPageState extends ConsumerState<AiSettingsPage> {
                       ),
                     ),
                 ]),
+                PrivateWordsSection(ledgerId: _ledgerId),
+                const AgentLogsSection(),
                 const SizedBox(height: 12),
                 Text(
                   '发给 AI 的文字会先遮住手机号、卡号、单号和门牌号。只有手机认不出文字时，图片才会传到你登录的服务器识别，不会发给模型服务商。',

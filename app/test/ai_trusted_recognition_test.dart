@@ -6,7 +6,6 @@ import 'package:chengtuan_ledger/ai/brain/ai_brain.dart';
 import 'package:chengtuan_ledger/ai/brain/ai_model.dart';
 import 'package:chengtuan_ledger/ai/brain/amount_check.dart';
 import 'package:flutter_test/flutter_test.dart';
-import 'package:shared_preferences/shared_preferences.dart';
 
 /// 记下收到的内容，照给定的草稿回答。
 class _Model implements AiModel {
@@ -120,10 +119,6 @@ void main() {
   });
 
   test('遮挡词：去空白、去重、不收单个字', () async {
-    SharedPreferences.setMockInitialValues({});
-    final prefs = await SharedPreferences.getInstance();
-    expect(AiPrivateWords.load(prefs), isEmpty);
-    expect(await AiPrivateWords.save(prefs, [' 翡翠城 ', '翡翠城', '王', '']), ['翡翠城']);
-    expect(AiPrivateWords.load(prefs), ['翡翠城']);
+    expect(AiPrivateWords.clean([' 翡翠城 ', '翡翠城', '王', '']), ['翡翠城']);
   });
 }

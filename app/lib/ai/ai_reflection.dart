@@ -16,7 +16,6 @@ import 'ai_channel.dart';
 import 'ai_context_builder.dart';
 import 'brain/ai_brain.dart';
 import 'ai_preferences.dart';
-import 'ai_private_words.dart';
 import 'ai_rule_service.dart';
 import 'ai_server.dart';
 
@@ -235,18 +234,39 @@ class AiReflectionController extends Notifier<bool> {
 
   SharedPreferences get _prefs => ref.read(sharedPreferencesProvider);
 
-  bool get enabled => _prefs.getBool(enabledKey) ?? true;
-  Future<void> setEnabled(bool value) => _prefs.setBool(enabledKey, value);
+  /// 开关跟着账本里的「我」走；这本账里没设过时，沿用这部手机以前的设置。
+  Future<bool> enabled() async {
+    final (repo, ledgerId, owner) = await _mine();
+    return await repo.reflectOn(ledgerId: ledgerId, owner: owner) ??
+        _prefs.getBool(enabledKey) ??
+        true;
+  }
+
+  Future<void> setEnabled(bool value) async {
+    final (repo, ledgerId, owner) = await _mine();
+    await repo.setReflectOn(ledgerId: ledgerId, owner: owner, on: value);
+  }
+
+  Future<(AiPreferencesRepository, int, String)> _mine() async {
+    await ref.read(syncServiceProvider).init();
+    final ledger = await ref.read(ledgerRepositoryProvider).getDefaultLedger();
+    return (
+      AiPreferencesRepository(ref.read(appDatabaseProvider)),
+      ledger.id,
+      ref.read(ledgerIdentityProvider).ownerKey,
+    );
+  }
 
   /// 打开 / 回到 App 时调用；今天做过、开关关着、刚失败过都直接跳过，出错不打扰用户。
   Future<void> runDaily() async {
-    if (state || !enabled) return;
+    if (state) return;
     final now = DateTime.now();
     final today = '${now.year}-${now.month}-${now.day}';
     if (_prefs.getString(_lastDayKey) == today) return;
     if (_lastAttempt != null && now.difference(_lastAttempt!) < _retryAfter) return;
     _lastAttempt = now;
     try {
+      if (!await enabled()) return;
       // 今天的账可能还在改，只看昨天及以前的。
       await _run(before: DateTime(now.year, now.month, now.day));
       await _prefs.setString(_lastDayKey, today);
@@ -290,7 +310,6 @@ class AiReflectionController extends Notifier<bool> {
 
       final context = await buildAiImportContext(
         db,
-        privateWords: AiPrivateWords.load(_prefs),
         myMemberUuid: identity.memberUuid,
         ownerUsername: owner,
         forAssistant: true,

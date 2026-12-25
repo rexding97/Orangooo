@@ -85,7 +85,6 @@ void main() {
 
     final ctx = await buildAiImportContext(
       db,
-      privateWords: const [],
       now: DateTime(2026, 12, 19, 10, 30),
       myMemberUuid: me.uuid,
     );
@@ -116,7 +115,7 @@ void main() {
     expect(ctx['hints'], isEmpty, reason: '不知道这次的内容就不带历史账单');
 
     Future<List<Map<String, dynamic>>> hintsFor(String text) async =>
-        ((await buildAiImportContext(db, privateWords: const [], myMemberUuid: me.uuid, relevantTo: text))['hints'] as List)
+        ((await buildAiImportContext(db, myMemberUuid: me.uuid, relevantTo: text))['hints'] as List)
             .cast<Map<String, dynamic>>();
     // OCR 把店名断开也能对上；不相干的账单一条都不带。
     final one = (await hintsFor('付款给 商户 42\n实付 23.50')).where((h) => h['title'] == '标题42').single;

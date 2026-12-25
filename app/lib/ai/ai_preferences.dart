@@ -4,6 +4,7 @@ import 'package:drift/drift.dart';
 import 'package:uuid/uuid.dart';
 
 import '../data/database/app_database.dart';
+import 'ai_private_words.dart';
 import 'ai_relevance.dart';
 
 /// 备注详细程度：简单 / 标准 / 详细。
@@ -766,6 +767,7 @@ class AiPreferencesRepository {
           ..where((m) =>
               m.ledgerId.equals(ledgerId) &
               m.deletedAt.isNull() &
+              m.kind.equals('merchant') &
               m.state.equals('active') &
               (m.ownerUsername.equals(owner) | m.ownerUsername.equals('')))
           ..orderBy([
@@ -980,9 +982,107 @@ class AiPreferencesRepository {
     final now = _now();
     await db.customStatement(
       'UPDATE ai_memories SET deleted_at = ?, updated_at = ?, rev = rev + 1 '
-      'WHERE ledger_id = ? AND owner_username = ? AND deleted_at IS NULL',
+      "WHERE ledger_id = ? AND owner_username = ? AND kind = 'merchant' AND deleted_at IS NULL",
       [_epochSeconds(now), _epochSeconds(now), ledgerId, owner],
     );
+    db.markTablesUpdated([db.aiMemories]);
+  }
+
+  // ---------------------------------------------------------------------------
+  // 遮挡词、每天总结开关
+  //
+  // 都借用 ai_memories 表存，这样跟着账本同步，又不用改同步格式（改了的话新旧版本
+  // 混用时会对不上）。旧版 App 只看 kind = merchant、state = active、归自己的记忆，
+  // 这些它看不到，也不会发给 AI。
+
+  /// 全家共用的内容记在这个名下。用户名和成员编号里都不会有 #。
+  static const sharedOwner = '#ledger';
+  static const _wordKind = 'private_word';
+  static const _settingKind = 'setting';
+  static const _reflectKey = '#reflect';
+
+  Future<List<AiMemory>> _extras(int ledgerId, String owner, String kind) =>
+      (db.select(db.aiMemories)
+            ..where((m) =>
+                m.ledgerId.equals(ledgerId) &
+                m.ownerUsername.equals(owner) &
+                m.kind.equals(kind) &
+                m.deletedAt.isNull())
+            ..orderBy([(m) => OrderingTerm.asc(m.createdAt), (m) => OrderingTerm.asc(m.id)]))
+          .get();
+
+  Future<void> _addExtra(int ledgerId, String owner, String kind, String key, String value) {
+    final now = _now();
+    return db.into(db.aiMemories).insert(
+          AiMemoriesCompanion.insert(
+            uuid: _uuid.v4(),
+            createdAt: now,
+            updatedAt: now,
+            deviceId: Value(db.deviceId),
+            rev: const Value(1),
+            ledgerId: ledgerId,
+            ownerUsername: Value(owner),
+            merchantKey: key,
+            kind: Value(kind),
+            valueJson: Value(value),
+            state: const Value('hidden'),
+          ),
+        );
+  }
+
+  /// 全家共用的遮挡词（家人姓名、小区名等），发给 AI 之前换成代号。
+  Future<List<String>> privateWords(int ledgerId) async => {
+        for (final r in await _extras(ledgerId, sharedOwner, _wordKind)) r.merchantKey,
+      }.take(AiPrivateWords.maxCount).toList();
+
+  /// 改成 [words]；返回实际存下的（去空白、去重，太短太长的不收）。
+  Future<List<String>> savePrivateWords(int ledgerId, Iterable<String> words) async {
+    final clean = AiPrivateWords.clean(words);
+    final rows = await _extras(ledgerId, sharedOwner, _wordKind);
+    final have = {for (final r in rows) r.merchantKey};
+    final now = _epochSeconds(_now());
+    await db.transaction(() async {
+      for (final r in rows.where((r) => !clean.contains(r.merchantKey))) {
+        await db.customStatement(
+          'UPDATE ai_memories SET deleted_at = ?, updated_at = ?, rev = rev + 1 WHERE uuid = ?',
+          [now, now, r.uuid],
+        );
+      }
+      for (final w in clean.where((w) => !have.contains(w))) {
+        await _addExtra(ledgerId, sharedOwner, _wordKind, w, '{}');
+      }
+    });
+    db.markTablesUpdated([db.aiMemories]);
+    return clean;
+  }
+
+  /// 「每天总结我的修改」开没开；这本账里没设过返回 null。
+  Future<bool?> reflectOn({required int ledgerId, required String owner}) async {
+    final rows = await _extras(ledgerId, owner, _settingKind);
+    final mine = rows.where((r) => r.merchantKey == _reflectKey).toList()
+      ..sort((a, b) => b.updatedAt.compareTo(a.updatedAt));
+    return mine.isEmpty ? null : _decodeMap(mine.first.valueJson)['on'] != false;
+  }
+
+  Future<void> setReflectOn({
+    required int ledgerId,
+    required String owner,
+    required bool on,
+  }) async {
+    final value = jsonEncode({'on': on});
+    final rows = (await _extras(ledgerId, owner, _settingKind))
+        .where((r) => r.merchantKey == _reflectKey)
+        .toList();
+    if (rows.isEmpty) {
+      await _addExtra(ledgerId, owner, _settingKind, _reflectKey, value);
+    } else {
+      for (final r in rows) {
+        await db.customStatement(
+          'UPDATE ai_memories SET value_json = ?, updated_at = ?, rev = rev + 1 WHERE uuid = ?',
+          [value, _epochSeconds(_now()), r.uuid],
+        );
+      }
+    }
     db.markTablesUpdated([db.aiMemories]);
   }
 

@@ -45,7 +45,7 @@ void main() {
     final db = AppDatabase(NativeDatabase.memory(), deviceId: 'real-ai');
     addTearDown(db.close);
     await seedIfNeeded(db);
-    final context = await buildAiImportContext(db, privateWords: const []);
+    final context = await buildAiImportContext(db);
     final members = (input['members'] as List).cast<String>();
     context
       ..['mode'] = 'single'

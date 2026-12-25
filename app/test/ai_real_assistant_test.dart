@@ -40,7 +40,7 @@ class _Chat {
     // ignore: avoid_print
     print('\n用户：$text');
     messages.add({'role': 'user', 'content': text});
-    final context = await buildAiImportContext(db, privateWords: const [], forAssistant: true, relevantTo: text);
+    final context = await buildAiImportContext(db, forAssistant: true, relevantTo: text);
     final observations = <Map<String, dynamic>>[];
     var last = '';
     for (var round = 0; round < 8; round++) {

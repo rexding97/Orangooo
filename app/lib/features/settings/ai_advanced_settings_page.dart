@@ -1,25 +1,21 @@
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:material_ui/material_ui.dart';
 
-import '../../ai/agent_actions.dart';
 import '../../ai/ai_channel.dart';
 import '../../ai/ai_context_builder.dart';
 import '../../ai/ai_draft_resolver.dart';
 import '../../ai/ai_import_api.dart';
 import '../../ai/ai_import_models.dart';
-import '../../ai/ai_private_words.dart';
 import '../../ai/brain/ai_brain.dart';
 import '../../ai/ai_providers.dart';
 import '../../core/theme/app_colors.dart';
-import '../../core/theme/app_tints.dart';
 import '../../core/theme/theme_controller.dart';
-import '../../data/database/app_database.dart';
 import '../../data/ledgers/ledger_providers.dart';
 import '../../data/providers.dart';
 import '../../sync/sync_providers.dart';
 import 'ai_server_gate.dart';
 
-/// AI 渠道：用服务器的还是自己的，对所有账本生效；另有测试和这本账的助手操作日志。
+/// AI 渠道：用服务器的还是自己的，只存这部手机，对所有账本生效；另有测试。
 class AiAdvancedSettingsPage extends ConsumerStatefulWidget {
   const AiAdvancedSettingsPage({super.key});
 
@@ -27,31 +23,14 @@ class AiAdvancedSettingsPage extends ConsumerStatefulWidget {
   ConsumerState<AiAdvancedSettingsPage> createState() => _AiAdvancedSettingsPageState();
 }
 
-const _actionLabels = {
-  'bill.update': '修改账单',
-  'bill.batch_update': '批量修改账单',
-  'bill.delete': '删除账单',
-  'refund.create': '记退款',
-  'reimburse.update': '修改报销',
-  'budget.set': '设置预算',
-  'settings.default_account': '修改默认账户',
-  'memory.add': '记住规则',
-  'memory.remove': '忘掉规则',
-  'prompt.set': '修改我的要求',
-  'config.update': '调整账本配置',
-};
-
 class _AiAdvancedSettingsPageState extends ConsumerState<AiAdvancedSettingsPage> {
   final _baseUrl = TextEditingController();
   final _apiKey = TextEditingController();
   final _model = TextEditingController();
   final _testText = TextEditingController();
-  final _word = TextEditingController();
-  late List<String> _words = AiPrivateWords.load(ref.read(sharedPreferencesProvider));
 
   bool _loading = true;
   String _owner = '';
-  List<AiActionLog> _logs = const [];
   AiChannelSettings _channel = const AiChannelSettings();
   bool _busy = false;
   bool _testing = false;
@@ -69,7 +48,6 @@ class _AiAdvancedSettingsPageState extends ConsumerState<AiAdvancedSettingsPage>
     _apiKey.dispose();
     _model.dispose();
     _testText.dispose();
-    _word.dispose();
     super.dispose();
   }
 
@@ -77,13 +55,10 @@ class _AiAdvancedSettingsPageState extends ConsumerState<AiAdvancedSettingsPage>
     await ref.read(syncServiceProvider).init();
     final owner = ref.read(ledgerIdentityProvider).ownerKey;
     final prefs = ref.read(sharedPreferencesProvider);
-    final db = ref.read(appDatabaseProvider);
     final channel = AiChannelSettings.load(prefs);
-    final logs = await AgentActionExecutor(db, prefs: prefs).recentLogs(limit: 20);
     if (!mounted) return;
     setState(() {
       _owner = owner;
-      _logs = logs;
       _channel = channel;
       _baseUrl.text = channel.baseUrl;
       _apiKey.text = channel.apiKey;
@@ -97,40 +72,6 @@ class _AiAdvancedSettingsPageState extends ConsumerState<AiAdvancedSettingsPage>
     ScaffoldMessenger.of(context)
       ..hideCurrentSnackBar()
       ..showSnackBar(SnackBar(content: Text(text)));
-  }
-
-  Future<void> _addWords() async {
-    // 一次可以粘贴好几个。
-    final added = [
-      for (final w in _word.text.split(RegExp(r'[,，、;；\n]')))
-        if (w.trim().isNotEmpty) w.trim(),
-    ];
-    if (added.isEmpty) return;
-    final saved = await AiPrivateWords.save(ref.read(sharedPreferencesProvider), [
-      ..._words,
-      ...added,
-    ]);
-    if (!mounted) return;
-    final rejected = added.where((w) => !saved.contains(w)).toList();
-    setState(() {
-      _words = saved;
-      _word.text = rejected.join('、');
-    });
-    if (rejected.isNotEmpty) {
-      _snack(
-        saved.length >= AiPrivateWords.maxCount
-            ? '最多 ${AiPrivateWords.maxCount} 个'
-            : '每个词 2～${AiPrivateWords.maxLength} 个字',
-      );
-  }
-  }
-
-  Future<void> _removeWord(String word) async {
-    final saved = await AiPrivateWords.save(
-      ref.read(sharedPreferencesProvider),
-      _words.where((w) => w != word),
-    );
-    if (mounted) setState(() => _words = saved);
   }
 
   AiChannelSettings _channelFromFields() => AiChannelSettings(
@@ -210,7 +151,6 @@ class _AiAdvancedSettingsPageState extends ConsumerState<AiAdvancedSettingsPage>
       if (!channel.isCustom && server == null) return;
       final context = await buildAiImportContext(
         db,
-              privateWords: AiPrivateWords.load(ref.read(sharedPreferencesProvider)),
         myMemberUuid: myMemberUuid,
         ownerUsername: _owner,
         relevantTo: text,
@@ -286,7 +226,7 @@ class _AiAdvancedSettingsPageState extends ConsumerState<AiAdvancedSettingsPage>
           : ListView(
               padding: const EdgeInsets.fromLTRB(16, 4, 16, 32),
               children: [
-                aiSettingsSection(c, '用哪个 AI（所有账本都一样）', [
+                aiSettingsSection(c, '用哪个 AI · 这部手机上所有账本都一样', [
                   SegmentedButton<String>(
                     key: const ValueKey('ai-channel-mode'),
                     segments: const [
@@ -299,7 +239,7 @@ class _AiAdvancedSettingsPageState extends ConsumerState<AiAdvancedSettingsPage>
                   const SizedBox(height: 8),
                   Text(
                     custom
-                        ? '图片在手机本地 OCR，脱敏后的文字直接发给你自己的 OpenAI 兼容渠道；API Key 只存本机，不同步。'
+                        ? '文字遮挡后直接发给你自己的 OpenAI 兼容渠道。密钥只存这部手机，换手机要重填。'
                         : '登录账号后用服务器上配置的 AI，和账本用哪种同步方式无关。图片在手机本地 OCR，只上传脱敏文字；本地认不出文字时才把图片传到你登录的服务器识别。',
                     style: TextStyle(fontSize: 12, color: c.text2, height: 1.45),
                   ),
@@ -341,45 +281,6 @@ class _AiAdvancedSettingsPageState extends ConsumerState<AiAdvancedSettingsPage>
                     ],
                   ),
                 ]),
-                aiSettingsSection(c, '遮挡词', [
-                  Text('发给 AI 前换成代号，只存本机。', style: TextStyle(fontSize: 12, color: c.text2)),
-                  if (_words.isNotEmpty) ...[
-                    const SizedBox(height: 8),
-                    Wrap(
-                      spacing: 6,
-                      runSpacing: 2,
-                      children: [
-                        for (final w in _words)
-                          InputChip(
-                            key: ValueKey('ai-private-word-$w'),
-                            label: Text(w),
-                            deleteButtonTooltipMessage: '删除',
-                            onDeleted: () => _removeWord(w),
-                          ),
-                      ],
-                    ),
-                  ],
-                  const SizedBox(height: 4),
-                  Row(
-                    crossAxisAlignment: CrossAxisAlignment.end,
-                    children: [
-                      Expanded(
-                        child: TextField(
-                          key: const ValueKey('ai-private-word-field'),
-                          controller: _word,
-                          decoration: const InputDecoration(hintText: '小区名、公司名'),
-                          onSubmitted: (_) => _addWords(),
-                        ),
-                      ),
-                      const SizedBox(width: 8),
-                      FilledButton(
-                        key: const ValueKey('ai-private-word-add'),
-                        onPressed: _addWords,
-                        child: const Text('添加'),
-                      ),
-                    ],
-                  ),
-                ]),
                 aiSettingsSection(c, '测试一下', [
                   TextField(
                     key: const ValueKey('ai-test-text'),
@@ -413,53 +314,6 @@ class _AiAdvancedSettingsPageState extends ConsumerState<AiAdvancedSettingsPage>
                         _testResult,
                         key: const ValueKey('ai-test-result'),
                         style: TextStyle(fontSize: 12.5, color: c.text, height: 1.5),
-                      ),
-                    ),
-                ]),
-                aiSettingsSection(c, '助手在当前账本里最近的修改', [
-                  if (_logs.isEmpty)
-                    Text('还没有助手修改记录。助手改单、删除、退款、预算等操作都会记录在这里。',
-                        style: TextStyle(fontSize: 12, color: c.text2)),
-                  for (final log in _logs)
-                    Padding(
-                      padding: const EdgeInsets.only(bottom: 6),
-                      child: Row(
-                        crossAxisAlignment: CrossAxisAlignment.start,
-                        children: [
-                          Icon(
-                            log.status == 'done'
-                                ? Icons.check_circle_outline_rounded
-                                : (log.status == 'undone'
-                                    ? Icons.undo_rounded
-                                    : (log.status == 'failed'
-                                        ? Icons.error_outline_rounded
-                                        : Icons.pending_actions_rounded)),
-                            size: 16,
-                            color: log.status == 'failed' ? c.dangerInk : c.text2,
-                          ),
-                          const SizedBox(width: 6),
-                          Expanded(
-                            child: Column(
-                              crossAxisAlignment: CrossAxisAlignment.start,
-                              children: [
-                                Text(
-                                  '${_actionLabels[log.name] ?? log.name} · ${switch (log.status) {
-                                    'done' => '已执行',
-                                    'undone' => '已撤销',
-                                    'failed' => '失败',
-                                    'pending' => '待确认',
-                                    _ => log.status,
-                                  }}',
-                                  style: TextStyle(fontSize: 12, fontWeight: FontWeight.w700, color: c.text),
-                                ),
-                                Text(
-                                  '${log.createdAt.toString().split('.').first}${log.error.isEmpty ? '' : ' · ${log.error}'}',
-                                  style: TextStyle(fontSize: 11, color: log.error.isEmpty ? c.text2 : c.dangerInk),
-                                ),
-                              ],
-                            ),
-                          ),
-                        ],
                       ),
                     ),
                 ]),

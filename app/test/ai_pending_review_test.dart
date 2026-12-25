@@ -11,7 +11,7 @@ import 'package:path/path.dart' as p;
 import 'package:shared_preferences/shared_preferences.dart';
 import 'package:chengtuan_ledger/ai/ai_draft_store.dart';
 import 'package:chengtuan_ledger/ai/ai_import_job.dart';
-import 'package:chengtuan_ledger/ai/ai_private_words.dart';
+import 'package:chengtuan_ledger/ai/ai_preferences.dart';
 import 'package:chengtuan_ledger/ai/brain/amount_check.dart';
 import 'package:chengtuan_ledger/ai/local_ocr_service.dart';
 import 'package:chengtuan_ledger/app.dart';
@@ -348,23 +348,27 @@ void main() {
     expect(tester.takeException(), isNull);
   });
 
-  testWidgets('自定义遮挡词：一次加几个，太短的不收，能删', (tester) async {
+  testWidgets('遮挡词在「AI 记账习惯」里，存进账本：一次加几个，太短的不收，能删', (tester) async {
     final app = await _app(tester);
-    app.container.read(appRouterProvider).push(AppRoutes.settingsAiChannel);
+    app.container.read(appRouterProvider).push(AppRoutes.settingsAi);
     await _App.settle(tester);
     await tester.scrollUntilVisible(_key('ai-private-word-field'), 200, scrollable: find.byType(Scrollable).last);
     await tester.enterText(_key('ai-private-word-field'), '示例花园、甲，示例公司');
     await tester.ensureVisible(_key('ai-private-word-add'));
     await tester.tap(_key('ai-private-word-add'));
     await _App.settle(tester);
-    expect(AiPrivateWords.load(app.prefs), ['示例花园', '示例公司']);
+    Future<List<String>?> words() => tester.runAsync(() async {
+      final ledger = (await app.db.select(app.db.ledgers).get()).first;
+      return AiPreferencesRepository(app.db).privateWords(ledger.id);
+    });
+    expect(await words(), ['示例花园', '示例公司']);
     expect(tester.widget<TextField>(_key('ai-private-word-field')).controller!.text, '甲');
     await tester.ensureVisible(_key('ai-private-word-示例花园'));
     await tester.tap(
       find.descendant(of: _key('ai-private-word-示例花园'), matching: find.byTooltip('删除')),
     );
     await _App.settle(tester);
-    expect(AiPrivateWords.load(app.prefs), ['示例公司']);
+    expect(await words(), ['示例公司']);
   });
 
   testWidgets('发给 AI 的内容：遮住的地方高亮，其他照原样', (tester) async {

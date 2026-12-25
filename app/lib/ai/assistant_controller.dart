@@ -19,7 +19,6 @@ import 'ai_draft_resolver.dart';
 import 'ai_duplicate_checker.dart';
 import 'ai_import_job.dart';
 import 'ai_import_models.dart';
-import 'ai_private_words.dart';
 import 'ai_server.dart';
 import 'ai_reflection.dart';
 import 'assistant_api.dart';
@@ -395,7 +394,6 @@ class AssistantController extends Notifier<List<AssistantMessage>> {
       final identity = ref.read(ledgerIdentityProvider);
       final context = await buildAiImportContext(
         db,
-        privateWords: AiPrivateWords.load(ref.read(sharedPreferencesProvider)),
         myMemberUuid: identity.memberUuid,
         ownerUsername: identity.ownerKey,
         relevantTo: _recentUserText(reply, userText),

@@ -262,6 +262,39 @@ void main() {
     expect(e.fake.forgotten, ['瑞幸打下午茶']);
   });
 
+  test('遮挡词和总结开关存在账本里：遮挡词全家共用，开关各人各的，都不算「记住的店」', () async {
+    final e = await _env();
+    expect(await e.repo.savePrivateWords(e.ledgerId, [' 翡翠城 ', '示例公司', '王']), ['翡翠城', '示例公司']);
+    expect(await e.repo.savePrivateWords(e.ledgerId, ['示例公司', '示例小区']), ['示例公司', '示例小区']);
+    expect(await e.repo.privateWords(e.ledgerId), ['示例公司', '示例小区']);
+    // 谁登录都一样；识别时自动带上，只给遮挡用。
+    for (final owner in ['mia', 'leo']) {
+      final ctx = await buildAiImportContext(e.db, ownerUsername: owner);
+      expect(ctx['private_words'], ['示例公司', '示例小区']);
+    }
+
+    expect(await e.repo.reflectOn(ledgerId: e.ledgerId, owner: 'mia'), isNull);
+    await e.repo.setReflectOn(ledgerId: e.ledgerId, owner: 'mia', on: false);
+    expect(await e.repo.reflectOn(ledgerId: e.ledgerId, owner: 'mia'), isFalse);
+    expect(await e.repo.reflectOn(ledgerId: e.ledgerId, owner: 'leo'), isNull);
+    await e.repo.setReflectOn(ledgerId: e.ledgerId, owner: 'mia', on: true);
+    expect(await e.repo.reflectOn(ledgerId: e.ledgerId, owner: 'mia'), isTrue);
+
+    // 旧版 App 只认 kind = merchant、state = active 的记忆：这些它看不到，「全部忘掉」也不会删。
+    final rows = await e.db.select(e.db.aiMemories).get();
+    expect(rows.where((r) => r.deletedAt == null).map((r) => (r.kind, r.state)).toSet(), {
+      ('private_word', 'hidden'),
+      ('setting', 'hidden'),
+    });
+    for (final owner in ['', 'mia']) {
+      expect(await e.repo.listMemories(ledgerId: e.ledgerId, owner: owner), isEmpty);
+      await e.repo.clearMemories(ledgerId: e.ledgerId, owner: owner);
+    }
+    await e.repo.clearMemories(ledgerId: e.ledgerId, owner: AiPreferencesRepository.sharedOwner);
+    expect(await e.repo.privateWords(e.ledgerId), ['示例公司', '示例小区']);
+    expect(await e.repo.reflectOn(ledgerId: e.ledgerId, owner: 'mia'), isTrue);
+  });
+
   test('规则由 AI 自己判断：手机只负责把对得上的规则带过去，不再改 AI 填好的结果', () async {
     final e = await _env();
     await e.repo.saveRule(
@@ -269,7 +302,7 @@ void main() {
       owner: '',
       data: const AiRuleData(text: '小岛CAFE都用支付宝', keywords: ['小岛CAFE'], account: '支付宝'),
     );
-    final ctx = await buildAiImportContext(e.db, privateWords: const [], relevantTo: '小岛 CAFE手冲·甜品（一号店） 付款方式 零钱');
+    final ctx = await buildAiImportContext(e.db, relevantTo: '小岛 CAFE手冲·甜品（一号店） 付款方式 零钱');
     expect(((ctx['ai'] as Map)['rules'] as List).single['account'], '支付宝');
     // AI 看到截图写着零钱，按微信填，就以 AI 的为准。
     final d = (await resolveAiDrafts(e.db, const [
@@ -299,7 +332,7 @@ void main() {
       categoryPath: '餐饮/奶茶',
     );
     Future<Map<String, dynamic>> ai(String text, {bool assistant = false}) async =>
-        (await buildAiImportContext(e.db, privateWords: const [], relevantTo: text, forAssistant: assistant))['ai']
+        (await buildAiImportContext(e.db, relevantTo: text, forAssistant: assistant))['ai']
             as Map<String, dynamic>;
     final tea = await ai('喜 茶 实付 19');
     expect(tea['custom_focus'], '标题带上口味');

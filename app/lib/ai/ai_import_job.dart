@@ -17,7 +17,6 @@ import 'ai_draft_store.dart';
 import 'ai_image_preparer.dart';
 import 'ai_import_api.dart';
 import 'ai_import_models.dart';
-import 'ai_private_words.dart';
 import 'ai_server.dart';
 import 'brain/ai_brain.dart';
 import 'brain/amount_check.dart';
@@ -610,7 +609,6 @@ class AiJobsController extends Notifier<List<AiJob>> {
       // 2) 组装 context（分类/标签/账户/成员/hints + 模式 + AI 偏好/规则/记忆）。
       final contextMap = await buildAiImportContext(
         ref.read(appDatabaseProvider),
-        privateWords: AiPrivateWords.load(ref.read(sharedPreferencesProvider)),
         myMemberUuid: identity.memberUuid,
         ownerUsername: identity.ownerKey,
         relevantTo: localTexts?.join('\n'),

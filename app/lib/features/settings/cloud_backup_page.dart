@@ -108,6 +108,8 @@ class _CloudBackupPageState extends ConsumerState<CloudBackupPage> {
       final dav = _typed('').dav();
       try {
         if (await dav.list('') == null) throw const WebDavException(WebDavProblem.notFound);
+        // 能看到目录不等于能存文件，现在就试一次，别等到备份时才报错。
+        await dav.checkWritable();
         final used = await dav.get('${CloudBackup.root}/key.check') != null;
         if (!mounted) return;
         setState(() {

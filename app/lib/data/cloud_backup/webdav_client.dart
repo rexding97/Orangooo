@@ -2,13 +2,26 @@ import 'dart:convert';
 import 'dart:io';
 import 'dart:typed_data';
 
-enum WebDavProblem { network, auth, notFound, full, busy, server }
+enum WebDavProblem { network, auth, notFound, readOnly, full, busy, server }
 
 class WebDavException implements Exception {
-  const WebDavException(this.problem, [this.status = 0]);
+  const WebDavException(this.problem, [this.status = 0, this.method = '']);
 
   final WebDavProblem problem;
   final int status;
+
+  /// 出错时在做的动作（WebDAV 的方法名），没有就是空的。
+  final String method;
+
+  String get _doing => switch (method) {
+    'PROPFIND' => '看目录时',
+    'GET' => '下载时',
+    'PUT' => '上传时',
+    'MKCOL' => '建文件夹时',
+    'MOVE' => '改名时',
+    'DELETE' => '删旧文件时',
+    _ => '',
+  };
 
   /// 给用户看的说明。
   String get message => switch (problem) {
@@ -17,7 +30,8 @@ class WebDavException implements Exception {
     WebDavProblem.notFound => '网盘上没有这个位置，检查一下地址',
     WebDavProblem.full => '网盘空间不够了',
     WebDavProblem.busy => '网盘暂时限速了，过一会儿会接着传',
-    WebDavProblem.server => '网盘出错了（$status）',
+    WebDavProblem.readOnly => '这个位置不能存文件（$status）。地址要填到网盘里一个能写入的文件夹，比如在后面加上 /文件夹名/，并确认这个账号能写入',
+    WebDavProblem.server => '网盘出错了（${_doing.isEmpty ? '' : '$_doing，'}$status）',
   };
 
   @override
@@ -81,13 +95,17 @@ class WebDavClient {
     }
     final status = response.statusCode;
     if (ok.contains(status) || also.contains(status)) return (status, bytes.takeBytes());
+    // 能看不能写：很多 NAS 的 WebDAV 根目录只是共享文件夹的列表，或者账号只有只读权限。
+    final writing = method == 'PUT' || method == 'MKCOL';
     throw WebDavException(switch (status) {
-      401 || 403 => WebDavProblem.auth,
+      401 => WebDavProblem.auth,
+      403 || 405 when writing => WebDavProblem.readOnly,
+      403 => WebDavProblem.auth,
       404 || 409 => WebDavProblem.notFound,
       507 => WebDavProblem.full,
       429 || 503 => WebDavProblem.busy,
       _ => WebDavProblem.server,
-    }, status);
+    }, status, method);
   }
 
   /// 建目录，上级没有的一起建；已经有了不算错。
@@ -138,14 +156,42 @@ class WebDavClient {
   Future<void> put(String path, List<int> bytes) =>
       _send('PUT', path, body: bytes, headers: const {'Content-Type': 'application/octet-stream'});
 
+  /// 这个位置能不能存文件：传一个小文件再删掉。不能就抛出原因。
+  Future<void> checkWritable() async {
+    const probe = '.orangooo-write-test';
+    await put(probe, utf8.encode('orangooo'));
+    try {
+      await delete(probe);
+    } on WebDavException {
+      // 删不掉不影响备份，留着也只是一个 8 字节的小文件。
+    }
+  }
+
+  bool _noMove = false;
+
   /// 先传到临时名字再改名：传到一半断了，不会留下一个看着正常的坏文件。
+  /// 有的网盘不支持改名，那就直接传到正式名字（内容有校验，坏文件恢复时认得出来）。
   Future<void> putSafely(String path, List<int> bytes) async {
-    await put('$path.part', bytes);
-    await _send(
-      'MOVE',
-      '$path.part',
-      headers: {'Destination': _uri(path).toString(), 'Overwrite': 'T'},
-    );
+    if (!_noMove) {
+      await put('$path.part', bytes);
+      try {
+        await _send(
+          'MOVE',
+          '$path.part',
+          headers: {'Destination': _uri(path).toString(), 'Overwrite': 'T'},
+        );
+        return;
+      } on WebDavException catch (e) {
+        if (e.problem != WebDavProblem.server && e.problem != WebDavProblem.auth) rethrow;
+        _noMove = true;
+        try {
+          await delete('$path.part');
+        } on WebDavException {
+          // 临时文件删不掉就留着，不算备份失败。
+        }
+      }
+    }
+    await put(path, bytes);
   }
 
   Future<void> delete(String path) => _send('DELETE', path, also: const {404});

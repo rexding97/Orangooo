@@ -228,6 +228,38 @@ void main() {
     expect(server.count('PUT', 'blobs/o/') - before, 2, reason: '传过的两张不重传');
   });
 
+  test('网盘不支持改名就直接传；这个位置不能写入时说清楚', () async {
+    final a = await _Phone.create(tmp, 'a');
+    await a.bill('早饭', 1200);
+    server.fail = (m, path) => m == 'MOVE' ? 405 : null;
+    final state = await cloud().backup(db: a.db, mediaStore: a.store);
+    expect(state.lastError, '');
+    expect(server.files.keys.where((k) => k.contains('/snapshots/')), hasLength(1));
+    expect(server.files.keys.where((k) => k.endsWith('.part')), isEmpty);
+    expect(await cloud().ledgers(), hasLength(1));
+
+    // 只能看不能写（比如地址填的是 NAS 的根目录）。
+    server.fail = (m, path) => m == 'PUT' || m == 'MKCOL' ? 405 : null;
+    final dav = WebDavClient(baseUrl: server.url, username: 'u', password: 'p');
+    addTearDown(dav.close);
+    expect(await dav.list(''), isNotNull);
+    await expectLater(
+      dav.checkWritable(),
+      throwsA(
+        isA<WebDavException>()
+            .having((e) => e.problem, 'problem', WebDavProblem.readOnly)
+            .having((e) => e.message, 'message', allOf(contains('405'), contains('文件夹'))),
+      ),
+    );
+    server.fail = (m, path) => m == 'DELETE' ? 500 : null;
+    await dav.checkWritable();
+    server.fail = (m, path) => m == 'PROPFIND' ? 500 : null;
+    await expectLater(
+      dav.list(''),
+      throwsA(isA<WebDavException>().having((e) => e.message, 'message', '网盘出错了（看目录时，500）')),
+    );
+  });
+
   // 对着真的 WebDAV 服务跑一遍，平时不跑：
   //   CLOUD_BACKUP_DAV=http://127.0.0.1:58765/ CLOUD_BACKUP_DAV_USER=u CLOUD_BACKUP_DAV_PASSWORD=p \
   //     flutter test test/cloud_backup_test.dart

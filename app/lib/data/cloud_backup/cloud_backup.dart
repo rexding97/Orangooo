@@ -258,8 +258,13 @@ class CloudBackup {
           'info',
         ),
       );
-      for (final old in expired(await dav.list('$dir/snapshots') ?? const [])) {
-        await dav.delete('$dir/snapshots/$old');
+      // 清理旧的账单数据文件；清不掉不算这次备份失败，下次再清。
+      try {
+        for (final old in expired(await dav.list('$dir/snapshots') ?? const [])) {
+          await dav.delete('$dir/snapshots/$old');
+        }
+      } on WebDavException {
+        // 留着旧文件没有坏处。
       }
       return state
         ..lastOk = now ?? DateTime.now()

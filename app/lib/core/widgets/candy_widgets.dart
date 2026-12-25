@@ -449,6 +449,8 @@ void showAppSnack(
                 onTap: onAction,
                 child: text,
               ),
+        // 带按钮的提示默认不会自己消失，会一直盖着底部。
+        persist: false,
         action: onAction == null
             ? null
             : SnackBarAction(

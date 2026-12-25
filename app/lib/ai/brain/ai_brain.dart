@@ -8,6 +8,17 @@ import 'user_prompts.dart';
 
 /// 所有 AI 能力的入口。用家里的服务器还是自己的渠道，只是换一个 [AiModel]。
 
+/// App 会发出去的全部系统提示词。免费试用时服务器只认这些，改了要更新 `server/trial_prompts.txt`。
+final Set<String> shippedSystemPrompts = {
+  for (final base in const [
+    recognizeSystemPrompt,
+    ruleProposeSystemPrompt,
+    reflectSystemPrompt,
+    assistantSystemPrompt,
+    '$assistantSystemPrompt$importSystemPrompt',
+  ]) ...[base, '$base$privacyPromptNote'],
+};
+
 /// 所有发给 AI 的内容都从这里出去：遮住身份信息，回答一到手就换回原文，后面的代码只见到真名。
 Future<({Map<String, dynamic> out, String sent})> _ask(
   AiModel model,
@@ -17,7 +28,9 @@ Future<({Map<String, dynamic> out, String sent})> _ask(
 ) async {
   final mask = PrivacyMask.of(context);
   final user = buildPrompt(mask);
-  final raw = await model.complete(mask.used ? '$system$privacyPromptNote' : system, user);
+  final sentSystem = mask.used ? '$system$privacyPromptNote' : system;
+  assert(shippedSystemPrompts.contains(sentSystem), '新的系统提示词要加进 shippedSystemPrompts');
+  final raw = await model.complete(sentSystem, user);
   return (out: mask.restore(decodeModelJson(raw)) as Map<String, dynamic>, sent: user);
 }
 

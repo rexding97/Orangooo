@@ -303,10 +303,18 @@ func (s *Store) initSchema() error {
 			WHERE deleted_at IS NOT NULL
 			AND (SELECT COUNT(*) FROM ledger_past_members p WHERE p.ledger_id = ledgers.id) = 1`,
 	}
+	// v8：没有账号的手机试用过几次 AI。device 是手机标识的摘要。
+	v8 := []string{
+		`CREATE TABLE IF NOT EXISTS trial_devices (
+			device TEXT PRIMARY KEY,
+			used INTEGER NOT NULL DEFAULT 0,
+			first_day TEXT NOT NULL
+		)`,
+	}
 	for _, m := range []struct {
 		version int
 		stmts   []string
-	}{{1, baseline}, {2, v2}, {3, v3}, {4, v4}, {5, v5}, {6, v6}, {7, v7}} {
+	}{{1, baseline}, {2, v2}, {3, v3}, {4, v4}, {5, v5}, {6, v6}, {7, v7}, {8, v8}} {
 		if err := s.applyMigration(m.version, m.stmts); err != nil {
 			return err
 		}

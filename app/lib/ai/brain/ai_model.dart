@@ -4,6 +4,7 @@ import 'dart:io';
 import 'dart:typed_data';
 
 import '../ai_import_models.dart';
+import '../ai_trial.dart';
 
 /// 能回答问题的模型：说明书和检查都在 App 里，这里只管把两段话送过去、把回答拿回来。
 abstract class AiModel {
@@ -17,12 +18,14 @@ abstract class AiModel {
 }
 
 /// 家里的服务器：保管 AI 密钥，原样转发（`POST /v1/ai/complete`）。
+/// [token] 是试用标识时走 `POST /v1/trial/complete`，不用登录。
 class ServerAiModel implements AiModel {
   ServerAiModel({required String baseUrl, required this.token})
     : baseUrl = baseUrl.replaceAll(RegExp(r'/+$'), '');
 
   final String baseUrl;
   final String token;
+  bool get _trial => AiTrial.isToken(token);
   final HttpClient _client = HttpClient()
     ..connectionTimeout = const Duration(seconds: 8)
     ..idleTimeout = const Duration(seconds: 30);
@@ -40,11 +43,12 @@ class ServerAiModel implements AiModel {
 
   @override
   Future<String> complete(String systemPrompt, String userPrompt) async {
-    final json = await _send('/v1/ai/complete', (req) {
+    final json = await _send(_trial ? '/v1/trial/complete' : '/v1/ai/complete', (req) {
       req.headers.contentType = ContentType.json;
       req.add(utf8.encode(jsonEncode({'system': systemPrompt, 'user': userPrompt})));
     });
     _name = '${json['model'] ?? ''}';
+    if (json['trial_left'] case final int left) AiTrial.lastLeft = left;
     final content = json['content'];
     if (content is! String || content.trim().isEmpty) {
       throw const AiImportException('服务器返回的数据格式不正确', code: 'bad_response');
@@ -57,6 +61,9 @@ class ServerAiModel implements AiModel {
     List<AiUploadImage> images, {
     void Function(int uploaded, int total)? onProgress,
   }) async {
+    if (_trial) {
+      throw const AiImportException('没认出图片里的文字，换张清楚的截图试试。免费试用不会上传图片。', code: 'no_text');
+    }
     final boundary = '----chengtuanai${DateTime.now().microsecondsSinceEpoch}';
     final json = await _send('/v1/ai/ocr', (req) async {
       req.headers.set(
@@ -108,9 +115,12 @@ class ServerAiModel implements AiModel {
       final req = await _client
           .postUrl(Uri.parse('$baseUrl$path'))
           .timeout(const Duration(seconds: 10));
-      req.headers
-        ..set(HttpHeaders.acceptHeader, 'application/json')
-        ..set(HttpHeaders.authorizationHeader, 'Bearer $token');
+      req.headers.set(HttpHeaders.acceptHeader, 'application/json');
+      if (_trial) {
+        req.headers.set(AiTrial.deviceHeader, AiTrial.deviceOf(token));
+      } else {
+        req.headers.set(HttpHeaders.authorizationHeader, 'Bearer $token');
+      }
       await write(req);
       final resp = await req.close().timeout(const Duration(seconds: 100));
       status = resp.statusCode;
@@ -141,6 +151,14 @@ class ServerAiModel implements AiModel {
         AiImportException(message, code: code.isEmpty ? fallback : code, statusCode: status);
     throw switch (status) {
       401 => AiImportException('登录已过期，请到「我的 › 账号」重新登录', code: 'unauthorized', statusCode: status),
+      404 when _trial => AiImportException(
+        '现在没有免费试用，请登录账号，或到「我的 › AI 渠道」填自己的 AI',
+        code: 'not_logged_in',
+        statusCode: status,
+      ),
+      403 when code == 'trial_unknown_app' => error('这个版本不能用免费试用了，请更新 App', code),
+      429 when code == 'trial_used_up' => error('免费试用用完了。登录账号，或填自己的 AI 就能接着用；手动记账不受影响。', code),
+      429 when code == 'trial_busy' => error('今天免费试用的人太多，明天再来。登录账号或填自己的 AI 可以马上用。', code),
       404 => AiImportException('服务器版本太旧，请先更新家里的服务器', code: 'not_supported', statusCode: status),
       413 => error('内容太多或图片太大，请减少后重试', 'too_large'),
       429 when code == 'ai_quota_exceeded' => error(

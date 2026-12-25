@@ -13,8 +13,8 @@ Future<bool> askAiServerConsent(BuildContext context, WidgetRef ref) async {
   if (!server.needsConsent) return true;
   final ok = await confirmAction(
     context,
-    title: '用服务器的 AI 识别？',
-    message: AiServer.consentText,
+    title: server.consentTitle,
+    message: server.consentText,
     confirmLabel: '同意并继续',
     danger: false,
   );
@@ -22,12 +22,16 @@ Future<bool> askAiServerConsent(BuildContext context, WidgetRef ref) async {
   return ok;
 }
 
-/// 用服务器 AI 之前调用：没登录就带去登录，需要同意就先问。用不了返回 null。
+/// 免费试用用不了时的两条出路，识别页和助手共用。
+bool isTrialEnded(String? code) =>
+    const {'trial_used_up', 'trial_busy', 'trial_unknown_app'}.contains(code);
+
+/// 用服务器 AI 之前调用：没登录、又没有免费试用就带去登录，需要同意就先问。用不了返回 null。
 Future<({String baseUrl, String token})?> openAiServer(BuildContext context, WidgetRef ref) async {
   final server = ref.read(aiServerProvider);
   await server.ledger.init();
   if (!context.mounted) return null;
-  if (!server.signedIn) {
+  if (!server.signedIn && !server.onTrial) {
     final go = await confirmAction(
       context,
       title: '先登录账号',

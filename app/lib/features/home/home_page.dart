@@ -5,6 +5,7 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:go_router/go_router.dart';
 import 'package:material_ui/material_ui.dart';
 
+import 'first_steps.dart';
 import '../../data/cloud_backup/cloud_backup_controller.dart';
 import '../../core/router/app_router.dart';
 import '../../core/services/image_picker_service.dart';
@@ -31,6 +32,8 @@ import '../../sync/sync_providers.dart';
 import '../../sync/sync_service.dart';
 import '../../ai/ai_channel.dart';
 import '../../ai/ai_import_job.dart';
+import '../../ai/ai_server.dart';
+import '../../ai/ai_trial.dart';
 import '../ai_import/ai_import_page.dart';
 import '../categories/category_grid_picker.dart';
 import '../ai_import/ai_jobs_strip.dart';
@@ -284,7 +287,7 @@ class _HomePageState extends ConsumerState<HomePage>
     }
   }
 
-  /// 检查原生截屏条提交的截图；AI 可用时自动开始识别。
+  /// 检查悬浮截屏和从其他应用分享进来的图片；AI 可用时自动开始识别。
   Future<void> _checkPendingScreenshotCapture() async {
     if (_checkingCapture || !Platform.isAndroid) return;
     // 不能记账时先不取，截图留在系统那边；换到能记账的账本后再识别。
@@ -315,7 +318,7 @@ class _HomePageState extends ConsumerState<HomePage>
       if (!mounted) return;
       if (!ok) {
         _pendingCapturePaths = null;
-        showAppSnack(context, '截屏未上传：需要先登录服务器同步');
+        showAppSnack(context, '这次没有识别，图片没有发出去');
         return;
       }
       if (!identical(_pendingCapturePaths, paths)) return;
@@ -354,6 +357,7 @@ class _HomePageState extends ConsumerState<HomePage>
               fontWeight: FontWeight.w700,
             ),
           ),
+          persist: false,
           action: SnackBarAction(
             label: ok ? '去确认' : '查看',
             textColor: c.primary,
@@ -494,6 +498,13 @@ class _HomePageState extends ConsumerState<HomePage>
                           ),
                         ),
                       )
+                    else if (items.isEmpty && readOnly == null && ref.watch(hasBillsProvider).value == false)
+                      SliverToBoxAdapter(
+                        child: FirstSteps(
+                          onPick: _startAiImport,
+                          onManual: () => context.push(AppRoutes.billNew),
+                        ),
+                      )
                     else if (items.isEmpty)
                       SliverFillRemaining(
                         hasScrollBody: false,
@@ -607,7 +618,7 @@ class _HomePageState extends ConsumerState<HomePage>
       }
     }
     if (usable.isEmpty) {
-      if (mounted) showAppSnack(context, '截屏图片已失效，请重新截屏');
+      if (mounted) showAppSnack(context, '图片打不开了，请重新选');
       return;
     }
     final id = ref.read(aiJobsProvider.notifier).start(usable);
@@ -625,7 +636,8 @@ class _HomePageState extends ConsumerState<HomePage>
     final dupNote = result.skippedDuplicates > 0
         ? '，${result.skippedDuplicates} 条重复未保存'
         : '';
-    final note = '$dupNote${result.held > 0 ? '，还有 ${result.held} 笔待核对' : ''}';
+    final note = '$dupNote${result.held > 0 ? '，还有 ${result.held} 笔待核对' : ''}'
+        '${ref.read(aiServerProvider).onTrial ? AiTrial.lowNote : ''}';
     if (result.count == 0) {
       showAppSnack(
         context,

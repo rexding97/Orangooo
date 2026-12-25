@@ -147,7 +147,9 @@ class _AccountRow extends ConsumerWidget {
               ? '${now.shownName} · ${shownServer(ref.watch(builtInServerUrlProvider), now.serverUrl)}'
               : account.expired
               ? '登录已过期，点这里重新登录'
-              : '没有登录。服务器同步和服务器的 AI 要用，和正在用哪本账无关',
+              : ref.watch(builtInServerUrlProvider).isEmpty
+              ? '没有登录。服务器同步和服务器的 AI 要用，和正在用哪本账无关'
+              : '没有登录。服务器同步要用；AI 可以先免费试用',
           onTap: () => context.push(AppRoutes.account),
         );
       },

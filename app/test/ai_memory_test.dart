@@ -53,6 +53,9 @@ class _FakeReflect implements AiReflectService {
 
 /// 服务器的 AI 总是能用。
 class _ReadyServer extends Fake implements AiServer {
+  _ReadyServer({this.onTrial = false});
+  @override
+  final bool onTrial;
   @override
   Future<({String baseUrl, String token})> open() async => (baseUrl: 'https://ledger.test', token: 't');
 }
@@ -150,6 +153,26 @@ Future<_Env> _env() async {
 
 void main() {
   TestWidgetsFlutterBinding.ensureInitialized();
+
+  test('每日总结：没登录、用免费试用时不自动做，不花用户的次数', () async {
+    final e = await _env();
+    final trial = ProviderContainer(
+      overrides: [
+        sharedPreferencesProvider.overrideWithValue(e.prefs),
+        appDatabaseProvider.overrideWithValue(e.db),
+        syncServiceProvider.overrideWithValue(e.container.read(syncServiceProvider)),
+        aiReflectServiceProvider.overrideWithValue(e.fake),
+        aiServerProvider.overrideWithValue(_ReadyServer(onTrial: true)),
+      ],
+    );
+    addTearDown(trial.dispose);
+    await e.edit(await e.saveAiBill(), account: '支付宝');
+    await e.ageDrafts();
+    await trial.read(aiReflectionProvider.notifier).runDaily();
+    expect(e.fake.calls, 0);
+    await e.reflection.runDaily();
+    expect(e.fake.calls, 1, reason: '登录以后照常自动总结');
+  });
 
   test('每日总结：没改过不请求；改过的只学一次，昨天以前的才自动学', () async {
     final e = await _env();

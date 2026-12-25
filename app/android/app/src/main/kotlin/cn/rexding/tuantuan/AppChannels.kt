@@ -159,6 +159,7 @@ class AppChannels(private val app: Application, messenger: BinaryMessenger) {
                     val code = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) info.longVersionCode else info.versionCode.toLong()
                     result.success(mapOf("version" to (info.versionName ?: ""), "build" to code.toString()))
                 }
+                "getTrialDevice" -> result.success(trialDevice())
                 // 网盘备份只在不计流量的网络（Wi-Fi）下传图片。
                 "isUnmeteredNetwork" -> {
                     val cm = app.getSystemService(android.content.Context.CONNECTIVITY_SERVICE) as android.net.ConnectivityManager
@@ -306,6 +307,19 @@ class AppChannels(private val app: Application, messenger: BinaryMessenger) {
             else -> return false
         }
         return true
+    }
+
+    /**
+     * 免费试用用来记次数的手机标识：系统给每个应用的 ID 都不同，重装后不变，恢复出厂会变。
+     * 只交出摘要，原值不出这里。
+     */
+    @android.annotation.SuppressLint("HardwareIds")
+    private fun trialDevice(): String? {
+        val id = Settings.Secure.getString(app.contentResolver, Settings.Secure.ANDROID_ID)
+        if (id.isNullOrBlank()) return null
+        return java.security.MessageDigest.getInstance("SHA-256")
+            .digest("orangooo-trial-v1:$id".toByteArray())
+            .joinToString("") { "%02x".format(it) }
     }
 
     @androidx.annotation.RequiresApi(Build.VERSION_CODES.Q)

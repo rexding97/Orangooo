@@ -39,6 +39,8 @@ type Plan struct {
 	// RequireInvite 为 true 时，注册必须带一个有效的邀请码（`ledgerd invite add` 生成）。
 	RequireInvite bool            `json:"require_invite"`
 	Tiers         map[string]Tier `json:"tiers"`
+	// Trial 让没有账号的手机免费试用几次 AI；不写就不开放。
+	Trial *Trial `json:"trial,omitempty"`
 }
 
 const maxPlanFileBytes = 64 << 10
@@ -83,7 +85,7 @@ func (p *Plan) validate() error {
 	if u := strings.TrimSpace(p.DonateURL); u != "" && !strings.HasPrefix(u, "https://") {
 		return errors.New("plan file: donate_url must start with https://")
 	}
-	return nil
+	return p.Trial.validate()
 }
 
 func (p *Plan) tierKeys() []string {

@@ -19,6 +19,7 @@ import '../../core/widgets/candy_widgets.dart';
 import '../add_bill/add_bill_page.dart';
 import '../bill_detail/duplicate_bills.dart';
 import '../ledgers/ledger_writable.dart';
+import '../settings/ai_server_gate.dart';
 import 'bill_set_page.dart';
 import 'import_preview_page.dart';
 
@@ -543,13 +544,21 @@ class _AssistantPageState extends ConsumerState<AssistantPage> {
               Wrap(
                 spacing: 4,
                 children: [
-                  if (m.errorCode == 'not_logged_in')
+                  if (m.errorCode == 'not_logged_in' || isTrialEnded(m.errorCode))
                     TextButton.icon(
                       key: ValueKey('assistant-login-${m.id}'),
                       style: TextButton.styleFrom(foregroundColor: c.dangerInk),
                       onPressed: () => context.push(AppRoutes.account),
                       icon: const Icon(Icons.login_rounded, size: 16),
                       label: const Text('去登录'),
+                    ),
+                  if (isTrialEnded(m.errorCode))
+                    TextButton.icon(
+                      key: ValueKey('assistant-own-ai-${m.id}'),
+                      style: TextButton.styleFrom(foregroundColor: c.dangerInk),
+                      onPressed: () => context.push(AppRoutes.settingsAiChannel),
+                      icon: const Icon(Icons.key_outlined, size: 16),
+                      label: const Text('填自己的 AI'),
                     ),
                   if (m.errorCode == 'needs_consent')
                     TextButton.icon(

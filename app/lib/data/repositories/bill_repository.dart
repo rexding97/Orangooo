@@ -581,6 +581,15 @@ class BillRepository {
     return query.get();
   }
 
+  /// 默认账本里有没有账单，不管哪个月。
+  Stream<bool> watchHasBills() {
+    final query = db.selectOnly(db.bills)
+      ..addColumns([db.bills.id])
+      ..where(db.bills.deletedAt.isNull())
+      ..limit(1);
+    return query.watch().map((rows) => rows.isNotEmpty).distinct();
+  }
+
   Stream<List<Bill>> watchBills({
     DateTime? start,
     DateTime? end,

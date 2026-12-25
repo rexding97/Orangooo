@@ -545,6 +545,15 @@ open class AutoBillAccessibilityService : AccessibilityService() {
         }
 
         /** 读取并清空待处理的截屏文件列表（不存在或已失效的路径会被过滤掉）。 */
+        /** 从其他应用分享进来的图片和悬浮截屏走同一条路；还有没取走的就接在后面。 */
+        @Synchronized
+        fun addPendingCapture(context: Context, paths: List<String>) {
+            val all = JSONArray()
+            for (p in consumePendingCapture(context) + paths) all.put(p)
+            File(context.filesDir, PENDING_FILE).writeText(all.toString())
+        }
+
+        @Synchronized
         fun consumePendingCapture(context: Context): List<String> {
             val file = File(context.filesDir, PENDING_FILE)
             if (!file.exists()) return emptyList()

@@ -2,6 +2,8 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:material_ui/material_ui.dart';
 
 import '../../ai/ai_channel.dart';
+import '../../ai/ai_server.dart';
+import '../../ai/ai_trial.dart';
 import '../../ai/ai_context_builder.dart';
 import '../../ai/ai_draft_resolver.dart';
 import '../../ai/ai_import_api.dart';
@@ -14,6 +16,7 @@ import '../../data/ledgers/ledger_providers.dart';
 import '../../data/providers.dart';
 import '../../sync/sync_providers.dart';
 import 'ai_server_gate.dart';
+import '../ledgers/ledger_widgets.dart';
 
 /// AI 渠道：用服务器的还是自己的，只存这部手机，对所有账本生效；另有测试。
 class AiAdvancedSettingsPage extends ConsumerStatefulWidget {
@@ -122,7 +125,14 @@ class _AiAdvancedSettingsPageState extends ConsumerState<AiAdvancedSettingsPage>
         _snack('自己的 AI 渠道连接成功');
       } else {
         final server = await openAiServer(context, ref);
-        if (server != null) _snack('可以用：${server.baseUrl}');
+        if (server == null) return;
+        if (!ref.read(aiServerProvider).onTrial) {
+          _snack('可以用：${server.baseUrl}');
+        } else {
+          ref.invalidate(aiTrialStatusProvider);
+          final trial = await ref.read(aiTrialStatusProvider.future);
+          _snack(trial == null ? '连不上，或现在没有免费试用' : trialLeftText(trial));
+        }
       }
     } on AiImportException catch (e) {
       _snack(e.message);
@@ -243,6 +253,14 @@ class _AiAdvancedSettingsPageState extends ConsumerState<AiAdvancedSettingsPage>
                         : '登录账号后用服务器上配置的 AI，和账本用哪种同步方式无关。图片在手机本地 OCR，只上传脱敏文字；本地认不出文字时才把图片传到你登录的服务器识别。',
                     style: TextStyle(fontSize: 12, color: c.text2, height: 1.45),
                   ),
+                  if (!custom)
+                    if (ref.watch(aiTrialStatusProvider).value case final trial?) ...[
+                      const SizedBox(height: 8),
+                      NoticeBox(
+                        '还没登录，正在用免费试用。${trialLeftText(trial)}',
+                        key: const ValueKey('ai-trial-left'),
+                      ),
+                    ],
                   if (custom) ...[
                     const SizedBox(height: 10),
                     TextField(

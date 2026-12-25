@@ -3,14 +3,18 @@ import 'dart:io';
 
 import 'package:drift/drift.dart' hide Column;
 import 'package:flutter_riverpod/flutter_riverpod.dart';
+import 'package:go_router/go_router.dart';
 import 'package:material_ui/material_ui.dart';
 import 'package:path/path.dart' as p;
 
+import '../../ai/ai_channel.dart';
 import '../../ai/ai_duplicate_checker.dart';
 import '../../ai/ai_import_job.dart';
 import '../../ai/ai_import_models.dart';
 import '../../ai/ai_preferences.dart';
 import '../../ai/ai_reflection.dart';
+import '../../ai/ai_server.dart';
+import '../../core/router/app_router.dart';
 import '../../core/theme/app_colors.dart';
 import '../../core/theme/app_tints.dart';
 import '../../core/utils/tag_style.dart';
@@ -811,6 +815,7 @@ class _AiImportPageState extends ConsumerState<AiImportPage> {
               fontWeight: FontWeight.w700,
             ),
           ),
+          persist: false,
           action: SnackBarAction(
             key: const ValueKey('ai-delete-undo'),
             label: '撤销',
@@ -1419,7 +1424,7 @@ class _AiImportPageState extends ConsumerState<AiImportPage> {
               ),
             const SizedBox(height: 14),
             Text(
-              '图片先压缩再上传到家里的识别服务器；文字脱敏后交给 AI，图片不会发给模型。',
+              '先在手机上认出文字，遮住手机号、卡号这些再交给 AI。',
               textAlign: TextAlign.center,
               style: TextStyle(
                 fontSize: 10.5,
@@ -1510,7 +1515,29 @@ class _AiImportPageState extends ConsumerState<AiImportPage> {
                       },
                 child: Text(_errorCode == 'needs_consent' ? '同意并继续' : '去登录账号'),
               )
-            else
+            else if (isTrialEnded(_errorCode)) ...[
+              FilledButton(
+                key: const ValueKey('ai-trial-login'),
+                onPressed: _saving
+                    ? null
+                    : () async {
+                        await context.push(AppRoutes.account);
+                        if (mounted && ref.read(aiServerProvider).signedIn) _runRecognize();
+                      },
+                child: const Text('登录账号'),
+              ),
+              const SizedBox(height: 6),
+              OutlinedButton(
+                key: const ValueKey('ai-trial-own'),
+                onPressed: _saving
+                    ? null
+                    : () async {
+                        await context.push(AppRoutes.settingsAiChannel);
+                        if (mounted && ref.read(aiChannelSettingsProvider).customConfigured) _runRecognize();
+                      },
+                child: const Text('填自己的 AI'),
+              ),
+            ] else
               FilledButton(
                 key: const ValueKey('ai-retry-button'),
                 onPressed: _saving ? null : _runRecognize,

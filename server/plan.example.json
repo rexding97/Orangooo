@@ -3,6 +3,7 @@
   "donate_url": "",
   "default_tier": "normal",
   "require_invite": false,
+  "trial": { "requests": 30, "tokens_per_day": 1000000, "new_devices_per_ip": 5 },
   "tiers": {
     "normal": { "name": "普通", "ai_tokens_per_day": 200000, "ai_shared": true, "storage_mb": 200 },
     "supporter": { "name": "赞助", "ai_tokens_per_day": 200000, "ai_shared": false, "storage_mb": 2048 },

@@ -141,6 +141,7 @@ ledgerd --data ./data serve --plan ./plan.json     # 或设置 LEDGERD_PLAN_FILE
 | `donate_url` | 「支持这台服务器」按钮打开的网址，必须是 `https://`，留空不显示按钮 |
 | `default_tier` | 新注册和没设置过等级的用户所在的等级 |
 | `require_invite` | `true` 表示注册必须填邀请码，默认 `false` |
+| `trial` | 让没有账号的手机免费试用几次 AI，见下；不写就不开放 |
 | `tiers.<等级>.name` | 给用户看的等级名 |
 | `tiers.<等级>.ai_tokens_per_day` | 每天的 AI 额度（按模型返回的 token 数算），`0` 不限 |
 | `tiers.<等级>.ai_shared` | `true` 表示这个等级的所有人合用一份额度，`false` 表示每人一份 |
@@ -161,6 +162,15 @@ ledgerd --data ./data serve --plan ./plan.json     # 或设置 LEDGERD_PLAN_FILE
   ```
 
   邀请码不分大小写。这是注册用的邀请码，和 App 里「邀请家人」加入账本的邀请码不是一回事；已经有账号的人登录不需要它。
+- 想让没有账号的人先试用 AI，加上 `trial`：
+
+  ```json
+  "trial": { "requests": 30, "tokens_per_day": 1000000, "new_devices_per_ip": 5 }
+  ```
+
+  `requests` 是每部手机一共能用几次，用完不恢复；`tokens_per_day` 是所有试用手机每天合用的 AI 额度，也就是你每天最多花多少；`new_devices_per_ip` 是同一个网络一天最多有几部新手机开始试用。
+
+  这个接口不用登录，所以只转发 App 自带的提示词（`server/trial_prompts.txt` 里登记的指纹），不能拿来当免费大模型用。App 改了提示词的新版本，要服务器先更新才能试用。只有打包时把你的服务器设成默认地址的安装包，才会用到你的试用。
 - 开放注册意味着别人的账单和图片存在你的服务器上，请先想清楚备份、安全和法律上的责任。
 
 ## 升级服务端

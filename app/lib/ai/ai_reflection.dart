@@ -267,6 +267,8 @@ class AiReflectionController extends Notifier<bool> {
     _lastAttempt = now;
     try {
       if (!await enabled()) return;
+      // 自动总结不花用户的免费试用次数。
+      if (!AiChannelSettings.load(_prefs).isCustom && ref.read(aiServerProvider).onTrial) return;
       // 今天的账可能还在改，只看昨天及以前的。
       await _run(before: DateTime(now.year, now.month, now.day));
       await _prefs.setString(_lastDayKey, today);

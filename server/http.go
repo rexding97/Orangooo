@@ -35,6 +35,7 @@ type api struct {
 	registerLimiter *attemptLimiter
 	joinLimiter     *attemptLimiter
 	passwordLimiter *attemptLimiter
+	trialLimiter    *attemptLimiter
 }
 
 // newAPIHandler builds the full HTTP handler (routes + auth + logging).
@@ -64,6 +65,9 @@ func newAPIHandlerWithPlan(store *Store, logger *log.Logger, ai *AIService, plan
 	if plan != nil {
 		// 对陌生人开放注册的服务，同一个来源一小时最多注册 10 个账号。
 		a.registerLimiter = newAttemptLimiter(10, time.Hour)
+		if plan.Trial != nil {
+			a.trialLimiter = newAttemptLimiter(plan.Trial.newDevicesPerIP(), 24*time.Hour)
+		}
 	}
 	mux := http.NewServeMux()
 	mux.HandleFunc("GET /healthz", a.handleHealth)
@@ -87,6 +91,9 @@ func newAPIHandlerWithPlan(store *Store, logger *log.Logger, ai *AIService, plan
 	mux.HandleFunc("GET /v1/sync/pull", a.withLedger(a.handlePull))
 	mux.HandleFunc("POST /v1/ai/complete", a.withLedger(a.withAIQuota(a.handleAIComplete)))
 	mux.HandleFunc("POST /v1/ai/ocr", a.withLedger(a.handleAIOCR))
+	// 没有账号的手机试用 AI。
+	mux.HandleFunc("GET /v1/trial", a.withTrial(a.handleTrialStatus))
+	mux.HandleFunc("POST /v1/trial/complete", a.withTrial(a.handleTrialComplete))
 	// 以下给 m48 及更早的 App 用。
 	mux.HandleFunc("POST /v1/ai/recognize", a.withLedger(a.withAIQuota(a.handleAIRecognize)))
 	mux.HandleFunc("POST /v1/ai/recognize_text", a.withLedger(a.withAIQuota(a.handleAIRecognizeText)))

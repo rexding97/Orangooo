@@ -869,6 +869,8 @@ void main() {
       await tester.pumpAndSettle();
       await tester.tap(find.byKey(ValueKey(key)));
       await _advance(tester, 800);
+      // 机器忙的时候 800 毫秒不一定做得完，还在转圈就不能 pumpAndSettle。
+      await _pumpUntil(tester, () => find.byType(CircularProgressIndicator).evaluate().isEmpty);
       await tester.pumpAndSettle();
     }
 

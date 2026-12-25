@@ -133,11 +133,17 @@ class _CloudBackupPageState extends ConsumerState<CloudBackupPage> {
       _fail('和恢复码对不上，再看一眼第 2 组和第 4 组');
       return;
     }
-    await _do('正在开始备份…', () async {
-      await _ctl.saveConfig(_typed(key.code));
-      await _ctl.setEnabled(true);
-      if (mounted) setState(() => _note = '');
-      await _ctl.run();
+    // 只连上、把恢复码定下来；要不要自动备份由用户自己打开开关。
+    await _do('正在保存…', () async {
+      final config = _typed(key.code);
+      final dav = config.dav();
+      try {
+        await config.open(dav).checkKey();
+      } finally {
+        dav.close();
+      }
+      await _ctl.saveConfig(config);
+      if (mounted) setState(() => _note = '已连上。打开下面的开关，这本账才会开始备份。');
     });
   }
 
@@ -157,7 +163,7 @@ class _CloudBackupPageState extends ConsumerState<CloudBackupPage> {
         dav.close();
       }
       await _ctl.saveConfig(config);
-      if (mounted) setState(() => _note = '已连上。可以恢复网盘上的账本，或者打开这本账的自动备份。');
+      if (mounted) setState(() => _note = '已连上。可以恢复网盘上的账本；打开下面的开关，这本账才会开始备份。');
     });
   }
 
@@ -460,7 +466,7 @@ class _CloudBackupPageState extends ConsumerState<CloudBackupPage> {
         const SizedBox(height: 12),
         PageButton(
           key: const ValueKey('cloud-start'),
-          label: '抄好了，开始备份',
+          label: '抄好了',
           primary: true,
           onTap: _busy ? null : _confirmNewCode,
         ),
@@ -517,6 +523,7 @@ class _CloudBackupPageState extends ConsumerState<CloudBackupPage> {
                   ? null
                   : (v) async {
                       await _ctl.setEnabled(v);
+                      if (mounted) setState(() => _note = '');
                       if (v) await _backupNow();
                     },
             ),

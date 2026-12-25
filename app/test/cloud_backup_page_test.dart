@@ -117,6 +117,13 @@ void main() {
     expect(vault.value, isNull);
     await tester.enterText(_key('cloud-code-confirm'), '${groups[1]} ${groups[3]}'.toLowerCase());
     await tester.tap(_key('cloud-start'));
+    await until(() => _key('cloud-enabled').evaluate().isNotEmpty);
+    // 连上以后不会自己开始备份，要用户打开开关。
+    expect(tester.widget<Switch>(_key('cloud-enabled')).value, isFalse);
+    expect(server.files.keys.where((k) => k.contains('/snapshots/')), isEmpty);
+    expect(server.files.keys.where((k) => k.endsWith('key.check')), hasLength(1));
+    expect(_key('cloud-backup-now'), findsNothing);
+    await tester.tap(_key('cloud-enabled'));
     await until(() => find.textContaining('上次备份：').evaluate().isNotEmpty);
     expect(tester.widget<Switch>(_key('cloud-enabled')).value, isTrue);
     expect(server.files.keys.where((k) => k.contains('/snapshots/')), hasLength(1));

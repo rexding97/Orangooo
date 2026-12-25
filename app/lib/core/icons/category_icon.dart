@@ -6,6 +6,7 @@ import '../../data/providers.dart';
 import '../theme/app_colors.dart';
 import '../widgets/media_revision.dart';
 import '../widgets/svg_asset_cache.dart';
+import 'drawn_icon.dart';
 import 'icon_catalog.dart';
 
 final Map<String, String> _themedSvgCache = {};
@@ -69,7 +70,7 @@ Widget buildThemedSvgAsset(
 /// - `builtin`：按 [iconRef] 取 `assets/icons/*.svg`，同步渲染（已预加载时首帧可见），
 ///   并把 CSS 变量替换成当前主题的 `AppColors`，切换主题会自动重绘。
 /// - `custom`：[iconRef] 是 `media/icons/<sha256>.png` 相对路径，用 `Image.file`
-///   加载并设置 `cacheWidth`，裁成圆形。
+///   加载并设置 `cacheWidth`，裁成圆形；助手画的（[DrawnIcon]）按主题上色。
 class CategoryIcon extends ConsumerWidget {
   const CategoryIcon({
     super.key,
@@ -114,7 +115,7 @@ class _CustomCategoryIcon extends ConsumerWidget {
     );
     return ValueListenableBuilder<int>(
       valueListenable: mediaRevision,
-      builder: (context, _, _) => ClipOval(
+      builder: (context, _, _) => DrawnIcon.ofFile(mediaStore.iconFile(iconRef))?.widget(AppColors.of(context), size: size) ?? ClipOval(
         child: Image.file(
           mediaStore.iconFile(iconRef),
           width: size,

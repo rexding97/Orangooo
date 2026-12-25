@@ -3,6 +3,7 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:go_router/go_router.dart';
 import 'package:material_ui/material_ui.dart';
 
+import '../../ai/agent_icon_actions.dart';
 import '../../ai/ai_server.dart';
 import '../../ai/assistant_api.dart';
 import '../../ai/assistant_bill_set.dart';
@@ -657,6 +658,7 @@ class _AssistantPageState extends ConsumerState<AssistantPage> {
     final done = a.status == AgentCardStatus.done;
     final pending = a.status == AgentCardStatus.pending;
     final keyBase = 'assistant-action-${m.id}-${a.action.id}';
+    final drawn = a.action.arguments['do'] == assistantIconTask;
     return Container(
       key: ValueKey('$keyBase-card'),
       margin: const EdgeInsets.only(top: 8),
@@ -749,6 +751,7 @@ class _AssistantPageState extends ConsumerState<AssistantPage> {
                 ),
               ),
             ),
+          ..._iconChoices(c, m, a),
           if (spec.warning.isNotEmpty) ...[
             const SizedBox(height: 5),
             Text('⚠ ${spec.warning}', style: TextStyle(fontSize: 11.5, color: c.dangerInk, fontWeight: FontWeight.w600)),
@@ -773,13 +776,13 @@ class _AssistantPageState extends ConsumerState<AssistantPage> {
                 TextButton(
                   key: ValueKey('$keyBase-cancel'),
                   onPressed: () => ref.read(assistantProvider.notifier).cancelAction(m.id, a.action.id),
-                  child: const Text('取消'),
+                  child: Text(drawn ? '都不要' : '取消'),
                 ),
                 const SizedBox(width: 4),
                 FilledButton(
                   key: ValueKey('$keyBase-confirm'),
                   onPressed: () => ref.read(assistantProvider.notifier).confirmAction(m.id, a.action.id),
-                  child: Text(a.action.name == 'import.preview' ? '确认导入' : '确认执行'),
+                  child: Text(drawn ? '换上' : (a.action.name == 'import.preview' ? '确认导入' : '确认执行')),
                 ),
               ],
               if (a.status == AgentCardStatus.executing)
@@ -799,6 +802,71 @@ class _AssistantPageState extends ConsumerState<AssistantPage> {
         ],
       ),
     );
+  }
+
+  /// 助手画的图标：每个分类一排，点中的带圈；再点一下就是这个分类不换。
+  List<Widget> _iconChoices(AppColors c, AssistantMessage m, AssistantAction a) {
+    final List<IconChoice> choices;
+    try {
+      choices = IconChoice.of(a.action.arguments);
+    } on FormatException {
+      return const [];
+    }
+    final pending = a.status == AgentCardStatus.pending;
+    void pick(int row, int i) => _ctrl.pickIcons(m.id, a.action.id, [
+      for (final (r, choice) in choices.indexed) r != row ? choice.picked : (choice.picked == i ? null : i),
+    ]);
+    return [
+      for (final (row, choice) in choices.indexed) ...[
+        const SizedBox(height: 10),
+        if (choices.length > 1)
+          Text(choice.title, style: TextStyle(fontSize: 11.5, fontWeight: FontWeight.w700, color: c.text2)),
+        const SizedBox(height: 4),
+        Wrap(
+          spacing: 6,
+          runSpacing: 6,
+          children: [
+            for (final (i, idea) in choice.ideas.indexed)
+              Semantics(
+                button: pending,
+                selected: choice.picked == i,
+                label: idea.name,
+                excludeSemantics: true,
+                child: InkWell(
+                  key: ValueKey('assistant-icon-${a.action.id}-$row-$i'),
+                  borderRadius: BorderRadius.circular(14),
+                  onTap: pending ? () => pick(row, i) : null,
+                  child: AnimatedOpacity(
+                    duration: const Duration(milliseconds: 150),
+                    opacity: pending || choice.picked == i ? 1 : 0.4,
+                    child: Container(
+                      width: 78,
+                      padding: const EdgeInsets.symmetric(vertical: 8),
+                      decoration: BoxDecoration(
+                        color: choice.picked == i ? c.pTint : c.surface,
+                        borderRadius: BorderRadius.circular(14),
+                        border: Border.all(color: choice.picked == i ? c.pInk : c.border, width: 1.5),
+                      ),
+                      child: Column(
+                        children: [
+                          idea.icon.widget(c, size: 48),
+                          const SizedBox(height: 4),
+                          Text(
+                            idea.name,
+                            maxLines: 1,
+                            overflow: TextOverflow.ellipsis,
+                            style: TextStyle(fontSize: 11, fontWeight: FontWeight.w700, color: c.text),
+                          ),
+                        ],
+                      ),
+                    ),
+                  ),
+                ),
+              ),
+          ],
+        ),
+      ],
+    ];
   }
 
   /// 一组账单的卡片：笔数、合计，点开看明细；只有几笔时直接列出来。

@@ -412,6 +412,16 @@ extension AgentConfigActions on AgentActionExecutor {
     return '已撤销 $restored 项${kept > 0 ? '，$kept 项后来已经在用，没有动' : ''}';
   }
 
+  /// 支出和收入里都找；[kind] 写了就只找那一边。
+  Future<({Category category, String path})?> findCategoryByName(String name, {Object? kind}) async {
+    final all = await _activeCategories(db, await _defaultLedgerId(db));
+    for (final k in kind == null ? CategoryKind.values : [_parseCategoryKind(kind)]) {
+      final found = _findCategory(all, kind: k, raw: name);
+      if (found != null) return (category: found, path: _categoryPath(all, found));
+    }
+    return null;
+  }
+
   Future<Tag?> findTagByName(String name) async =>
       _findTag(await _activeTags(db, await _defaultLedgerId(db)), name);
 

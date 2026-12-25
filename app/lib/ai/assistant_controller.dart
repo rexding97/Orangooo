@@ -14,6 +14,7 @@ import '../data/providers.dart';
 import '../data/recurring/recurring_schedule.dart';
 import '../sync/sync_providers.dart';
 import 'agent_actions.dart';
+import 'agent_icon_actions.dart';
 import 'ai_channel.dart';
 import 'ai_context_builder.dart';
 import 'ai_draft_resolver.dart';
@@ -641,7 +642,9 @@ class AssistantController extends Notifier<List<AssistantMessage>> {
             // 直接做的没做成时，AI 说的「已经改好」不能给用户看。
             if (lastReply.isNotEmpty && (failures.isEmpty || waiting)) lastReply,
             if (failures.isNotEmpty) '没能做到：${failures.join('；')}',
-            if (waiting && !lastReply.contains('确认')) '请确认下面的操作，确认后才会生效。',
+            // 挑图标的卡片自己说清了怎么挑。
+            if (waiting && !lastReply.contains('确认') && cards.any((c) => c.action.arguments['do'] != assistantIconTask))
+              '请确认下面的操作，确认后才会生效。',
             if (reply.more) '确认后我会接着做下一步。',
           ].join('\n'),
         );
@@ -960,6 +963,19 @@ class AssistantController extends Notifier<List<AssistantMessage>> {
     final card = byId(messageId)?.actions.where((a) => a.action.id == actionId).firstOrNull;
     if (card == null || card.status != AgentCardStatus.pending) return;
     if (keep.isEmpty) return cancelAction(messageId, actionId);
+    await _prepareAgain(card, {
+      'bill_ids': [for (final id in card.candidates) if (keep.contains(id)) id],
+    });
+  }
+
+  /// 换图标时挑哪个；[picked] 按分类排，空表示那个分类不换。
+  Future<void> pickIcons(int messageId, String actionId, List<int?> picked) async {
+    final card = byId(messageId)?.actions.where((a) => a.action.id == actionId).firstOrNull;
+    if (card == null || card.status != AgentCardStatus.pending) return;
+    await _prepareAgain(card, {'picked': picked});
+  }
+
+  Future<void> _prepareAgain(AssistantAction card, Map<String, dynamic> change) async {
     final old = card.action;
     card.preview = await _executor().prepare(
       AgentAction(
@@ -967,10 +983,7 @@ class AssistantController extends Notifier<List<AssistantMessage>> {
         name: old.name,
         risk: old.risk,
         summary: old.summary,
-        arguments: {
-          ...old.arguments,
-          'bill_ids': [for (final id in card.candidates) if (keep.contains(id)) id],
-        },
+        arguments: {...old.arguments, ...change},
       ),
     );
     _touch();

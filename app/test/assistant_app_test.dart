@@ -3,11 +3,13 @@ import 'dart:io';
 import 'dart:typed_data';
 
 import 'package:chengtuan_ledger/ai/agent_actions.dart';
+import 'package:chengtuan_ledger/ai/agent_icon_actions.dart';
 import 'package:chengtuan_ledger/ai/ai_channel.dart';
 import 'package:chengtuan_ledger/ai/assistant_api.dart';
 import 'package:chengtuan_ledger/ai/assistant_app.dart';
 import 'package:chengtuan_ledger/ai/assistant_pages.dart';
 import 'package:chengtuan_ledger/ai/brain/system_prompts.dart';
+import 'package:chengtuan_ledger/core/icons/drawn_icon.dart';
 import 'package:chengtuan_ledger/core/router/app_router.dart';
 import 'package:chengtuan_ledger/core/services/app_info_service.dart';
 import 'package:chengtuan_ledger/core/services/gallery_service.dart';
@@ -269,6 +271,50 @@ void main() {
     await expectLater(executor.execute(await prepare({'cloud_backup': true})), fails('网盘自动备份'));
     await expectLater(executor.execute(await prepare({'ai_channel': '自己的 AI'})), fails('AI 渠道'));
     expect(AiChannelSettings.load(prefs).isCustom, isFalse);
+  });
+
+  test('助手画图标：给几个挑，挑中才换；坏的点子去掉，全坏才让它重画；能撤销', () async {
+    const good = "<rect x='14' y='24' width='36' height='26' rx='6' fill='white'/>";
+    Future<Category> cat() async => (await (db.select(db.categories)..where((c) => c.name.equals('奶茶'))).get()).single;
+    Map<String, dynamic> draw(List<Object> ideas, {String category = '餐饮/奶茶', List<int?>? picked}) => {
+      'do': 'icon.draw',
+      'icons': [
+        {'category': category, 'ideas': ideas},
+      ],
+      'picked': ?picked,
+    };
+    const ideas = [
+      {'name': '方杯', 'draw': good},
+      {'name': '坏的', 'draw': '<image/>'},
+      {'name': '圆杯', 'draw': "<circle cx='32' cy='32' r='14' fill='c1'/>"},
+    ];
+    final before = await cat();
+    final prep = await executor.prepare(action('app.run', draw(ideas)));
+    expect(prep.direct, isFalse, reason: '全家都能看到，要用户挑了才换');
+    expect([for (final i in IconChoice.of(prep.action.arguments).single.ideas) i.name], ['方杯', '圆杯']);
+    expect(IconChoice.of(prep.action.arguments).single.ideas.first.icon.slot, before.colorSlot, reason: '圆底沿用原来的颜色');
+    expect((await cat()).iconRef, before.iconRef);
+
+    final done = await executor.execute(await executor.prepare(action('app.run', draw(ideas, picked: [1]))));
+    expect(done.cardSummary, contains('圆杯'));
+    final now = await cat();
+    expect(now.iconType, 'custom');
+    final file = container.read(mediaStoreProvider).iconFile(now.iconRef);
+    expect(DrawnIcon.ofFile(file)!.shapes, contains('circle'));
+    await executor.undo(done.undo);
+    expect(((await cat()).iconType, (await cat()).iconRef), (before.iconType, before.iconRef));
+
+    await expectLater(executor.execute(await executor.prepare(action('app.run', draw(ideas, picked: [null])))), fails('一个都没挑'));
+    await expectLater(executor.prepare(action('app.run', draw([ideas[1]]))), fails('image'));
+    await expectLater(executor.prepare(action('app.run', draw(ideas, category: '不存在'))), fails('找不到分类'));
+    // 只给一个分类画时，AI 常把外面那层省掉。
+    final flat = await executor.prepare(action('app.run', {'do': 'icon.draw', 'category': '奶茶', 'ideas': ideas, 'color': 4}));
+    expect(flat.summary, contains('餐饮/奶茶'));
+    expect(IconChoice.of(flat.action.arguments).single.ideas.first.icon.slot, 3);
+
+    final how = (await executor.runRead(action('app.get', {'about': ['icons']}))).data['icons'] as Map;
+    expect(how['how'], contains('"do":"icon.draw"'));
+    expect(how['built_in'], contains('奶茶'));
   });
 
   ThemeState theme() => container.read(themeControllerProvider);

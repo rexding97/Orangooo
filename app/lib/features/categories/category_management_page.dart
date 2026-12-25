@@ -1126,7 +1126,6 @@ class _IconPickerSheetState extends ConsumerState<_IconPickerSheet> {
   Widget build(BuildContext context) {
     final c = context.colors;
     final cat = widget.category;
-    final media = ref.watch(mediaStoreProvider);
     return SizedBox(
       height: MediaQuery.sizeOf(context).height * 0.62,
       child: Column(
@@ -1201,16 +1200,7 @@ class _IconPickerSheetState extends ConsumerState<_IconPickerSheet> {
                   label: base.length >= 4 ? '#${base.substring(0, 4)}' : '#$base',
                   selected: cat.iconType == 'custom' && cat.iconRef == path,
                   onTap: () => Navigator.of(context).pop(_IconPick('custom', path, cat.colorSlot)),
-                  child: ClipOval(
-                    child: Image.file(
-                      media.iconFile(path),
-                      width: 38,
-                      height: 38,
-                      fit: BoxFit.cover,
-                      cacheWidth: 152,
-                      errorBuilder: (_, _, _) => Icon(Icons.broken_image_outlined, size: 18, color: c.text2),
-                    ),
-                  ),
+                  child: CategoryIcon(iconRef: path, iconType: 'custom', size: 38),
                 );
               },
             ),

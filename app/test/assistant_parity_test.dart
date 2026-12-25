@@ -2,6 +2,7 @@ import 'dart:io';
 
 import 'package:chengtuan_ledger/ai/agent_actions.dart';
 import 'package:chengtuan_ledger/ai/agent_ledger_actions.dart';
+import 'package:chengtuan_ledger/ai/agent_icon_actions.dart';
 import 'package:chengtuan_ledger/ai/agent_look_actions.dart';
 import 'package:chengtuan_ledger/ai/assistant_api.dart';
 import 'package:chengtuan_ledger/ai/assistant_app.dart';
@@ -160,6 +161,7 @@ const _byHuman = {
 const _notActions = {
   // 对话和识别自己的界面
   'confirmAction', 'undoAction', 'retry', 'saveDraft', 'draftEdited', 'pickActionBills',
+  'pickIcons',
   'refreshAction', 'syncWithStorage', 'recognizeText', 'propose', 'setCategory', 'take', 'pick',
   'pickFromCamera', 'pickMultiple', 'consumePendingCapture', 'allow',
   // 撤销刚做的
@@ -239,7 +241,7 @@ void main() {
     bool exists(String how) => switch (how.split(':')) {
       ['config', final what] => configDos.contains("case '$what':"),
       ['setting', final key] => assistantSettings.any((s) => s.key == key),
-      ['app.run', final what] => assistantTasks.containsKey(what) || assistantSteps.contains(what) || assistantLooks.contains(what),
+      ['app.run', final what] => assistantTasks.containsKey(what) || assistantSteps.contains(what) || assistantLooks.contains(what) || what == assistantIconTask,
       ['page', final name] => assistantPages.containsKey(name),
       [final name] => isAllowedAgentAction(name),
       _ => false,

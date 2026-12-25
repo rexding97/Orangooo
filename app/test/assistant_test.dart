@@ -822,6 +822,74 @@ void main() {
     expect(asked.text, contains('请确认下面的操作'));
   });
 
+  testWidgets('AI 助手画图标：几个样子摆出来，点一个再换上，能撤销；都不要就不变', (tester) async {
+    final h = await _pumpAiApp(
+      tester,
+      demoImages: const [1],
+      response: const AiRecognizeResponse(images: [], drafts: [], unassignedImageIndexes: []),
+    );
+    final turn = {
+      'reply': '画了三个，挑一个吧。',
+      'actions': [
+        {
+          'id': 'act_1',
+          'name': 'app.run',
+          'arguments': {
+            'do': 'icon.draw',
+            'icons': [
+              {
+                'category': '餐饮/奶茶',
+                'ideas': [
+                  {'name': '听诊器', 'draw': "<path d='M22 14v14a10 10 0 0 0 20 0V14' fill='none'/><circle cx='48' cy='36' r='6' fill='white'/>"},
+                  {'name': '猫爪', 'draw': "<ellipse cx='32' cy='40' rx='14' ry='11' fill='white'/><circle cx='18' cy='26' r='5' fill='white'/>"},
+                  {'name': '药箱', 'draw': "<rect x='14' y='24' width='36' height='26' rx='6' fill='white'/>"},
+                ],
+              },
+            ],
+          },
+        },
+      ],
+    };
+    _assistantFactory.api = _ScriptedAgentApi([turn, turn]);
+    await _openAssistant(tester);
+    Future<AssistantMessage> say(String text) async {
+      await tester.enterText(find.byKey(const ValueKey('assistant-input')), text);
+      await tester.pump();
+      await tester.tap(find.byKey(const ValueKey('assistant-send')));
+      await _waitIdle(tester, h);
+      await tester.pumpAndSettle();
+      return h.container.read(assistantProvider).last;
+    }
+
+    Future<Category> cat() async => (await tester.runAsync(
+      () => (h.db.select(h.db.categories)..where((c) => c.name.equals('奶茶'))).getSingle(),
+    ))!;
+    Future<void> tap(String key) async {
+      await tester.ensureVisible(find.byKey(ValueKey(key)));
+      await tester.pumpAndSettle();
+      await tester.tap(find.byKey(ValueKey(key)));
+      await _advance(tester, 800);
+      await tester.pumpAndSettle();
+    }
+
+    final before = await cat();
+    final m = await say('给奶茶画个图标');
+    for (final name in ['听诊器', '猫爪', '药箱']) {
+      expect(find.text(name), findsOneWidget);
+    }
+    await tap('assistant-icon-act_1-0-1');
+    expect((await cat()).iconRef, before.iconRef, reason: '只是挑，还没换');
+    await tap('assistant-action-${m.id}-act_1-confirm');
+    expect((await cat()).iconType, 'custom');
+    expect(find.textContaining('餐饮/奶茶 → 猫爪'), findsOneWidget);
+    await tap('assistant-action-${m.id}-act_1-undo');
+    expect((await cat()).iconRef, before.iconRef);
+
+    final again = await say('再画一次');
+    await tap('assistant-action-${again.id}-act_1-cancel');
+    expect((await cat()).iconRef, before.iconRef);
+  });
+
   testWidgets('AI 助手：查到的账单能点开、能接着说「这些」批量改、去掉几笔、撤销；重启后对话还在', (tester) async {
     final bills = <int>[];
     final h = await _pumpAiApp(

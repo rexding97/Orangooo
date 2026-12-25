@@ -24,6 +24,8 @@ import android.view.ViewConfiguration
 import android.view.WindowManager
 import android.view.accessibility.AccessibilityEvent
 import android.view.accessibility.AccessibilityNodeInfo
+import android.view.animation.OvershootInterpolator
+import android.widget.FrameLayout
 import android.widget.ImageView
 import android.widget.LinearLayout
 import android.widget.TextView
@@ -40,8 +42,9 @@ import kotlin.math.roundToInt
  * 截屏记账：
  * - 只在无障碍配置里列出的应用（微信 / 支付宝等）中监听窗口变化；
  * - 页面文字命中「支付成功 / 账单详情」等关键词时，显示一个悬浮的「📸 截屏记账」按钮；
- * - 用户点击按钮才调用 takeScreenshot（Android 11+），可以连续截多张，点「确定」后
- *   把图片路径交给 Flutter（LedgerActivity -> MethodChannel），复用现有 AI 识别与确认页。
+ * - 用户点击按钮才调用 takeScreenshot（Android 11+），可以连续截多张，点对勾后
+ *   把图片路径交给 Flutter 在后台识别，不离开正在用的应用；悬浮团子显示进度（[CaptureJob]），
+ *   记好了点开才打开 App 确认。
  *
  * 无障碍服务本身不解析、不上传任何屏幕文字，只在本机做关键词匹配。
  */
@@ -87,6 +90,7 @@ open class AutoBillAccessibilityService : AccessibilityService() {
         val THEME_ON_PRIMARY = 0xFF3A2B28.toInt()
         val THEME_TEXT = 0xFF4A3F3A.toInt()
         val THEME_TEXT2 = 0xFF6E5F57.toInt()
+        val THEME_OK = 0xFF3E9B6E.toInt()
         val THEME_BORDER = 0xFFF3E4D8.toInt()
         val THEME_SURFACE2 = 0xFFFFF1E6.toInt()
         const val OCR_MAX_TEXT_LENGTH = 40
@@ -106,8 +110,32 @@ open class AutoBillAccessibilityService : AccessibilityService() {
         const val MAX_CAPTURES = 30
         const val CACHE_DIR = "screenshot_bills"
 
+        /** 结果先是一条带字的，这么久没点就收成小图标。 */
+        const val JOB_PILL_MS = 10_000L
+
+        /** 这么久没消息，就当 App 那边出了问题，让用户点开看。 */
+        const val JOB_TIMEOUT_MS = 180_000L
+
         @Volatile
         var instance: AutoBillAccessibilityService? = null
+
+        // 下面三个只在主线程用。
+        /** 有点过对勾、等 App 在后台取走的截图。 */
+        private var submitted = false
+
+        /** 用户点开的是哪一次，App 打开后取走。 */
+        private var openTicket: String? = null
+        private var appVisible = false
+
+        fun isCaptureSubmitted(): Boolean = submitted
+
+        fun takeOpenTicket(): String? = openTicket.also { openTicket = null }
+
+        /** App 自己在前台时有自己的提示，不再叠一个悬浮的。 */
+        fun setAppVisible(visible: Boolean) {
+            appVisible = visible
+            instance?.onAppVisibleChanged()
+        }
 
         // 最近一次事件/检测结果（只在内存里，不存屏幕文字，供设置页诊断用）。
         @Volatile private var diagLastEventAt = 0L
@@ -590,6 +618,7 @@ open class AutoBillAccessibilityService : AccessibilityService() {
 
         @Synchronized
         fun consumePendingCapture(context: Context): List<String> {
+            submitted = false
             val file = File(context.filesDir, PENDING_FILE)
             if (!file.exists()) return emptyList()
             val text = try {
@@ -659,6 +688,12 @@ open class AutoBillAccessibilityService : AccessibilityService() {
     private var overlayView: View? = null
     private var overlayParams: WindowManager.LayoutParams? = null
     private val captures = mutableListOf<File>()
+    private var job: CaptureJob? = null
+    private var jobRunnable: Runnable? = null
+
+    /** 正在截图或正在记，悬浮团子不能自动消失，也不用再判断页面。 */
+    private val busy: Boolean
+        get() = captures.isNotEmpty() || job != null
     private var captureInFlight = false
     private var lastCaptureAt = 0L
     private var lastEvaluateAt = 0L
@@ -791,28 +826,29 @@ open class AutoBillAccessibilityService : AccessibilityService() {
     fun onSettingsChanged() {
         if (!isCaptureEnabled(this)) {
             clearCaptures()
+            setJob(null)
             hideOverlay()
             return
         }
-        if (!isAlwaysShow(this) && captures.isEmpty() && overlayView != null) {
+        if (!isAlwaysShow(this) && !busy && overlayView != null) {
             hideOverlay()
             return
         }
-        if (overlayView != null && captures.isEmpty()) {
+        if (overlayView != null && !busy) {
             scheduleAutoHide()
         }
     }
 
     /** 正显示着就马上换成新的样子；正在截图确认时不打断。 */
     fun onBubbleLookChanged() {
-        if (overlayView == null || captures.isNotEmpty()) return
+        if (overlayView == null || busy) return
         hideOverlay()
         showOverlay()
     }
 
     /** 没在拖动、没在截图时的不透明度。 */
     private fun idleAlpha(): Float =
-        if (captures.isEmpty()) bubbleLook(this).getValue("opacity") / 100f else 1f
+        if (busy) 1f else bubbleLook(this).getValue("opacity") / 100f
 
     fun onSamplingChanged() {
         mainHandler.removeCallbacks(samplingPoll)
@@ -836,7 +872,7 @@ open class AutoBillAccessibilityService : AccessibilityService() {
         ocrScheduleRunnable = null
         ensureWebAccessibilityInfo()
         onSamplingChanged()
-        if (isCaptureEnabled(this) && !isAlwaysShow(this)) {
+        if (isCaptureEnabled(this) && !isAlwaysShow(this) && !busy) {
             hideOverlay()
         }
     }
@@ -849,12 +885,12 @@ open class AutoBillAccessibilityService : AccessibilityService() {
     /// 空闲悬浮条按配置的无操作时长自动收起；开始截屏（已截到图）后不再自动消失。
     private fun scheduleAutoHide() {
         cancelAutoHide()
-        if (captures.isNotEmpty() || overlayView == null) return
+        if (busy || overlayView == null) return
         val seconds = getAutoHideSeconds(this)
         if (seconds <= 0) return
         val runnable = Runnable {
             autoHideRunnable = null
-            if (captures.isEmpty() && overlayView != null && isCaptureEnabled(this)) {
+            if (!busy && overlayView != null && isCaptureEnabled(this)) {
                 suppressUntilPageChange = true
                 hideOverlay()
             }
@@ -864,7 +900,7 @@ open class AutoBillAccessibilityService : AccessibilityService() {
     }
 
     private fun resetAutoHideFromTouch() {
-        if (captures.isEmpty()) scheduleAutoHide()
+        if (!busy) scheduleAutoHide()
     }
 
     override fun onAccessibilityEvent(event: AccessibilityEvent?) {
@@ -894,8 +930,8 @@ open class AutoBillAccessibilityService : AccessibilityService() {
         diagLastEventType = eventTypeName(event.eventType)
         diagEventCount++
 
-        // 已经开始截屏后，悬浮条保持显示，方便用户跨页面/跨应用继续截。
-        if (captures.isNotEmpty()) return
+        // 已经开始截屏、或上一次还在记，悬浮条保持现在的样子，跨页面、跨应用都在。
+        if (busy) return
 
         if (event.eventType == AccessibilityEvent.TYPE_WINDOW_STATE_CHANGED) {
             suppressUntilPageChange = false
@@ -937,7 +973,7 @@ open class AutoBillAccessibilityService : AccessibilityService() {
 
         // 悬浮条已经在屏幕上：不用再重复读页面、跑 OCR 了。
         // 悬浮条按「自动收起」或「截屏确认 / 取消」结束后，才重新开始判断。
-        if (overlayView != null && captures.isEmpty()) {
+        if (overlayView != null) {
             diagShown = true
             return
         }
@@ -971,7 +1007,7 @@ open class AutoBillAccessibilityService : AccessibilityService() {
         evaluateRunnable?.let { mainHandler.removeCallbacks(it) }
         val runnable = Runnable {
             evaluateRunnable = null
-            if (!isCaptureEnabled(this) || captures.isNotEmpty()) return@Runnable
+            if (!isCaptureEnabled(this) || busy) return@Runnable
             lastEvaluateAt = System.currentTimeMillis()
             evaluatePage(pkg)
         }
@@ -1046,7 +1082,7 @@ open class AutoBillAccessibilityService : AccessibilityService() {
 
     private fun evaluatePage(pkg: String) {
         // 悬浮条已经弹出（或已截到图）时不再重复判断；已排队的延迟任务也在这一步拦下。
-        if (overlayView != null || captures.isNotEmpty()) return
+        if (overlayView != null || busy) return
         val evalStartedAt = android.os.SystemClock.uptimeMillis()
         val activity = currentPageActivity
 
@@ -1099,7 +1135,7 @@ open class AutoBillAccessibilityService : AccessibilityService() {
         ocrScheduleRunnable?.let { mainHandler.removeCallbacks(it) }
         val runnable = Runnable {
             ocrScheduleRunnable = null
-            if (!isCaptureEnabled(this) || captures.isNotEmpty() || ocrInFlight) return@Runnable
+            if (!isCaptureEnabled(this) || busy || ocrInFlight) return@Runnable
             // 悬浮条已弹出就不再兜底 OCR，避免重复截屏识别。
             if (overlayView != null) return@Runnable
             if (!isOcrOnly(this)) {
@@ -1435,7 +1471,7 @@ open class AutoBillAccessibilityService : AccessibilityService() {
             }
         }
         overlayDragged = false
-        overlayShowsPanel = false
+        overlayShowsPanel = showsPanel
         idleOverlayX = null
         idleOverlayY = null
         addOverlayView(buildOverlayView())
@@ -1510,7 +1546,7 @@ open class AutoBillAccessibilityService : AccessibilityService() {
     private fun renderOverlay() {
         val old = overlayView ?: return
         val params = overlayParams ?: return
-        val showingPanel = captures.isNotEmpty()
+        val showingPanel = showsPanel
         if (!overlayShowsPanel && showingPanel) {
             // 进入截屏确认面板前记住悬浮球的位置，取消时放回原处。
             idleOverlayX = params.x
@@ -1535,11 +1571,7 @@ open class AutoBillAccessibilityService : AccessibilityService() {
         } else {
             addOverlayView(buildOverlayView())
         }
-        if (captures.isEmpty()) {
-            scheduleAutoHide()
-        } else {
-            cancelAutoHide()
-        }
+        if (busy) cancelAutoHide() else scheduleAutoHide()
     }
 
     private fun hideOverlay() {
@@ -1564,8 +1596,168 @@ open class AutoBillAccessibilityService : AccessibilityService() {
         params.y = params.y.coerceIn(0, (dm.heightPixels - h - dp(24)).coerceAtLeast(0))
     }
 
+    /** 现在显示的是一长条，不是团子；只有团子的位置才记下来。 */
+    private val showsPanel: Boolean
+        get() = captures.isNotEmpty() || job?.expanded == true
+
     private fun buildOverlayView(): View {
-        return if (captures.isEmpty()) buildIdlePill() else buildCapturePanel()
+        val current = job
+        return when {
+            captures.isNotEmpty() -> buildCapturePanel()
+            current == null -> buildIdlePill()
+            current.expanded -> buildJobPill(current)
+            else -> buildJobBubble(current)
+        }
+    }
+
+    private fun dumpling(sizeDp: Int) = ImageView(this).apply {
+        setImageResource(R.drawable.ic_tuji)
+        scaleType = ImageView.ScaleType.FIT_CENTER
+        layoutParams = FrameLayout.LayoutParams(dp(sizeDp), dp(sizeDp), Gravity.CENTER)
+    }
+
+    private fun jobBadge(current: CaptureJob): JobBadge {
+        val ok = current.state == CaptureJob.State.READY
+        return JobBadge(this, ok, if (ok) THEME_OK else THEME_PRIMARY, if (ok) Color.WHITE else THEME_ON_PRIMARY)
+    }
+
+    /** 收缩后的小团子：正在记时外面一圈在转，有结果后右下角带标记。 */
+    private fun buildJobBubble(current: CaptureJob): View {
+        val size = bubbleLook(this).getValue("size").coerceAtLeast(40)
+        val working = current.state == CaptureJob.State.WORKING
+        val bubble = FrameLayout(this).apply {
+            minimumWidth = dp(size)
+            minimumHeight = dp(size)
+            background = pillBackground(Color.WHITE)
+            elevation = dp(6).toFloat()
+            contentDescription = if (working) "正在记账" else "${current.title}，点开确认"
+        }
+        bubble.addView(dumpling((size * 0.68f).roundToInt()))
+        if (working) {
+            val ring = WorkingRing(this, dp(3).toFloat(), THEME_PRIMARY_SOFT, THEME_PRIMARY)
+            bubble.addView(ring, FrameLayout.LayoutParams(dp(size), dp(size), Gravity.CENTER))
+        } else {
+            val badge = (size * 0.38f).roundToInt()
+            bubble.addView(jobBadge(current), FrameLayout.LayoutParams(dp(badge), dp(badge), Gravity.BOTTOM or Gravity.END))
+        }
+        attachDrag(bubble, clickable = true) { if (working) toast("正在记，好了提醒你") else openJob() }
+        popIn(bubble)
+        return bubble
+    }
+
+    /** 有结果时的一长条：点哪里都是打开，叉是先不管。 */
+    private fun buildJobPill(current: CaptureJob): View {
+        val pill = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+            setPadding(dp(8), dp(6), dp(4), dp(6))
+            background = pillBackground(Color.WHITE, 24, THEME_BORDER)
+            elevation = dp(6).toFloat()
+            contentDescription = "${current.title}，点开确认"
+        }
+        val icon = FrameLayout(this).apply {
+            addView(dumpling(32))
+            addView(jobBadge(current), FrameLayout.LayoutParams(dp(15), dp(15), Gravity.BOTTOM or Gravity.END))
+        }
+        pill.addView(icon, LinearLayout.LayoutParams(dp(38), dp(36)))
+        val texts = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            setPadding(dp(8), 0, dp(4), 0)
+        }
+        texts.addView(TextView(this).apply {
+            text = current.title
+            textSize = 13.5f
+            maxWidth = dp(190)
+            maxLines = 1
+            ellipsize = TextUtils.TruncateAt.END
+            setTextColor(THEME_TEXT)
+            typeface = android.graphics.Typeface.DEFAULT_BOLD
+        })
+        texts.addView(TextView(this).apply {
+            text = if (current.state == CaptureJob.State.READY) "点开确认" else "点开看看"
+            textSize = 11.5f
+            setTextColor(THEME_TEXT2)
+        })
+        pill.addView(texts)
+        pill.addView(TextView(this).apply {
+            text = "✕"
+            textSize = 13f
+            gravity = Gravity.CENTER
+            setTextColor(THEME_TEXT2)
+            contentDescription = "先不确认"
+            setOnClickListener { dismissJob() }
+        }, LinearLayout.LayoutParams(dp(36), dp(40)))
+        attachDrag(pill, clickable = true) { openJob() }
+        popIn(pill)
+        return pill
+    }
+
+    private fun popIn(view: View) {
+        view.scaleX = 0.6f
+        view.scaleY = 0.6f
+        view.animate().scaleX(1f).scaleY(1f).setDuration(260).setInterpolator(OvershootInterpolator(1.6f)).start()
+    }
+
+    private fun setJob(next: CaptureJob?) {
+        jobRunnable?.let { mainHandler.removeCallbacks(it) }
+        jobRunnable = null
+        job = next
+        if (next == null) return
+        val (after, change) = when {
+            next.state == CaptureJob.State.WORKING ->
+                JOB_TIMEOUT_MS to CaptureJob(CaptureJob.State.ATTENTION, "这次还没记好", next.ticket)
+            next.expanded -> JOB_PILL_MS to next.collapsed()
+            else -> return
+        }
+        val runnable = Runnable {
+            setJob(change)
+            showJob()
+        }
+        jobRunnable = runnable
+        mainHandler.postDelayed(runnable, after)
+    }
+
+    private fun showJob() {
+        if (appVisible) hideOverlay() else if (overlayView == null) showOverlay() else renderOverlay()
+    }
+
+    /** App 那边告诉悬浮团子识别到哪一步了；空的是这次不用管了。 */
+    fun onJobReport(next: CaptureJob?) {
+        // 用户已经点了「先不确认」：结果在 App 的待核对里。
+        val current = job ?: return
+        if (next == null) {
+            setJob(null)
+            return hideOverlay()
+        }
+        if (next.state == CaptureJob.State.WORKING) {
+            // 样子不变，只是重新计时，并记下是哪一笔。
+            if (current.state == CaptureJob.State.WORKING) setJob(next)
+            return
+        }
+        // App 开着时，它自己会提示。
+        setJob(if (appVisible) null else next)
+        showJob()
+    }
+
+    private fun onAppVisibleChanged() {
+        val current = job ?: return
+        if (current.state != CaptureJob.State.WORKING) setJob(null)
+        if (appVisible) hideOverlay() else if (job != null) showJob()
+    }
+
+    private fun openJob() {
+        val current = job ?: return
+        openTicket = current.ticket
+        setJob(null)
+        hideOverlay()
+        openLedger()
+    }
+
+    private fun dismissJob() {
+        setJob(null)
+        suppressUntilPageChange = true
+        hideOverlay()
+        toast("先留着了，在橙团记账首页可以接着确认")
     }
 
     private fun buildIdlePill(): View {
@@ -1639,7 +1831,7 @@ open class AutoBillAccessibilityService : AccessibilityService() {
             scaleType = ImageView.ScaleType.FIT_CENTER
             setPadding(dp(7), dp(7), dp(7), dp(7))
             background = pillBackground(THEME_PRIMARY)
-            contentDescription = "确定上传"
+            contentDescription = "记这一笔"
             setOnClickListener { confirmCaptures() }
         }
         panel.addView(confirm, LinearLayout.LayoutParams(dp(32), dp(32)).apply {
@@ -1700,7 +1892,7 @@ open class AutoBillAccessibilityService : AccessibilityService() {
                         params.x = (startX + dx).toInt()
                         params.y = (startY + dy).toInt()
                         clampOverlayPosition(params)
-                        val nowInHideZone = captures.isEmpty() && ev.rawY >= hideZoneTop
+                        val nowInHideZone = captures.isEmpty() && !overlayShowsPanel && ev.rawY >= hideZoneTop
                         if (nowInHideZone != inHideZone) {
                             inHideZone = nowInHideZone
                             overlayView?.alpha = if (inHideZone) 0.4f else 1f
@@ -1721,9 +1913,14 @@ open class AutoBillAccessibilityService : AccessibilityService() {
                 MotionEvent.ACTION_UP -> {
                     overlayView?.alpha = idleAlpha()
                     if (inHideZone) {
+                        // 还在记的，藏起来也接着记，好了再出来。
+                        if (job != null && job?.state != CaptureJob.State.WORKING) {
+                            dismissJob()
+                            return@setOnTouchListener true
+                        }
                         suppressUntilPageChange = true
                         hideOverlay()
-                        toast("已隐藏悬浮球，换页后会重新出现")
+                        toast(if (job == null) "已隐藏悬浮球，换页后会重新出现" else "先藏起来，记好了提醒你")
                         return@setOnTouchListener true
                     }
                     if (!moved && clickable) onClick?.invoke()
@@ -1855,20 +2052,37 @@ open class AutoBillAccessibilityService : AccessibilityService() {
         }
     }
 
+    /** 对勾：交给 App 在后台识别，人留在现在的应用里。 */
     private fun confirmCaptures() {
         if (captures.isEmpty()) return
-        val paths = captures.map { it.absolutePath }
         try {
-            val arr = JSONArray()
-            for (p in paths) arr.put(p)
-            File(filesDir, PENDING_FILE).writeText(arr.toString())
+            addPendingCapture(this, captures.map { it.absolutePath })
         } catch (_: Exception) {
             toast("保存截屏列表失败，请重试")
             return
         }
         captures.clear()
         suppressUntilPageChange = false
-        hideOverlay()
+        submitted = true
+        setJob(CaptureJob(CaptureJob.State.WORKING))
+        showJob()
+        toast("正在记，好了提醒你")
+        // 让团子先收起来，再启动 App 的引擎；没启动过时要占住主线程一小会儿。
+        mainHandler.postDelayed({ handOver() }, 300L)
+    }
+
+    private fun handOver() {
+        try {
+            val app = application as ChengtuanApplication
+            app.engine()
+            app.channels.notifyCaptureSubmitted()
+        } catch (_: Exception) {
+            setJob(CaptureJob(CaptureJob.State.ATTENTION, "后台没启动起来"))
+            showJob()
+        }
+    }
+
+    private fun openLedger() {
         try {
             val intent = Intent(this, LedgerActivity::class.java).apply {
                 action = LedgerActivity.ACTION_SCREENSHOT_CAPTURE

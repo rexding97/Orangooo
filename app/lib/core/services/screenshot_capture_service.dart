@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'dart:io';
 
 import 'package:flutter/services.dart';
@@ -345,17 +346,55 @@ class ScreenshotCaptureService {
     }
   }
 
-  /// 原生侧点「确定」拉起 App 时回调；[listener] 收到后应去读待处理截图。
-  void setCaptureListener(void Function()? listener) {
-    if (listener == null) {
-      _channel.setMethodCallHandler(null);
-      return;
+  /// 有点过对勾、等着在后台识别的截图。
+  Future<bool> isCaptureSubmitted() async => await _quiet<bool>('isCaptureSubmitted') ?? false;
+
+  /// 告诉悬浮团子识别到哪一步；[ticket] 用户点开时会从 [takeOpenCapture] 原样拿回来。
+  Future<void> reportCapture(CaptureProgress state, {String title = '', String ticket = ''}) =>
+      _quiet<void>('reportCapture', {'state': state.name, 'title': title, 'ticket': ticket});
+
+  /// 用户刚从悬浮团子点开的是哪一次；不是从那里来的返回 null，空字符串是截图还没取走。
+  Future<String?> takeOpenCapture() => _quiet<String>('takeOpenCapture');
+
+  /// 退回刚才的应用，[message] 用系统的小字提示。没有界面可退时返回 false。
+  Future<bool> returnToPreviousApp([String? message]) async =>
+      await _quiet<bool>('returnToPreviousApp', message) ?? false;
+
+  Future<T?> _quiet<T>(String method, [Object? arguments]) async {
+    try {
+      return await _channel.invokeMethod<T>(method, arguments);
+    } on MissingPluginException {
+      return null;
+    } on PlatformException {
+      return null;
     }
+  }
+
+  static final _signals = StreamController<CaptureSignal>.broadcast();
+
+  /// 悬浮团子那边来的通知。切换账本时新旧两个首页会同时在，所以用可以多人听的流。
+  Stream<CaptureSignal> get signals {
     _channel.setMethodCallHandler((call) async {
-      if (call.method == 'onCaptureReady') listener();
+      final signal = CaptureSignal.values.where((s) => s.method == call.method).firstOrNull;
+      if (signal != null) _signals.add(signal);
     });
+    return _signals.stream;
   }
 }
+
+enum CaptureSignal {
+  /// App 被拉到前台，有截图要处理或有一笔要确认。
+  opened('onCaptureReady'),
+
+  /// 用户点了对勾，人还在别的应用里。
+  submitted('onCaptureSubmitted');
+
+  const CaptureSignal(this.method);
+  final String method;
+}
+
+/// 悬浮团子的状态，名字和 CaptureJob.State 对应；[none] 是这次不用管了。
+enum CaptureProgress { working, ready, attention, none }
 
 const Map<String, String> _captureApps = {
   'com.eg.android.AlipayGphone': '支付宝',

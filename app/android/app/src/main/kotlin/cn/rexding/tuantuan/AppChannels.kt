@@ -134,6 +134,22 @@ class AppChannels(private val app: Application, messenger: BinaryMessenger) {
                 }
                 "consumePendingCapture" ->
                     result.success(AutoBillAccessibilityService.consumePendingCapture(app))
+                "isCaptureSubmitted" ->
+                    result.success(AutoBillAccessibilityService.isCaptureSubmitted())
+                "reportCapture" -> {
+                    val next = CaptureJob.State.of(call.argument<String>("state"))?.let {
+                        CaptureJob(it, call.argument<String>("title").orEmpty(), call.argument<String>("ticket").orEmpty())
+                    }
+                    AutoBillAccessibilityService.instance?.onJobReport(next)
+                    result.success(null)
+                }
+                "takeOpenCapture" -> result.success(AutoBillAccessibilityService.takeOpenTicket())
+                "returnToPreviousApp" -> {
+                    (call.arguments as? String)?.let {
+                        android.widget.Toast.makeText(app, it, android.widget.Toast.LENGTH_SHORT).show()
+                    }
+                    result.success(activity?.moveTaskToBack(true) ?: false)
+                }
                 "isScreenshotSupported" ->
                     result.success(Build.VERSION.SDK_INT >= Build.VERSION_CODES.R)
                 else -> result.notImplemented()
@@ -289,6 +305,11 @@ class AppChannels(private val app: Application, messenger: BinaryMessenger) {
 
     fun notifyCaptureReady() {
         channel.invokeMethod("onCaptureReady", null)
+    }
+
+    /** 引擎刚启动时 Dart 还收不到，它启动完会自己来问一次。 */
+    fun notifyCaptureSubmitted() {
+        channel.invokeMethod("onCaptureSubmitted", null)
     }
 
     /** 返回 true 表示这个结果由这里处理。 */

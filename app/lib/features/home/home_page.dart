@@ -40,6 +40,7 @@ import '../../ai/ai_trial.dart';
 import '../ai_import/ai_import_page.dart';
 import '../categories/category_grid_picker.dart';
 import '../ai_import/ai_jobs_strip.dart';
+import '../ai_import/background_capture.dart';
 import '../image_viewer/fullscreen_image_viewer.dart';
 import '../settings/ai_server_gate.dart';
 import '../ledgers/ledger_widgets.dart';
@@ -190,7 +191,7 @@ class _HomePageState extends ConsumerState<HomePage>
   Timer? _highlightTimer;
 
   /// 截屏记账：原生侧点「确定」后拉起 App 时的待处理截图路径。
-  ScreenshotCaptureService? _captureService;
+  StreamSubscription<CaptureSignal>? _captureSignals;
   List<String>? _pendingCapturePaths;
   bool _checkingCapture = false;
   bool _captureFlowBusy = false;
@@ -205,10 +206,9 @@ class _HomePageState extends ConsumerState<HomePage>
         .events
         .listen(_onAiJobEvent);
     final captureService = ref.read(screenshotCaptureServiceProvider);
-    _captureService = captureService;
-    captureService.setCaptureListener(
-      () => unawaited(_checkPendingScreenshotCapture()),
-    );
+    _captureSignals = captureService.signals.listen((s) {
+      if (s == CaptureSignal.opened) unawaited(_checkPendingScreenshotCapture());
+    });
     WidgetsBinding.instance.addPostFrameCallback((_) {
       unawaited(_checkPendingScreenshotCapture());
     });
@@ -217,7 +217,7 @@ class _HomePageState extends ConsumerState<HomePage>
   @override
   void dispose() {
     WidgetsBinding.instance.removeObserver(this);
-    _captureService?.setCaptureListener(null);
+    unawaited(_captureSignals?.cancel());
     _aiEventsSub?.cancel();
     _highlightTimer?.cancel();
     _scrollController.dispose();
@@ -292,26 +292,42 @@ class _HomePageState extends ConsumerState<HomePage>
 
   /// 检查悬浮截屏和从其他应用分享进来的图片；AI 可用时自动开始识别。
   Future<void> _checkPendingScreenshotCapture() async {
-    if (_checkingCapture || !Platform.isAndroid) return;
+    if (_checkingCapture) return;
+    final service = ref.read(screenshotCaptureServiceProvider);
+    final ticket = await service.takeOpenCapture();
+    if (!mounted) return;
+    if (parseCaptureTicket(ticket ?? '') case final open?) return _openCapture(open.ledgerId, open.jobId);
+    if (_checkingCapture) return;
     // 不能记账时先不取，截图留在系统那边；换到能记账的账本后再识别。
     if (ref.read(ledgerReadOnlyReasonProvider) != null) return;
     _checkingCapture = true;
     try {
       if (_pendingCapturePaths == null) {
-        final paths = await ref
-            .read(screenshotCaptureServiceProvider)
-            .consumePendingCapture();
+        final paths = await service.consumePendingCapture();
         if (paths.isEmpty || !mounted) return;
         _pendingCapturePaths = paths;
       }
       if (!mounted) return;
-      await _resumePendingScreenshotCapture();
+      await _resumePendingScreenshotCapture(goBack: ticket != null);
     } finally {
       _checkingCapture = false;
     }
   }
 
-  Future<void> _resumePendingScreenshotCapture() async {
+  /// 在悬浮团子上点开的那一笔：确认完回到刚才的应用。
+  Future<void> _openCapture(String ledgerId, int jobId) async {
+    if (ref.read(appDatabaseProvider).localId != ledgerId) {
+      final ledgers = ref.read(ledgerManagerProvider).ledgers;
+      final name = ledgers.where((l) => l.localId == ledgerId).firstOrNull?.name;
+      return showAppSnack(context, name == null ? '这笔所在的账本已经不在了' : '这笔在「$name」里，切回那本账就能确认');
+    }
+    if (ref.read(aiJobsProvider.notifier).byId(jobId) == null) {
+      return showAppSnack(context, '这次识别已经处理过了');
+    }
+    await _openAiJob(jobId, goBack: true);
+  }
+
+  Future<void> _resumePendingScreenshotCapture({required bool goBack}) async {
     if (_captureFlowBusy) return;
     final paths = _pendingCapturePaths;
     if (paths == null || paths.isEmpty) return;
@@ -326,7 +342,7 @@ class _HomePageState extends ConsumerState<HomePage>
       }
       if (!identical(_pendingCapturePaths, paths)) return;
       _pendingCapturePaths = null;
-      await _launchAiImport(paths);
+      await _launchAiImport(paths, goBack: goBack);
     } finally {
       _captureFlowBusy = false;
     }
@@ -537,7 +553,7 @@ class _HomePageState extends ConsumerState<HomePage>
   }
 
   /// 用已有的图片路径启动一次 AI 识别并打开确认页（选图和截屏记账共用）。
-  Future<void> _launchAiImport(List<String> paths) async {
+  Future<void> _launchAiImport(List<String> paths, {bool goBack = false}) async {
     final usable = <String>[];
     for (final path in paths) {
       if (usable.length >= AiImportMode.maxImages) break;
@@ -552,17 +568,25 @@ class _HomePageState extends ConsumerState<HomePage>
       return;
     }
     final id = ref.read(aiJobsProvider.notifier).start(usable);
-    await _openAiJob(id);
+    await _openAiJob(id, goBack: goBack);
   }
 
   /// 打开某个识别任务的草稿页；保存后提示并在需要时跳到账单所在月份。
-  Future<void> _openAiJob(int jobId) async {
+  /// [goBack] 从别的应用里点悬浮团子过来的，确认完送回去，不留在这里。
+  Future<void> _openAiJob(int jobId, {bool goBack = false}) async {
     if (ref.read(aiJobsProvider.notifier).byId(jobId) == null) return;
     ScaffoldMessenger.of(context).hideCurrentSnackBar();
     final result = await Navigator.of(context).push<AiImportSaveResult>(
       MaterialPageRoute(builder: (_) => AiImportPage(jobId: jobId)),
     );
-    if (!mounted || result == null) return;
+    if (!mounted) return;
+    if (goBack) {
+      final saved = result?.count ?? 0;
+      final service = ref.read(screenshotCaptureServiceProvider);
+      if (await service.returnToPreviousApp(saved > 0 ? '记好了 $saved 笔' : null)) return;
+      if (!mounted) return;
+    }
+    if (result == null) return;
     final dupNote = result.skippedDuplicates > 0
         ? '，${result.skippedDuplicates} 条重复未保存'
         : '';

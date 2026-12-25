@@ -9,6 +9,7 @@ import 'package:go_router/go_router.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
 import 'ai/ai_import_job.dart';
+import 'features/ai_import/background_capture.dart';
 import 'core/router/app_router.dart';
 import 'core/theme/theme_controller.dart';
 import 'data/ledgers/ledger_contracts.dart';
@@ -84,6 +85,7 @@ class _LedgerScopeState extends State<LedgerScope> with WidgetsBindingObserver {
   late String _currentId;
   String? _openNext;
   DateTime _day = DateTime.now();
+  late final _capture = BackgroundCapture(ledger: () => (id: _currentId, container: _containers[_currentId]!));
 
   @override
   void initState() {
@@ -92,6 +94,7 @@ class _LedgerScopeState extends State<LedgerScope> with WidgetsBindingObserver {
     _activeId = _currentId = widget.manager.active.localId;
     _containers[_activeId] = _create(widget.manager.active);
     widget.manager.addListener(_onLedgers);
+    _capture.start();
     if (WidgetsBinding.instance.lifecycleState case final state?) didChangeAppLifecycleState(state);
   }
 
@@ -99,6 +102,7 @@ class _LedgerScopeState extends State<LedgerScope> with WidgetsBindingObserver {
   void dispose() {
     WidgetsBinding.instance.removeObserver(this);
     widget.manager.removeListener(_onLedgers);
+    _capture.dispose();
     for (final container in _containers.values) {
       container.dispose();
     }

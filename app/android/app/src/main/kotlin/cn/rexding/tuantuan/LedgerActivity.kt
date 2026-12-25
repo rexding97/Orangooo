@@ -28,6 +28,16 @@ class LedgerActivity : FlutterActivity() {
         preferHighestRefreshRate()
     }
 
+    override fun onStart() {
+        super.onStart()
+        AutoBillAccessibilityService.setAppVisible(true)
+    }
+
+    override fun onStop() {
+        super.onStop()
+        AutoBillAccessibilityService.setAppVisible(false)
+    }
+
     /**
      * 不少厂商系统默认把第三方 App 限在 60Hz；分辨率不变的前提下请求屏幕支持的最高刷新率，
      * 滑动和切页更顺。只是偏好设置，省电模式等情况下系统仍可以降下来。

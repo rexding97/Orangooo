@@ -1,0 +1,253 @@
+// 悬浮团子点对勾：人不离开原来的应用，后台识别，进度告诉团子，点开确认完送回去。
+import 'dart:async';
+import 'dart:io';
+
+import 'package:chengtuan_ledger/ai/ai_import_api.dart';
+import 'package:chengtuan_ledger/ai/ai_import_job.dart';
+import 'package:chengtuan_ledger/ai/ai_import_models.dart';
+import 'package:chengtuan_ledger/ai/ai_providers.dart';
+import 'package:chengtuan_ledger/ai/ai_server.dart';
+import 'package:chengtuan_ledger/app.dart';
+import 'package:chengtuan_ledger/core/services/screenshot_capture_service.dart';
+import 'package:chengtuan_ledger/core/theme/theme_controller.dart';
+import 'package:chengtuan_ledger/data/database/app_database.dart';
+import 'package:chengtuan_ledger/data/media/media_store.dart';
+import 'package:chengtuan_ledger/data/providers.dart';
+import 'package:chengtuan_ledger/data/seed/seed_data.dart';
+import 'package:chengtuan_ledger/features/ai_import/ai_import_page.dart';
+import 'package:chengtuan_ledger/features/ai_import/background_capture.dart';
+import 'package:chengtuan_ledger/sync/sync_providers.dart';
+import 'package:chengtuan_ledger/ai/ai_trial.dart';
+import 'package:drift/native.dart';
+import 'package:flutter/services.dart';
+import 'package:flutter_riverpod/flutter_riverpod.dart';
+import 'package:flutter_test/flutter_test.dart';
+import 'package:material_ui/material_ui.dart' show Size, SizedBox, ValueKey;
+import 'package:shared_preferences/shared_preferences.dart';
+
+import 'test_fonts.dart';
+
+class _Api implements AiImportApi {
+  Completer<AiRecognizeResponse> answer = Completer();
+
+  @override
+  Future<AiRecognizeResponse> recognize({
+    required Map<String, dynamic> context,
+    required List<AiUploadImage> images,
+    void Function(int uploadedImages, int totalImages)? onProgress,
+    bool Function()? isCancelled,
+  }) => answer.future;
+
+  @override
+  void close() {}
+}
+
+class _Factory implements AiImportApiFactory {
+  _Factory(this.api);
+  final _Api api;
+  @override
+  AiImportApi create({required String baseUrl, required String token}) => api;
+}
+
+AiRecognizeResponse _response(List<Map<String, dynamic>> drafts) =>
+    AiRecognizeResponse.fromJson({'drafts': drafts, 'unassigned_image_indexes': <int>[]});
+
+void main() {
+  TestWidgetsFlutterBinding.ensureInitialized();
+  const channel = MethodChannel(ScreenshotCaptureService.channelName);
+  final messenger = TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger;
+
+  late Directory tmp;
+  late AppDatabase db;
+  late _Api api;
+  late ProviderContainer container;
+  late List<String> pending;
+  late bool submitted;
+  String? opened;
+  final reports = <Map<Object?, Object?>>[];
+  final returned = <Object?>[];
+
+  Future<void> boot({bool consent = true}) async {
+    SharedPreferences.setMockInitialValues({if (consent) AiServer.trialAllowedKey: true});
+    final prefs = await SharedPreferences.getInstance();
+    tmp = await Directory.systemTemp.createTemp('bg_capture');
+    final store = MediaStore(Directory('${tmp.path}/support'));
+    await store.ensureDirectories();
+    db = AppDatabase(NativeDatabase.memory(), deviceId: 'bg-capture');
+    await seedIfNeeded(db, now: DateTime(2026, 12, 1));
+    final shot = File('assets/demo/demo_1.png').copySync('${tmp.path}/cap_1.png');
+    pending = [shot.path];
+    submitted = true;
+    opened = null;
+    api = _Api();
+    reports.clear();
+    returned.clear();
+    messenger.setMockMethodCallHandler(channel, (call) async {
+      switch (call.method) {
+        case 'isCaptureSubmitted':
+          return submitted;
+        case 'consumePendingCapture':
+          submitted = false;
+          return [...pending, ...(pending = const [])];
+        case 'reportCapture':
+          reports.add(call.arguments as Map<Object?, Object?>);
+        case 'takeOpenCapture':
+          final ticket = opened;
+          opened = null;
+          return ticket;
+        case 'returnToPreviousApp':
+          returned.add(call.arguments);
+          return true;
+      }
+      return null;
+    });
+    container = ProviderContainer(
+      overrides: [
+        sharedPreferencesProvider.overrideWithValue(prefs),
+        appDatabaseProvider.overrideWithValue(db),
+        mediaStoreProvider.overrideWithValue(store),
+        aiImportApiFactoryProvider.overrideWithValue(_Factory(api)),
+        builtInServerUrlProvider.overrideWithValue('https://ledger.test'),
+        trialDeviceProvider.overrideWithValue(() async => 'a' * 64),
+      ],
+    );
+  }
+
+  Future<void> shutdown() async {
+    messenger.setMockMethodCallHandler(channel, null);
+    container.dispose();
+    await db.close();
+    await tmp.delete(recursive: true);
+  }
+
+  Future<void> until(bool Function() done) async {
+    for (var i = 0; i < 200 && !done(); i++) {
+      await Future<void>.delayed(const Duration(milliseconds: 20));
+    }
+    expect(done(), isTrue, reason: '等超时了：$reports');
+  }
+
+  Future<void> signal(String method) => messenger.handlePlatformMessage(
+    ScreenshotCaptureService.channelName,
+    const StandardMethodCodec().encodeMethodCall(MethodCall(method)),
+    (_) {},
+  );
+
+  test('团子上的字：一笔写金额和店名，几笔写笔数', () {
+    AiDraftState d(int cents, {String merchant = '', String title = '', String type = 'expense'}) =>
+        AiDraftState(type: type, amountCents: cents, merchant: merchant, title: title);
+    expect(captureTitle([d(2350, merchant: '瑞幸咖啡', title: '拿铁')]), '¥23.50 瑞幸咖啡');
+    expect(captureTitle([d(100, title: '停车')]), '¥1.00 停车');
+    expect(captureTitle([d(100)]), '¥1.00');
+    expect(captureTitle([d(100), d(200)]), '记好了 2 笔');
+    expect(captureTitle(const []), isNull);
+    expect(parseCaptureTicket(captureTicket('a#b', 12)), (ledgerId: 'a#b', jobId: 12));
+    expect(parseCaptureTicket(''), isNull);
+  });
+
+  group('没有界面时', () {
+    late BackgroundCapture capture;
+
+    Future<void> run({bool consent = true}) async {
+      await boot(consent: consent);
+      capture = BackgroundCapture(ledger: () => (id: 'one', container: container));
+      addTearDown(() async {
+        capture.dispose();
+        await shutdown();
+      });
+    }
+
+    test('刚被拉起来也会自己去取截图，识别好了报金额和店名', () async {
+      await run();
+      capture.start();
+      await until(() => reports.isNotEmpty);
+      expect(reports.single['state'], 'working');
+      api.answer.complete(_response([
+        {'type': 'expense', 'amount_cents': 2350, 'merchant': '瑞幸咖啡', 'title': '拿铁', 'image_indexes': [0]},
+      ]));
+      await until(() => reports.length == 2);
+      expect(reports.last, {'state': 'ready', 'title': '¥23.50 瑞幸咖啡', 'ticket': 'one#1'});
+      expect(container.read(aiJobsProvider).single.status, AiJobStatus.ready);
+    });
+
+    test('已经在运行时，收到通知再取', () async {
+      await run();
+      submitted = false;
+      capture.start();
+      await Future<void>.delayed(const Duration(milliseconds: 50));
+      expect(reports, isEmpty);
+      submitted = true;
+      await signal('onCaptureSubmitted');
+      await until(() => reports.isNotEmpty);
+      expect(reports.single['state'], 'working');
+    });
+
+    test('没认出来、没找到账单都让用户点开看', () async {
+      await run();
+      capture.start();
+      await until(() => reports.isNotEmpty);
+      api.answer.completeError(const AiImportException('坏了', code: 'server_error'));
+      await until(() => reports.length == 2);
+      expect((reports.last['state'], reports.last['title']), ('attention', '这次没认出来'));
+      expect(reports.last['ticket'], 'one#1');
+    });
+
+    test('识别到一半在 App 里丢弃了，团子收起来', () async {
+      await run();
+      capture.start();
+      await until(() => reports.isNotEmpty);
+      container.read(aiJobsProvider.notifier).remove(1);
+      await until(() => reports.length == 2);
+      expect(reports.last['state'], 'none');
+    });
+
+    test('还没同意用 AI：不发送，截图留着等用户点开', () async {
+      await run(consent: false);
+      capture.start();
+      await until(() => reports.isNotEmpty);
+      expect(reports.single['state'], 'attention');
+      expect(reports.single['title'], contains('同意'));
+      expect(pending, hasLength(1));
+      expect(container.read(aiJobsProvider), isEmpty);
+    });
+  });
+
+  testWidgets('点开那一笔直接到确认页，关掉就回到刚才的应用', (tester) async {
+    await loadTestFonts();
+    tester.view.physicalSize = const Size(780, 1688);
+    tester.view.devicePixelRatio = 2.0;
+    addTearDown(tester.view.reset);
+    await tester.runAsync(boot);
+    submitted = false;
+    pending = [];
+    Future<void> settle() async {
+      for (var i = 0; i < 12; i++) {
+        await tester.runAsync(() => Future<void>.delayed(const Duration(milliseconds: 20)));
+        await tester.pump(const Duration(milliseconds: 100));
+      }
+    }
+
+    await tester.pumpWidget(UncontrolledProviderScope(container: container, child: const ChengtuanApp()));
+    await settle();
+    final id = container.read(aiJobsProvider.notifier).start(['${tmp.path}/cap_1.png']);
+    api.answer.complete(_response([
+      {'type': 'expense', 'amount_cents': 100, 'title': '甲', 'image_indexes': [0]},
+      {'type': 'expense', 'amount_cents': 200, 'title': '乙', 'image_indexes': <int>[]},
+    ]));
+    await settle();
+    expect(find.byType(AiImportPage), findsNothing);
+
+    opened = captureTicket(container.read(appDatabaseProvider).localId, id);
+    await signal('onCaptureReady');
+    await settle();
+    expect(find.byType(AiImportPage), findsOneWidget);
+    expect(returned, isEmpty);
+    await tester.tap(find.byKey(const ValueKey('ai-close-button')));
+    await settle();
+    expect(returned, [null]);
+    expect(find.byType(AiImportPage), findsNothing);
+
+    await tester.pumpWidget(const SizedBox());
+    await tester.runAsync(shutdown);
+  });
+}

@@ -240,7 +240,7 @@ void main() {
       expect(calls[2].arguments, isFalse);
 
       var fired = 0;
-      service.setCaptureListener(() => fired++);
+      final listening = service.signals.listen((s) => fired += s == CaptureSignal.opened ? 1 : 100);
       await messenger.handlePlatformMessage(
         ScreenshotCaptureService.channelName,
         const StandardMethodCodec().encodeMethodCall(
@@ -249,7 +249,7 @@ void main() {
         (_) {},
       );
       expect(fired, 1);
-      service.setCaptureListener(null);
+      await listening.cancel();
     });
 
     test('采样与触发页通道', () async {

@@ -1,0 +1,122 @@
+import 'dart:async';
+import 'dart:io';
+
+import 'package:flutter_riverpod/flutter_riverpod.dart';
+
+import '../../core/services/screenshot_capture_service.dart';
+import '../../core/theme/theme_controller.dart';
+import '../../core/utils/money.dart';
+import '../ledgers/ledger_writable.dart';
+import '../../ai/ai_channel.dart';
+import '../../ai/ai_import_job.dart';
+import '../../ai/ai_import_models.dart';
+import '../../ai/ai_server.dart';
+
+/// 悬浮团子点了对勾以后：人留在原来的应用里，这里在后台识别，把进度告诉团子。
+///
+/// 不放在首页里：这时 App 可能没有界面，甚至刚被拉起来，首页还没建。
+class BackgroundCapture {
+  BackgroundCapture({required this.ledger});
+
+  /// 正在记账的那本账，每次现取，用户可能切换过。
+  final ({String id, ProviderContainer container}) Function() ledger;
+
+  StreamSubscription<CaptureSignal>? _signals;
+  bool _busy = false;
+
+  void start() {
+    final service = ledger().container.read(screenshotCaptureServiceProvider);
+    _signals = service.signals.listen((s) {
+      if (s == CaptureSignal.submitted) unawaited(check());
+    });
+    // 引擎是被对勾拉起来的：通知早就发过了，自己去问。
+    unawaited(check());
+  }
+
+  void dispose() => unawaited(_signals?.cancel());
+
+  Future<void> check() async {
+    if (_busy) return;
+    _busy = true;
+    try {
+      final now = ledger();
+      final service = now.container.read(screenshotCaptureServiceProvider);
+      if (!await service.isCaptureSubmitted()) return;
+      final blocked = await _blocked(now.container);
+      if (blocked != null) {
+        // 截图先不取，等用户点开，由首页接着处理。
+        await service.reportCapture(CaptureProgress.attention, title: blocked);
+        return;
+      }
+      final paths = [
+        for (final path in await service.consumePendingCapture())
+          if (File(path).existsSync()) path,
+      ];
+      if (paths.isEmpty) {
+        await service.reportCapture(CaptureProgress.attention, title: '截图打不开了，请重新截');
+        return;
+      }
+      final id = now.container.read(aiJobsProvider.notifier).start(paths.take(AiImportMode.maxImages).toList());
+      unawaited(_follow(service, now.container, id, captureTicket(now.id, id)));
+    } finally {
+      _busy = false;
+    }
+  }
+
+  /// 现在不能直接识别的原因；能识别返回 null。
+  Future<String?> _blocked(ProviderContainer c) async {
+    if (c.read(ledgerReadOnlyReasonProvider) != null) return '这本账现在不能记账';
+    if (AiChannelSettings.load(c.read(sharedPreferencesProvider)).isCustom) return null;
+    try {
+      await c.read(aiServerProvider).open();
+      return null;
+    } on AiImportException catch (e) {
+      return switch (e.code) {
+        'needs_consent' => '第一次用 AI，要你同意',
+        _ => '要先登录才能识别',
+      };
+    }
+  }
+
+  Future<void> _follow(ScreenshotCaptureService service, ProviderContainer c, int id, String ticket) async {
+    Future<void> working() => service.reportCapture(CaptureProgress.working, ticket: ticket);
+    await working();
+    final end = Completer<AiJob?>();
+    // 图多时要好一会儿：隔一阵报个平安，团子才不会当成没动静。
+    final alive = Timer.periodic(const Duration(minutes: 1), (_) => unawaited(working()));
+    final watch = c.listen(aiJobsProvider, (_, jobs) {
+      final job = jobs.where((j) => j.id == id).firstOrNull;
+      if (!end.isCompleted && !(job?.active ?? false)) end.complete(job);
+    }, fireImmediately: true);
+    final job = await end.future;
+    watch.close();
+    alive.cancel();
+    if (job == null) return service.reportCapture(CaptureProgress.none);
+    final ready = job.status == AiJobStatus.ready;
+    final title = ready ? captureTitle(job.drafts ?? const []) : null;
+    await service.reportCapture(
+      title == null ? CaptureProgress.attention : CaptureProgress.ready,
+      title: title ?? (ready ? '没找到账单' : '这次没认出来'),
+      ticket: ticket,
+    );
+  }
+}
+
+/// 团子上带着的编号：任务号每本账各数各的，要连账本一起记。
+String captureTicket(String ledgerId, int jobId) => '$ledgerId#$jobId';
+
+({String ledgerId, int jobId})? parseCaptureTicket(String ticket) {
+  final at = ticket.lastIndexOf('#');
+  final id = at < 0 ? null : int.tryParse(ticket.substring(at + 1));
+  return id == null ? null : (ledgerId: ticket.substring(0, at), jobId: id);
+}
+
+/// 团子上的一行字；一笔都没有返回 null。
+String? captureTitle(List<AiDraftState> drafts) {
+  final bills = [for (final d in drafts) if (d.type != 'refund') d];
+  if (drafts.isEmpty) return null;
+  if (bills.length != 1) return '记好了 ${drafts.length} 笔';
+  final d = bills.single;
+  final name = d.merchant.trim().isNotEmpty ? d.merchant.trim() : d.title.trim();
+  return ['¥${formatCents(d.amountCents)}', if (name.isNotEmpty) name].join(' ');
+}

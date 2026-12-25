@@ -1,0 +1,196 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>橙团记账：付完款截张图，账就记好了</title>
+<meta name="description" content="橙团记账是给家庭用的安卓记账应用。从付款截图里读出金额、商户和分类，确认后入账；账单存在自己手机里，也能和家人的手机直接同步。个人和家庭免费，没有广告。">
+<meta name="theme-color" content="#FFF9F2">
+<meta property="og:title" content="橙团记账">
+<meta property="og:description" content="付完款截张图，账就记好了。给家庭用的安卓记账应用，免费，没有广告。">
+<meta property="og:type" content="website">
+<meta property="og:image" content="{{url}}/og.png">
+<link rel="canonical" href="{{url}}/">
+<link rel="icon" href="icon.svg" type="image/svg+xml">
+<link rel="stylesheet" href="style.css?v={{asset}}">
+</head>
+<body>
+<a class="skip" href="#main">跳到正文</a>
+<header class="top">
+  <a class="brand" href="./"><img src="icon.svg" alt="" width="36" height="36">橙团记账</a>
+  <nav aria-label="主要">
+    <a href="#features">功能</a>
+    <a href="#privacy">隐私</a>
+    <a href="#faq">常见问题</a>
+    <a class="btn small" href="#download">下载</a>
+  </nav>
+</header>
+
+<main id="main">
+<section class="hero">
+  <div class="hero-text">
+    <h1>付完款截张图，<br>账就记好了</h1>
+    <p class="lead">橙团从付款截图里读出金额、商户和分类，你看一眼，确认入账。账单存在自己的手机里，也能和家人的手机直接同步。</p>
+    <p class="cta"><a class="btn" href="{{apk}}" data-apk>下载安卓版</a></p>
+    <p class="meta">v{{version}}，{{size}} MB，Android 7.0 及以上。个人和家庭免费，没有广告。</p>
+  </div>
+
+  <div class="demo" data-step="0">
+    <div class="phone">
+      <div class="screen" aria-label="演示：从付款页面到记好一笔账">
+        <div class="pay">
+          <p class="pay-shop">街角咖啡</p>
+          <p class="pay-sum"><span>¥19.90</span></p>
+          <p class="pay-ok">支付成功</p>
+          <dl>
+            <div><dt>商品</dt><dd>热拿铁</dd></div>
+            <div><dt>优惠</dt><dd>-¥4.10</dd></div>
+            <div><dt>支付方式</dt><dd>微信支付</dd></div>
+            <div><dt>支付时间</dt><dd>09:42</dd></div>
+          </dl>
+        </div>
+        <button class="blob" type="button" aria-label="点团子，给付款页面截图记账">{{icon:tuji}}</button>
+        <div class="sheet" inert>
+          <p class="sheet-sum">¥19.90</p>
+          <ul>
+            <li>{{icon:03-coffee}}<span>餐饮 / 咖啡</span></li>
+            <li>{{icon:account-wechat}}<span>微信支付</span></li>
+          </ul>
+          <p class="sheet-title">热拿铁</p>
+          <button class="btn" type="button">没问题，记下这笔</button>
+        </div>
+        <div class="book" inert>
+          <div class="book-sum"><span>本月支出</span><b>¥1,009.80</b>{{icon:illustration_jar}}</div>
+          <div class="bill fresh">{{icon:03-coffee}}<p><b>热拿铁</b><span>餐饮 / 咖啡</span></p><b>-¥19.90</b></div>
+          <div class="bill">{{icon:09-transport}}<p><b>地铁</b><span>交通</span></p><b>-¥4.00</b></div>
+          <div class="bill">{{icon:05-fruit}}<p><b>一周的菜和水果</b><span>餐饮 / 水果</span></p><b>-¥132.60</b></div>
+        </div>
+      </div>
+    </div>
+    <p class="demo-tip" aria-live="polite">点一下团子试试</p>
+    <button class="again" type="button" hidden>再看一次</button>
+  </div>
+</section>
+
+<section id="features" class="feature">
+  <div class="words">
+    <h2>金额对不上，它会拦住你</h2>
+    <p>截图先在手机上认成文字，再由 AI 整理成一笔账。认完以后，手机会拿原图里的数字核对一遍：找不到这个数，或者还有另一处实付，就把那一行裁出来给你看，你点过才能保存。</p>
+    <ul>
+      <li>一次可以选好几张图，多笔账会分开列</li>
+      <li>同一张截图记过，或金额和时间都相近，会提示可能重复</li>
+      <li>付款页面上可以直接点悬浮的团子截图，支持微信、支付宝、淘宝、京东、美团等应用（Android 11 及以上，默认关闭）</li>
+    </ul>
+  </div>
+  <figure><img src="shots/review.webp" width="585" height="1266" loading="lazy" alt="记一笔页面：金额 19.90 标红，下面并排放着原图里的两行“实付款 ¥19.90”和“会员卡支付 实付 ¥18.90”，可以选“改金额”或“没错”"></figure>
+</section>
+
+<section class="feature flip">
+  <div class="words">
+    <h2>和家人共用一本账</h2>
+    <p>扫码把家人的手机加进来，账单和图片在两台手机之间加密传输，不经过任何服务器。不能总是同时在线的话，也可以改用服务器同步。每本账单独选，以后还能换。</p>
+    <div class="scroll" tabindex="0" role="region" aria-label="三种保存方式的对比">
+    <table>
+      <thead><tr><td></td><th scope="col">仅本机</th><th scope="col">设备直连</th><th scope="col">服务器同步</th></tr></thead>
+      <tbody>
+        <tr><th scope="row">账单存在</th><td>这部手机</td><td>配对过的手机</td><td>手机和你选的服务器</td></tr>
+        <tr><th scope="row">加家人</th><td>不能</td><td>扫码</td><td>邀请码</td></tr>
+        <tr><th scope="row">同时在线</th><td>不需要</td><td>需要</td><td>不需要</td></tr>
+        <tr><th scope="row">注册账号</th><td>不需要</td><td>不需要</td><td>需要</td></tr>
+      </tbody>
+    </table>
+    </div>
+    <p class="note">设备直连不做中转。少数移动网络之间打不通，要等两台手机连上同一个 Wi-Fi 再同步。</p>
+  </div>
+  <figure><img src="shots/devices.webp" width="585" height="1266" loading="lazy" alt="设备页面：列出这台手机和家人的手机，家人的手机显示在线和上次同步时间"></figure>
+</section>
+
+<section class="feature">
+  <div class="words">
+    <h2>想查想改，说一句就行</h2>
+    <p>助手听懂你的话，查找和计算由手机完成。要改账单时，它先列出改哪几笔、改成什么，你确认后才动手。</p>
+    <ul class="says">
+      <li>这个月咖啡花了多少？</li>
+      <li>把上周的打车都标成待报销</li>
+      <li>建一个“宠物医疗”分类</li>
+      <li>每月 1 号记一笔房租 3200</li>
+    </ul>
+    <p>微信、支付宝导出的账单文件，发给助手就能整批导入。别的格式，AI 会现写一段小程序来整理，你预览过才入账。</p>
+  </div>
+  <figure><img src="shots/assistant.webp" width="585" height="1266" loading="lazy" alt="助手对话：问这个月咖啡花了多少，回答 5 杯共 101.40 元；再让它打标签，先列出要改的 5 笔等待确认"></figure>
+</section>
+
+<section id="privacy" class="mask">
+  <h2>发给 AI 之前，先遮住你是谁</h2>
+  <p class="lead">图片不会发给 AI 模型，发出去的是手机认出来的文字。身份信息会先略去或换成代号，买了什么、花了多少照常发送。</p>
+  <table>
+    <thead><tr><th scope="col">截图上的字</th><th scope="col">发给 AI 的字</th></tr></thead>
+    <tbody>
+      <tr><td>街角咖啡 热拿铁</td><td>街角咖啡 热拿铁</td></tr>
+      <tr><td>实付款 ¥19.90</td><td>实付款 ¥19.90</td></tr>
+      <tr><td>订单编号 88776655</td><td>订单编号 <mark>已略</mark></td></tr>
+      <tr><td>收款人：王小明</td><td>收款人：<mark>人名1</mark></td></tr>
+      <tr><td>收货地址：示例市示例路 12 号 3 楼</td><td><mark>收货信息</mark></td></tr>
+      <tr><td>为 13812345678 充值 ¥50.00</td><td>为 <mark>手机号 尾号5678</mark> 充值 ¥50.00</td></tr>
+    </tbody>
+  </table>
+  <p class="note">遮挡按规则识别，可能有遗漏。你可以自己加要遮的词，也能在识别结果里看到发出去的原文。每种数据去了哪里，见<a href="privacy.html">完整的隐私说明</a>。</p>
+</section>
+
+<section class="ai">
+  <h2>识别截图和助手需要接上 AI</h2>
+  <p class="lead">两种接法选一种。先不接也没关系，手动记账、统计、预算和同步都能用。</p>
+  <div class="two">
+    <div>
+      <h3>登录服务器账号</h3>
+      <p>安装包自带作者的服务器，由作者自费维持，给大家试用，额度有限，目前要邀请码才能注册。你也可以<a href="https://github.com/rexding97/orangooo/blob/main/docs/self-hosting.md">自己搭一台</a>。</p>
+    </div>
+    <div>
+      <h3>填自己的 AI 密钥</h3>
+      <p>支持兼容 OpenAI 接口的模型服务，例如 DeepSeek。密钥只存在这部手机上，费用由你和模型服务商结算。</p>
+    </div>
+  </div>
+</section>
+
+<section id="download" class="get">
+  <div class="get-main">
+    <img src="icon.svg" alt="" width="88" height="88">
+    <h2>下载橙团记账</h2>
+    <p class="meta">v{{version}}，{{date}} 发布，{{size}} MB</p>
+    <p class="cta"><a class="btn" href="{{apk}}" data-apk>下载安装包</a></p>
+    <p class="wechat" hidden>微信里不能直接下载安装包。点右上角的“…”，选“在浏览器打开”，再点下载。</p>
+    <p class="note">需要 Android 7.0 及以上的 64 位手机，近几年的安卓手机都可以。下载慢的话，也可以<a href="https://github.com/rexding97/orangooo/releases/tag/v{{version}}">从 GitHub 下载</a>，两边是同一个文件。</p>
+  </div>
+  <div class="qr">{{qr}}<p>在电脑上看？用手机扫码打开这一页</p></div>
+  <details>
+    <summary>安装步骤和文件校验</summary>
+    <ol>
+      <li>下载完成后点开安装包。系统会问是否允许浏览器安装应用，选允许。</li>
+      <li>手机可能提示“来源未知”，因为它不是从应用商店下载的。继续安装即可。</li>
+      <li>以后升级，直接下载新版覆盖安装，账单会保留。</li>
+    </ol>
+    <p>SHA-256：<code>{{sha256}}</code></p>
+  </details>
+</section>
+
+<section class="news">
+  <h2>v{{version}} 更新了什么</h2>
+  {{latest}}
+  <p><a href="changelog.html">看以前的版本</a></p>
+</section>
+
+<section id="faq" class="faq">
+  <h2>常见问题</h2>
+  <details><summary>要钱吗？</summary><p>个人和家庭免费，全部功能都能用，没有广告。公司使用或拿去做收费服务，需要先取得作者授权。</p></details>
+  <details><summary>有 iPhone 版吗？</summary><p>还没有，目前只有安卓版。</p></details>
+  <details><summary>以前的账能搬过来吗？</summary><p>能。微信、支付宝和一木记账导出的文件可以直接导入，没接 AI 也行。其他 CSV、Excel、JSON 文件要先接上 AI，由它来整理格式。导入前可以逐笔预览，导错了能整批撤销。</p></details>
+  <details><summary>换手机怎么办？</summary><p>可以导出一份完整备份，带到新手机恢复；也可以打开网盘自动备份，填一个支持 WebDAV 的网盘或 NAS 地址，账单和图片加密后每天自动传一份。换手机时用网盘账号加恢复码找回，恢复码请抄下来保管好，丢了没有办法找回。</p></details>
+  <details><summary>作者能看到我的账单吗？</summary><p>仅本机和设备直连的账本，账单不会存到作者那里。如果你登录作者的服务器，并把某本账设成服务器同步，那本账的账单和图片会以明文存在作者的服务器上。介意的话，可以用前两种，或者自己搭服务器。</p></details>
+  <details><summary>源码在哪里？</summary><p>安卓应用和服务端的源码都公开在 <a href="https://github.com/rexding97/orangooo">GitHub</a> 上，可以自己查看和编译，按非商用许可提供。</p></details>
+</section>
+</main>
+
+{{footer}}
+<script src="app.js?v={{asset}}" defer></script>
+</body>
+</html>

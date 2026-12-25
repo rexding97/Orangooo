@@ -46,7 +46,7 @@ class _DevicesPageState extends ConsumerState<DevicesPage> {
       title: '给这台手机起个名字',
       confirmLabel: '保存',
       initial: device.name,
-      hint: '例如：小明的手机',
+      hint: '例如：团子的手机',
       message: '配对过的设备都会看到这个名字。',
     );
     if (name == null || name == device.name || !mounted) return;

@@ -4,6 +4,7 @@ import 'package:material_ui/material_ui.dart';
 
 import '../../ai/ai_channel.dart';
 import '../../ai/ai_server.dart';
+import '../../ai/ai_trial.dart';
 import '../../core/router/app_router.dart';
 import '../../core/theme/app_colors.dart';
 import '../../core/theme/app_tints.dart';
@@ -41,7 +42,10 @@ class FirstSteps extends ConsumerWidget {
 
   @override
   Widget build(BuildContext context, WidgetRef ref) {
-    final trial = !ref.watch(aiChannelSettingsProvider).isCustom && ref.watch(aiServerProvider).onTrial;
+    final server = ref.watch(aiServerProvider);
+    final trial = !ref.watch(aiChannelSettingsProvider).isCustom && server.onTrial;
+    // 同意过试用才去查次数，免得没同意时把空结果缓存住。
+    final trialLimit = trial && !server.needsConsent ? ref.watch(aiTrialStatusProvider).value?.limit : null;
     final mode = ref.watch(_ledgerModeProvider);
     return Padding(
       padding: const EdgeInsets.fromLTRB(16, 6, 16, 24),
@@ -52,7 +56,7 @@ class FirstSteps extends ConsumerWidget {
             title: '用付款截图记第一笔',
             text: '选一张支付或订单截图，自动填好金额、分类和备注，你确认后才存。'
                 '在相册里点「分享」，选橙团记账也可以。'
-                '${trial ? '\n不用注册，先送你几次免费试用。' : ''}',
+                '${trial ? '\n不用注册，可以免费体验 AI${trialLimit == null ? '' : ' $trialLimit 次'}。' : ''}',
             children: [
               PageButton(
                 key: const ValueKey('first-pick'),

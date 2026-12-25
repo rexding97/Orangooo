@@ -45,7 +45,7 @@ class AiServer {
   String get consentText => onTrial ? _trialConsentText : _ledgerConsentText;
 
   static const String _trialConsentText =
-      '不用注册，每部手机送几次 AI，识别截图和问助手都算。\n'
+      '不用注册就能免费体验 AI，每部手机次数有限，用完不会恢复。识别一次截图算 1 次；问助手一句，它调用几次 AI 就算几次，一般 2～3 次。\n'
       '截图在手机上认成文字，遮住手机号、卡号、收货信息和家人名字后，再发到作者的服务器交给 AI；图片不会发出去。\n'
       '为了记次数，会发送一个只对本 App 有效的手机代码，看不出你是谁。';
 

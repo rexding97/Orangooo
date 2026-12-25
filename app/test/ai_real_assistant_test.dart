@@ -15,6 +15,7 @@ import 'package:chengtuan_ledger/ai/ai_context_builder.dart';
 import 'package:chengtuan_ledger/ai/assistant_api.dart';
 import 'package:chengtuan_ledger/ai/assistant_app.dart';
 import 'package:chengtuan_ledger/core/services/app_info_service.dart';
+import 'package:chengtuan_ledger/core/services/app_news.dart';
 import 'package:chengtuan_ledger/core/services/screenshot_capture_service.dart';
 import 'package:chengtuan_ledger/core/theme/home_layout.dart';
 import 'package:chengtuan_ledger/core/theme/theme_controller.dart';
@@ -26,6 +27,7 @@ import 'package:chengtuan_ledger/data/repositories/bill_repository.dart';
 import 'package:chengtuan_ledger/data/repositories/category_repository.dart';
 import 'package:chengtuan_ledger/data/repositories/ledger_repository.dart';
 import 'package:chengtuan_ledger/data/seed/seed_data.dart';
+import 'package:chengtuan_ledger/sync/sync_providers.dart';
 import 'package:drift/drift.dart' show driftRuntimeOptions;
 import 'package:drift/native.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
@@ -283,6 +285,48 @@ void main() {
       }
     }, skip: skip, timeout: const Timeout(Duration(minutes: 3)));
   });
+
+  test('新版本改了什么、公告、直接更新', () async {
+    final prefs = await SharedPreferences.getInstance();
+    final dir = await Directory.systemTemp.createTemp('chengtuan_real_news_');
+    final news = _News(prefs: prefs, info: const _Icons(), cacheDir: () async => dir);
+    final container = ProviderContainer(
+      overrides: [
+        sharedPreferencesProvider.overrideWithValue(prefs),
+        appDatabaseProvider.overrideWithValue(db),
+        appNewsProvider.overrideWithValue(news),
+        builtInServerUrlProvider.overrideWithValue(''),
+      ],
+    );
+    addTearDown(() async {
+      container.dispose();
+      await dir.delete(recursive: true);
+    });
+    final app = Provider((ref) => AssistantApp(ref));
+    chat = _Chat(db, AgentActionExecutor(db, prefs: prefs, app: container.read(app)), chat.api);
+    expect(await chat.say('最近有什么公告？新版本改了什么'), allOf(contains('元旦'), contains('语音')));
+    await chat.say('那帮我更新吧');
+    expect(news.downloads, 1);
+    await chat.say('以后别自动检查更新了');
+    expect(news.auto, isFalse);
+  }, skip: skip, timeout: const Timeout(Duration(minutes: 3)));
+}
+
+/// 不联网的新版本和公告。
+class _News extends AppNews {
+  _News({required super.prefs, required super.info, required super.cacheDir}) {
+    feed = AppFeed(
+      latest: AppRelease(version: '0.6.4', url: 'https://example.com/a.apk', size: 60000000, sha256: 'a' * 64),
+      changelog: const [ReleaseNote(version: '0.6.4', date: '2026-12-30', body: '- 记账可以用**语音**说')],
+      notices: const [AppNotice(id: 'n', date: '2026-12-28', title: '元旦当天服务器维护', body: '上午 8 点到 9 点')],
+    );
+  }
+
+  int downloads = 0;
+  @override
+  Future<void> check({bool quiet = false}) => load();
+  @override
+  Future<void> download() async => downloads++;
 }
 
 class _Phone extends ScreenshotCaptureService {
@@ -295,6 +339,8 @@ class _Phone extends ScreenshotCaptureService {
 
 class _Icons extends AppInfoService {
   const _Icons();
+  @override
+  Future<AppInfo> load() async => const AppInfo(version: '0.6.3', build: '1');
   static LauncherIcon now = LauncherIcon.standard;
   @override
   Future<LauncherIcon?> launcherIcon() async => now;

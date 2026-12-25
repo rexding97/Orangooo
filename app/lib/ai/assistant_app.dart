@@ -565,7 +565,7 @@ class AssistantApp {
         if (news.step == UpdateStep.downloading) return '正在下载 v${newer.version}，不用再点';
         // 要下好一会儿，让它在后台做；进度在首页和「版本更新」里。
         unawaited(news.download());
-        return '开始下载 v${newer.version}（${newer.sizeLabel}），下好了会打开安装界面，要用户自己点安装';
+        return '开始下载 v${newer.version}（${newer.sizeLabel}），下好了会打开安装界面，点「安装」就行';
       case 'reflect':
         try {
           final done = await ref.read(aiReflectionProvider.notifier).runNow();

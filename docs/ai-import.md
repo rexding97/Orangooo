@@ -32,7 +32,7 @@
   "today": "2026-12-19",
   "timezone": "Asia/Shanghai",        // 手机当前时区；东八区以外写成 "UTC-05:00" 这样
   "me": "Demo",                       // 当前成员显示名
-  "members": ["Demo", "小明"],
+  "members": ["Demo", "团子"],
   "expense_categories": [{"name": "餐饮", "children": ["正餐", "奶茶"]}],
   "income_categories":  [{"name": "工资", "children": ["月薪", "奖金"]}],
   "tags":     [{"name": "旅行", "children": ["2026 日本"]}],

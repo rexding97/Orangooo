@@ -353,15 +353,15 @@ void main() {
     await pumpLedgerPage(
       tester,
       const DevicesPage(),
-      members: [testMember(1, 'm-me', '小满'), testMember(2, 'm-her', '阿禾')],
-      identity: const LedgerIdentity(memberUuid: 'm-me', ownerKey: 'm-me', displayName: '小满'),
+      members: [testMember(1, 'm-me', '橙子'), testMember(2, 'm-her', '团子')],
+      identity: const LedgerIdentity(memberUuid: 'm-me', ownerKey: 'm-me', displayName: '橙子'),
       lastBackup: now.subtract(const Duration(hours: 9)),
       overrides: [
         p2pLedgerServiceProvider.overrideWithValue(
           FakeP2pLedger(
             devices: [
-              testDevice('self', '小满的手机', self: true),
-              testDevice('p1', '阿禾的手机', member: 'm-her', online: true, last: now.subtract(const Duration(minutes: 2))),
+              testDevice('self', '橙子的手机', self: true),
+              testDevice('p1', '团子的手机', member: 'm-her', online: true, last: now.subtract(const Duration(minutes: 2))),
             ],
           ),
         ),

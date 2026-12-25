@@ -145,7 +145,7 @@ Future<_Env> _open(
         aiImportApiFactoryProvider.overrideWithValue(env.api),
         if (trial) builtInServerUrlProvider.overrideWithValue('https://trial.test'),
         trialDeviceProvider.overrideWithValue(() async => 'ab' * 32),
-        fetchTrialProvider.overrideWithValue(() async => (limit: 30, left: left)),
+        fetchTrialProvider.overrideWithValue(() async => (limit: 200, left: left)),
         if (manager != null) ledgerManagerProvider.overrideWithValue(manager),
       ],
     );
@@ -198,7 +198,7 @@ void main() {
   testWidgets('空账本：首页是三件能做的事；第一次用试用要先同意，再选图识别', (tester) async {
     final env = await _open(tester);
     expect(find.text('用付款截图记第一笔'), findsOneWidget);
-    expect(find.textContaining('免费试用'), findsOneWidget);
+    expect(find.textContaining('免费体验'), findsOneWidget);
     expect(_key('first-share'), findsOneWidget);
     expect(_key('first-join'), findsOneWidget);
     await _shot(tester, env, 'first_steps.png');
@@ -245,7 +245,7 @@ void main() {
     await _shot(tester, env, 'trial_used_up.png');
     await tester.tap(_key('ai-trial-own'));
     await _settle(tester);
-    expect(find.text('还没登录，正在用免费试用。30 次都用完了'), findsOneWidget);
+    expect(find.text('还没登录，正在用免费试用。200 次都用完了'), findsOneWidget);
     await _shot(tester, env, 'trial_channel.png');
     await _close(tester);
   });

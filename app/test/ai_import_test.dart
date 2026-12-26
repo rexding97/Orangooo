@@ -19,6 +19,7 @@ import 'package:chengtuan_ledger/app.dart';
 import 'package:chengtuan_ledger/core/router/app_router.dart';
 import 'package:chengtuan_ledger/core/services/gallery_service.dart';
 import 'package:chengtuan_ledger/core/services/image_picker_service.dart';
+import 'package:chengtuan_ledger/core/theme/app_themes.dart';
 import 'package:chengtuan_ledger/core/theme/theme_controller.dart';
 import 'package:chengtuan_ledger/core/widgets/svg_asset_cache.dart';
 import 'package:chengtuan_ledger/data/database/app_database.dart';
@@ -74,6 +75,13 @@ class _FakeGallery extends GalleryService {
   final List<List<int>> trashed = [];
   Object? error;
   late List<String> source;
+  SilentTrash silent = SilentTrash.none;
+
+  @override
+  Future<SilentTrash> getSilentTrash() async => silent;
+
+  @override
+  Future<SilentTrash> askSilentTrash() async => silent = SilentTrash.on;
 
   @override
   Future<({List<String> paths, int skipped})?> pick({required int limit}) async => (
@@ -1413,6 +1421,29 @@ void main() {
     }
     expect(GalleryService.originalOf('/c_m9/share_1_0.png'), isNull);
     expect(GalleryService.originalOf('/c/0.png'), isNull);
+  });
+
+  testWidgets('头一次删截图时说清楚、带去开权限，之后不再问', (tester) async {
+    SharedPreferences.setMockInitialValues({});
+    final prefs = await SharedPreferences.getInstance();
+    final gallery = _FakeGallery(const [])..silent = SilentTrash.off;
+    final navigator = GlobalKey<NavigatorState>();
+    await tester.pumpWidget(MaterialApp(theme: buildAppTheme(appThemes.first), navigatorKey: navigator, home: const Scaffold()));
+    final first = trashOriginals(gallery, navigator.currentState!, prefs, [43, 42]);
+    await tester.pumpAndSettle();
+    expect(gallery.trashed, isEmpty, reason: '说清楚之前不动');
+    await tester.tap(find.byKey(const ValueKey('silent-trash-go')));
+    await tester.pumpAndSettle();
+    await first;
+    expect(gallery.silent, SilentTrash.on);
+    gallery.silent = SilentTrash.off;
+    await trashOriginals(gallery, navigator.currentState!, prefs, [44]);
+    await tester.pumpAndSettle();
+    expect(find.byKey(const ValueKey('silent-trash-go')), findsNothing);
+    expect(gallery.trashed, [
+      [43, 42],
+      [44],
+    ]);
   });
 
   test('系统截图默认移走，连同被长图替掉的那张；自己选的图不会顺带移走', () async {

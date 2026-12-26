@@ -93,4 +93,12 @@ class SystemShotsTest {
         assertEquals("share_1_0_s43.png", GalleryImages.nameWith("share_1_0_s43.png", emptyList()))
         assertEquals("cap_1.png", GalleryImages.nameWith("cap_1.png", listOf(42L)))
     }
+
+    @Test
+    fun `认得出截图界面的窗口，状态栏不算`() {
+        assertTrue(SystemShots.isShotWindow("com.miui.screenshot", ""))
+        assertTrue(SystemShots.isShotWindow("com.android.systemui", "ScreenshotUI"))
+        assertFalse(SystemShots.isShotWindow("com.android.systemui", "StatusBar"))
+        assertFalse(SystemShots.isShotWindow("com.example.parking", "停车"))
+    }
 }

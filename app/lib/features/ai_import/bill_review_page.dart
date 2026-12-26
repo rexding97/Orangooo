@@ -324,9 +324,10 @@ class _BillReviewPageState extends ConsumerState<BillReviewPage> {
       _closing = true;
       final gallery = ref.read(galleryServiceProvider);
       final navigator = Navigator.of(context);
-      final trash = TrashOriginals.pick(ref.read(sharedPreferencesProvider), saved.originals, _trashOriginals);
+      final prefs = ref.read(sharedPreferencesProvider);
+      final trash = TrashOriginals.pick(prefs, saved.originals, _trashOriginals);
       widget.onSaved(saved);
-      unawaited(trashOriginals(gallery, navigator, trash));
+      unawaited(trashOriginals(gallery, navigator, prefs, trash));
     } catch (e) {
       if (!mounted) return;
       setState(() => _saving = false);

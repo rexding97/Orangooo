@@ -57,6 +57,7 @@ class _ScreenshotCaptureSettingsPageState
   bool _ocrOnly = false;
   bool _alwaysShow = false;
   late bool _trashOriginals = TrashOriginals.byDefault(ref.read(sharedPreferencesProvider));
+  SilentTrash _silentTrash = SilentTrash.none;
   late bool _trashShots = TrashOriginals.shotsByDefault(ref.read(sharedPreferencesProvider));
   int _autoHideSeconds = 15;
   bool _samplingEnabled = false;
@@ -117,7 +118,10 @@ class _ScreenshotCaptureSettingsPageState
     ]);
     final ocrOnly = await service.isOcrOnly();
     if (!mounted) return;
+    final silentTrash = await ref.read(galleryServiceProvider).getSilentTrash();
+    if (!mounted) return;
     setState(() {
+      _silentTrash = silentTrash;
       _loading = false;
       _android = true;
       _osSupported = results[0] as bool;
@@ -288,7 +292,24 @@ class _ScreenshotCaptureSettingsPageState
       _busy = false;
       _shots = now;
     });
-    if (value && !now.working) showAppSnack(context, now.problem);
+    if (value && !now.working) return showAppSnack(context, now.problem);
+    if (value && _trashShots) {
+      try {
+        await TrashOriginals.offerSilent(ref.read(galleryServiceProvider), Navigator.of(context), ref.read(sharedPreferencesProvider));
+      } on PlatformException {
+        // 打不开系统设置：照旧每次弹窗。
+      }
+      if (mounted) await _refresh();
+    }
+  }
+
+  Future<void> _askSilentTrash() async {
+    try {
+      final now = await ref.read(galleryServiceProvider).askSilentTrash();
+      if (mounted) setState(() => _silentTrash = now);
+    } on PlatformException {
+      if (mounted) showAppSnack(context, '打不开，请到系统设置里给橙团记账「媒体管理」权限');
+    }
   }
 
   Future<void> _autoShowManual(int id) async {
@@ -393,7 +414,7 @@ class _ScreenshotCaptureSettingsPageState
           const SizedBox(height: 10),
           row(
             '记好后删掉这张截图',
-            '确认页上默认勾好，不想删就点掉。移到相册回收站，删之前系统会问一次。',
+            '确认页上默认勾好，不想删就点掉。${_silentTrash == SilentTrash.on ? '直接移到相册回收站，不再弹窗。' : '移到相册回收站，系统每次会弹窗问。'}',
             Switch(
               key: const ValueKey('trash-shots-switch'),
               value: _trashShots,
@@ -405,6 +426,15 @@ class _ScreenshotCaptureSettingsPageState
                     },
             ),
           ),
+          if (_trashShots && _silentTrash == SilentTrash.off)
+            Align(
+              alignment: Alignment.centerRight,
+              child: TextButton(
+                key: const ValueKey('silent-trash-ask'),
+                onPressed: _askSilentTrash,
+                child: Text('不再弹窗', style: TextStyle(fontSize: 12, fontWeight: FontWeight.w800, color: c.pInk)),
+              ),
+            ),
           const SizedBox(height: 10),
           row(
             '下拉开关「截屏记账」',

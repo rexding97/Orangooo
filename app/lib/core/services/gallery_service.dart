@@ -6,6 +6,8 @@ import 'package:material_ui/material_ui.dart';
 import 'package:path/path.dart' as p;
 import 'package:shared_preferences/shared_preferences.dart';
 
+import '../theme/app_colors.dart';
+import '../theme/app_tints.dart';
 import '../widgets/candy_widgets.dart';
 
 /// 一张图对应手机相册里的哪一张。
@@ -70,12 +72,29 @@ class GalleryService {
   Future<bool> canTrash() async =>
       Platform.isAndroid && (await _channel.invokeMethod<bool>('canTrashOriginals') ?? false);
 
-  /// 系统弹窗问过用户才会移；用户不同意返回 false。
+  /// 移到回收站时系统还弹不弹窗问。
+  Future<SilentTrash> getSilentTrash() async =>
+      Platform.isAndroid ? SilentTrash.of(await _channel.invokeMethod<String>('getSilentTrash')) : SilentTrash.none;
+
+  /// 打开系统的「媒体管理」权限页，回来时告诉打开了没有。
+  Future<SilentTrash> askSilentTrash() async =>
+      SilentTrash.of(await _channel.invokeMethod<String>('askSilentTrash'));
+
+  /// 有「媒体管理」权限的直接移走，没有的由系统弹窗问；用户不同意返回 false。
   Future<bool> trash(List<int> ids) async =>
       await _channel.invokeMethod<bool>('trashOriginals', ids) ?? false;
 }
 
 final galleryServiceProvider = Provider<GalleryService>((ref) => const GalleryService());
+
+/// [on] 直接移走；[off] 每次弹窗，可以去打开权限；[none] 这台手机或现在的权限做不到。
+enum SilentTrash {
+  on,
+  off,
+  none;
+
+  static SilentTrash of(String? name) => values.asNameMap()[name] ?? none;
+}
 
 /// 识别后的确认页上，「移到回收站」默认勾不勾。每台手机自己的设置，系统截图和自己选的图分开设。
 abstract final class TrashOriginals {
@@ -92,6 +111,48 @@ abstract final class TrashOriginals {
 
   static Future<void> setShotsByDefault(SharedPreferences prefs, bool on) => prefs.setBool(_shotsKey, on);
 
+  static const _askedKey = 'trash_silent_asked';
+
+  static bool _askedSilent(SharedPreferences prefs) => prefs.getBool(_askedKey) ?? false;
+
+  /// 正在移的那一次；要退回别的应用时先等它，不然系统的弹窗会跟着一起被收到后台。
+  static Future<void> running = Future.value();
+
+  /// 头一次要删截图时说清楚，带用户去打开「不再弹窗」；只问一次，以后在设置里改。
+  static Future<void> offerSilent(GalleryService gallery, NavigatorState navigator, SharedPreferences prefs) async {
+    if (_askedSilent(prefs) || !navigator.mounted || await gallery.getSilentTrash() != SilentTrash.off) return;
+    if (!navigator.mounted) return;
+    await prefs.setBool(_askedKey, true);
+    if (!navigator.mounted) return;
+    final c = navigator.context.colors;
+    final go = await showDialog<bool>(
+      context: navigator.context,
+      builder: (ctx) => AlertDialog(
+        backgroundColor: c.surface,
+        shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(20)),
+        title: Text('打了勾就直接删，不再问', style: TextStyle(fontSize: 17, fontWeight: FontWeight.w800, color: c.text)),
+        content: Text(
+          '安卓规定要你先允许一次：在下一个页面打开「媒体管理」，以后记好账，截图直接移到相册回收站，不再弹窗。\n\n'
+          '只会移走你打了勾的，一般 30 天内能从回收站找回。',
+          style: TextStyle(fontSize: 13, height: 1.6, color: c.text2),
+        ),
+        actions: [
+          TextButton(
+            key: const ValueKey('silent-trash-later'),
+            onPressed: () => Navigator.of(ctx).pop(false),
+            child: Text('每次都问我', style: TextStyle(color: c.text2)),
+          ),
+          TextButton(
+            key: const ValueKey('silent-trash-go'),
+            onPressed: () => Navigator.of(ctx).pop(true),
+            child: Text('去打开', style: TextStyle(color: c.pInk, fontWeight: FontWeight.w800)),
+          ),
+        ],
+      ),
+    );
+    if (go == true) await gallery.askSilentTrash();
+  }
+
   /// 要移走哪几张。[chosen] 是用户在这一页点的，没点过就各按各的默认，不会顺带移走自己选的图。
   static Set<int> pick(SharedPreferences prefs, Iterable<OriginalImage> all, bool? chosen) => {
     for (final o in all)
@@ -106,8 +167,16 @@ abstract final class TrashOriginals {
 }
 
 /// 账已经存好、页面关掉之后调用；没做成也不影响记账，只提示一句。
-Future<void> trashOriginals(GalleryService gallery, NavigatorState navigator, Iterable<int> ids) async {
+Future<void> trashOriginals(GalleryService gallery, NavigatorState navigator, SharedPreferences prefs, Iterable<int> ids) =>
+    TrashOriginals.running = _trash(gallery, navigator, prefs, ids);
+
+Future<void> _trash(GalleryService gallery, NavigatorState navigator, SharedPreferences prefs, Iterable<int> ids) async {
   if (ids.isEmpty) return;
+  try {
+    await TrashOriginals.offerSilent(gallery, navigator, prefs);
+  } on PlatformException {
+    // 打不开系统设置：照旧每次弹窗。
+  }
   try {
     await gallery.trash(ids.toSet().toList());
   } on PlatformException {

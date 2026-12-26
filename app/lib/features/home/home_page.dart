@@ -623,6 +623,8 @@ class _HomePageState extends ConsumerState<HomePage>
     final result = await Navigator.of(context).push<AiImportSaveResult>(MaterialPageRoute(builder: (_) => page));
     if (!mounted) return;
     if (goBack) {
+      await TrashOriginals.running;
+      if (!mounted) return;
       final saved = result?.count ?? 0;
       final service = ref.read(screenshotCaptureServiceProvider);
       if (await service.returnToPreviousApp(saved > 0 ? '记好了 $saved 笔' : null)) return;

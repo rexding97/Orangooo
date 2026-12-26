@@ -152,6 +152,11 @@ open class AutoBillAccessibilityService : AccessibilityService() {
         /** 用户设成不自动收起时，系统截图问的这一句也不能一直挂着。 */
         private const val SHOT_STAY_MS = 30_000L
 
+        /** 系统截图时团子至少藏这么久；截图界面还开着就接着藏。只看得到窗口、不确定是不是在用的，最多等这么久。 */
+        private const val CURTAIN_MS = 2_000L
+        private const val CURTAIN_CHECK_MS = 300L
+        private const val SHOT_WINDOW_MS = 60_000L
+
         /** 问一句以后等多久。 */
         private const val QUESTION_MS = 12_000L
 
@@ -639,6 +644,25 @@ open class AutoBillAccessibilityService : AccessibilityService() {
     /** 现在这几张都是系统截的，用户还没理：不理就自己收起来。 */
     private var offered = false
 
+    /** 系统正在截图，团子先藏着：从什么时候开始、至少到什么时候。0 是没藏。 */
+    private var curtainFrom = 0L
+    private var curtainUntil = 0L
+
+    /** 藏之前团子占着哪一块：头一张已经把它拍进去了，要涂掉。只用一次。 */
+    private var curtained: android.graphics.Rect? = null
+
+    /** 截图界面关了就放回来；不管怎样都有个上限，不能一直藏着。 */
+    private val curtainCheck = object : Runnable {
+        override fun run() {
+            val now = android.os.SystemClock.uptimeMillis()
+            if (now - curtainFrom < SHOT_GIVE_UP_MS && (now < curtainUntil || shotUiUp(curtainFrom))) {
+                mainHandler.postDelayed(this, CURTAIN_CHECK_MS)
+                return
+            }
+            liftCurtain()
+        }
+    }
+
     /** 正等着确认的系统截图，和已经处理过、不用再问的。 */
     private val shotFiles = HashMap<Long, ShotFile>()
     private val doneShots = HashSet<Long>()
@@ -736,6 +760,7 @@ open class AutoBillAccessibilityService : AccessibilityService() {
         // 重新连接时，上次的悬浮窗已经被系统收走了，这里不清掉会以为还显示着。
         hideOverlay()
         hideHint()
+        liftCurtain()
         if (job != null || captures.isNotEmpty()) showJob()
         cleanupOldCaptures()
         watchShots()
@@ -765,7 +790,7 @@ open class AutoBillAccessibilityService : AccessibilityService() {
             val requiredEvents = AccessibilityEvent.TYPE_WINDOW_STATE_CHANGED or
                 AccessibilityEvent.TYPE_WINDOW_CONTENT_CHANGED or
                 AccessibilityEvent.TYPE_WINDOWS_CHANGED
-            val packages = (SUPPORTED_PACKAGES + PageRules.packages(this)).sorted().toTypedArray()
+            val packages = (SUPPORTED_PACKAGES + SystemShots.uiPackages + PageRules.packages(this)).sorted().toTypedArray()
             if (!packages.contentEquals(info.packageNames) ||
                 info.flags != requiredFlags ||
                 info.eventTypes != requiredEvents ||
@@ -922,7 +947,7 @@ open class AutoBillAccessibilityService : AccessibilityService() {
             val pkg = activePackage()
             val always = pkg != null && isAlwaysShow(this@AutoBillAccessibilityService) && pkg in SUPPORTED_PACKAGES
             // 空的是正在切换；下拉通知栏不算离开；自己的界面由 onAppVisibleChanged 管。
-            val stays = offered || pkg == null || pkg == SYSTEM_UI || pkg == packageName ||
+            val stays = offered || curtainFrom != 0L || pkg == null || pkg == SYSTEM_UI || pkg == packageName ||
                 pkg == (question?.pkg ?: shownPkg) || (always && question == null)
             if (stays) {
                 mainHandler.postDelayed(this, LEAVE_CHECK_MS)
@@ -954,6 +979,7 @@ open class AutoBillAccessibilityService : AccessibilityService() {
             return
         }
         val pkg = event.packageName?.toString()
+        if (pkg in SystemShots.uiPackages) return drawCurtain()
         if (pkg == null || !watched(pkg)) return
 
         // 记录最近一次事件（只记包名/类型/长度，不存屏幕文字）。
@@ -1573,6 +1599,7 @@ open class AutoBillAccessibilityService : AccessibilityService() {
         try {
             // 系统会把这次连接的凭证写进去；重新连接过的话，旧凭证会被拒绝，团子就再也弹不出来。
             params.token = null
+            if (curtainFrom != 0L) view.visibility = View.INVISIBLE
             windowManager.addView(view, params)
             overlayView = view
             mainHandler.removeCallbacks(watchLeaving)
@@ -2243,7 +2270,10 @@ open class AutoBillAccessibilityService : AccessibilityService() {
         val activity = if (pkg == diagLastPackage) currentPageActivity else ""
         // 等一会儿再问时可能已经翻页了，所以现在就看清是哪一页；最后没问的话这些字就丢掉。
         val text = if (isOcrOnly(this) || pkg.isEmpty()) "" else readPageText(pkg)
+        // 接着可能要截长图，团子先藏起来，别一屏一屏地拍进去。
         val bubble = bubbleOnScreen()
+        drawCurtain()
+        curtained = null
         val screen = resources.displayMetrics.widthPixels
         watcher.onWorker {
             val path = GalleryImages.copy(this, shot.uri, 0, shot = true) ?: return@onWorker
@@ -2255,9 +2285,44 @@ open class AutoBillAccessibilityService : AccessibilityService() {
 
     /** 团子现在占着屏幕上哪一块。系统截图时没法先藏起来，会被拍进去，上面的金额店名不能当成账单。 */
     private fun bubbleOnScreen(): android.graphics.Rect? {
+        curtained?.let { return it }
         val view = overlayView?.takeIf { it.isAttachedToWindow && it.visibility == View.VISIBLE } ?: return null
         val at = IntArray(2).also(view::getLocationOnScreen)
         return android.graphics.Rect(at[0], at[1], at[0] + view.width, at[1] + view.height)
+    }
+
+    /**
+     * 系统在截图：先把团子藏起来。安卓不会在截之前告诉别的应用，所以头一张里还是会有它（[GalleryImages.cover] 涂掉），
+     * 能避开的是接着截的长图。用户自己正点着团子截的时候不管。
+     */
+    private fun drawCurtain() {
+        val now = android.os.SystemClock.uptimeMillis()
+        curtainUntil = now + CURTAIN_MS
+        if (curtainFrom != 0L || captureInFlight) return
+        curtained = bubbleOnScreen()
+        curtainFrom = now
+        hideHint()
+        overlayView?.visibility = View.INVISIBLE
+        mainHandler.removeCallbacks(curtainCheck)
+        mainHandler.postDelayed(curtainCheck, CURTAIN_CHECK_MS)
+    }
+
+    private fun liftCurtain() {
+        mainHandler.removeCallbacks(curtainCheck)
+        curtainFrom = 0L
+        curtained = null
+        if (!captureInFlight) overlayView?.visibility = View.VISIBLE
+    }
+
+    /** 截图的预览或长截图的界面还开着，[since] 是从什么时候开始等的。 */
+    private fun shotUiUp(since: Long): Boolean {
+        if (activePackage()?.let(SystemShots::isShotUi) == true) return true
+        if (android.os.SystemClock.uptimeMillis() - since > SHOT_WINDOW_MS) return false
+        return try {
+            windows.any { SystemShots.isShotWindow(it.root?.packageName?.toString().orEmpty(), it.title?.toString().orEmpty()) }
+        } catch (_: Exception) {
+            false
+        }
     }
 
     /** 支付类应用里截的都问；别的应用先在本机认一遍字，像账单才问。 */
@@ -2289,7 +2354,7 @@ open class AutoBillAccessibilityService : AccessibilityService() {
             when {
                 shots == null || appVisible || waited > SHOT_GIVE_UP_MS || shot.id in doneShots -> discard(ready)
                 // 还在截（长截图的界面开着）、上一笔还在记：等一等。
-                captureInFlight || job?.state == CaptureJob.State.WORKING || activePackage()?.let(SystemShots::isShotUi) == true ->
+                captureInFlight || job?.state == CaptureJob.State.WORKING || shotUiUp(since) ->
                     offerSoon(shot, ready, page, since)
                 else -> offer(shot, ready, page)
             }
@@ -2331,6 +2396,7 @@ open class AutoBillAccessibilityService : AccessibilityService() {
             capturedPages.add(page)
             if (covered.isEmpty()) note(ready.file, page, "shot")
         }
+        liftCurtain()
         showOrRender()
     }
 
@@ -2365,7 +2431,7 @@ open class AutoBillAccessibilityService : AccessibilityService() {
 
     private fun captureEnded() {
         captureInFlight = false
-        overlayView?.visibility = View.VISIBLE
+        if (curtainFrom == 0L) overlayView?.visibility = View.VISIBLE
     }
 
     /**

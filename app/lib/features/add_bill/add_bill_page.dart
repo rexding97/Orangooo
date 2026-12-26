@@ -313,9 +313,10 @@ class _AddBillPageState extends ConsumerState<AddBillPage> {
   void _closeSaved() {
     final navigator = Navigator.of(context);
     final gallery = ref.read(galleryServiceProvider);
-    final ids = TrashOriginals.pick(ref.read(sharedPreferencesProvider), _originals, _trashOriginals);
+    final prefs = ref.read(sharedPreferencesProvider);
+    final ids = TrashOriginals.pick(prefs, _originals, _trashOriginals);
     navigator.pop(true);
-    unawaited(trashOriginals(gallery, navigator, ids));
+    unawaited(trashOriginals(gallery, navigator, prefs, ids));
   }
 
   /// 用户点过「金额没错」。

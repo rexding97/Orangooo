@@ -36,6 +36,7 @@ class AppChannels(private val app: Application, messenger: BinaryMessenger) {
         private const val REQUEST_PICK_GALLERY = 4304
         private const val REQUEST_TRASH = 4305
         private const val REQUEST_PHOTOS = 4306
+        private const val REQUEST_MANAGE_MEDIA = 4307
     }
 
     private val main = Handler(Looper.getMainLooper())
@@ -279,6 +280,16 @@ class AppChannels(private val app: Application, messenger: BinaryMessenger) {
                 "pickImportFile" -> launchPicker(result, REQUEST_PICK_IMPORT, arrayOf("*/*"))
                 "pickGalleryImages" -> pickGalleryImages(result, (call.arguments as? Number)?.toInt() ?: 1)
                 "canTrashOriginals" -> result.success(GalleryImages.canTrash)
+                "getSilentTrash" -> result.success(silentTrash())
+                "askSilentTrash" -> if (Build.VERSION.SDK_INT < Build.VERSION_CODES.S) {
+                    result.success(silentTrash())
+                } else {
+                    launch(result, "打不开系统设置") {
+                        val ask = Intent(android.provider.Settings.ACTION_REQUEST_MANAGE_MEDIA, Uri.parse("package:${app.packageName}"))
+                        @Suppress("DEPRECATION")
+                        it.startActivityForResult(ask, REQUEST_MANAGE_MEDIA)
+                    }
+                }
                 "trashOriginals" -> {
                     val ids = (call.arguments as? List<*>).orEmpty().mapNotNull { (it as? Number)?.toLong() }
                     if (ids.isEmpty() || Build.VERSION.SDK_INT < Build.VERSION_CODES.R) {
@@ -406,6 +417,11 @@ class AppChannels(private val app: Application, messenger: BinaryMessenger) {
                     mapOf("paths" to paths, "skipped" to uris.size - paths.size)
                 }
             }
+            REQUEST_MANAGE_MEDIA -> {
+                val result = pendingFileResult ?: return true
+                pendingFileResult = null
+                result.success(silentTrash())
+            }
             REQUEST_TRASH -> {
                 val result = pendingFileResult ?: return true
                 pendingFileResult = null
@@ -486,7 +502,14 @@ class AppChannels(private val app: Application, messenger: BinaryMessenger) {
         }
     }
 
-    /** 系统会弹窗列出这几张图，用户点了允许才移到回收站。 */
+    /** 移到回收站还弹不弹窗：on 不弹，off 可以去打开，none 这台手机不行（安卓 11），或没给全部照片权限、给了也没用。 */
+    private fun silentTrash() = when {
+        Build.VERSION.SDK_INT < Build.VERSION_CODES.S || SystemShots.access(app) != "all" -> "none"
+        MediaStore.canManageMedia(app) -> "on"
+        else -> "off"
+    }
+
+    /** 系统会弹窗列出这几张图，用户点了允许才移到回收站；有「媒体管理」权限的直接移走。 */
     @androidx.annotation.RequiresApi(Build.VERSION_CODES.R)
     private fun trashOriginals(result: MethodChannel.Result, ids: List<Long>) =
         launch(result, "无法移到回收站") { host ->

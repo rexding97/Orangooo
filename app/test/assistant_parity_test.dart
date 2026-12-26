@@ -165,6 +165,7 @@ const _byHuman = {
   'openBatterySettings': ('设备直连设置', '系统权限要人点'),
   'openAccessibilitySettings': ('截屏记账', '系统权限要人点'),
   'openAppDetailsSettings': ('截屏记账', '系统权限要人点'),
+  'askSilentTrash': ('截屏记账', '系统权限要人点'),
   'saveConfig': ('网盘自动备份', '网盘密码不经过 AI'),
   'checkWritable': ('网盘自动备份', '网盘密码不经过 AI'),
   'checkKey': ('网盘自动备份', '备份密钥不经过 AI'),

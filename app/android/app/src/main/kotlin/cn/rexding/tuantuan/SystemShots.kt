@@ -113,6 +113,17 @@ class SystemShots(private val context: Context, private val main: Handler, priva
 
         fun isShotUi(pkg: String) = pkg == "com.android.systemui" || shotUi.containsMatchIn(pkg)
 
+        /** 窗口的名字或应用一看就是截图用的；状态栏也是 systemui，所以不能只看它。 */
+        fun isShotWindow(pkg: String, title: String) = shotUi.containsMatchIn(pkg) || shotUi.containsMatchIn(title)
+
+        /** 各家截图界面的应用：它们一出现就知道正在截。 */
+        val uiPackages = setOf(
+            "com.miui.screenshot", // 小米
+            "com.oplus.screenshot", "com.coloros.screenshot", // OPPO、一加
+            "com.vivo.smartshot", // vivo
+            "com.samsung.android.app.smartcapture", // 三星
+        )
+
         val permissions: Array<String>
             get() = when {
                 Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE ->

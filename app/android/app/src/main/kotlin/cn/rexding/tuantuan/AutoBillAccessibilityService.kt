@@ -113,6 +113,10 @@ open class AutoBillAccessibilityService : AccessibilityService() {
         const val OCR_RETRY_DELAY_MS = 350L
         /** 藏起团子到截图之间留的时间，够画完两三帧。 */
         private const val HIDE_BEFORE_CAPTURE_MS = 80L
+
+        /** 平时零点几秒就有。 */
+        private const val SHOT_TIMEOUT_MS = 1_500L
+        private const val SHOT_LOST = -1
         const val OCR_MIN_INTERVAL_MS = 800L
         const val OCR_SHORT_TEXT = 20
         const val OCR_UNSETTLED_MIN_LEN = 100
@@ -593,13 +597,20 @@ open class AutoBillAccessibilityService : AccessibilityService() {
     private var job: CaptureJob? = null
     private var jobRunnable: Runnable? = null
 
+    /** 给下一单让了位、还没点开看的结果。能截图的团子收起来以后换回它，不然就什么都不剩了。 */
+    private var waiting: CaptureJob? = null
+    private var resultAt = 0L
+
     /** 正在截图、正在记，或者有结果没看，悬浮团子不能自动消失。 */
     private val busy: Boolean
         get() = captures.isNotEmpty() || job != null
 
     /** 团子在忙或已经弹出来了，不用再判断页面。记好了的结果不算：翻到下一单时让位，它已经在 App 的待核对里。 */
     private val holding: Boolean
-        get() = job.let { if (it == null) overlayView != null else !it.settled } || captures.isNotEmpty()
+        get() = job.let { if (it == null) overlayView != null else !it.settled || justReported } || captures.isNotEmpty()
+
+    private val justReported: Boolean
+        get() = job?.expanded == true && android.os.SystemClock.uptimeMillis() - resultAt < NEXT_BILL_MS
     private var captureInFlight = false
     private var lastCaptureAt = 0L
     private var lastEvaluateAt = 0L
@@ -686,6 +697,10 @@ open class AutoBillAccessibilityService : AccessibilityService() {
         super.onServiceConnected()
         instance = this
         configure()
+        // 重新连接时，上次的悬浮窗已经被系统收走了，这里不清掉会以为还显示着。
+        hideOverlay()
+        hideHint()
+        if (job != null || captures.isNotEmpty()) showJob()
         cleanupOldCaptures()
         if (isSamplingEnabled(this) && !isOcrOnly(this)) {
             mainHandler.removeCallbacks(samplingPoll)
@@ -739,7 +754,8 @@ open class AutoBillAccessibilityService : AccessibilityService() {
         ocrInFlight = false
         hideOverlay()
         hideHint()
-        instance = null
+        // 重新连接时，新的可能已经先接上了。
+        if (instance === this) instance = null
         super.onDestroy()
     }
 
@@ -755,6 +771,7 @@ open class AutoBillAccessibilityService : AccessibilityService() {
         if (!isCaptureEnabled(this)) {
             clearCaptures()
             setJob(null)
+            waiting = null
             hideOverlay()
             return
         }
@@ -831,7 +848,7 @@ open class AutoBillAccessibilityService : AccessibilityService() {
                     return@Runnable scheduleAutoHide()
                 }
                 if (question == null) rest(listOfNotNull(shownPage), REST_MS)
-                hideOverlay()
+                putAway()
             }
         }
         autoHideRunnable = runnable
@@ -866,7 +883,7 @@ open class AutoBillAccessibilityService : AccessibilityService() {
                 return
             }
             resting.left()
-            hideOverlay()
+            putAway()
             // 切到了另一个支付应用：那边的消息刚才没理，补看一次。
             if (!always && watched(pkg!!)) scheduleEvaluate(pkg)
         }
@@ -1140,9 +1157,7 @@ open class AutoBillAccessibilityService : AccessibilityService() {
         lastOcrRequestAt = now
         val requestAt = now
         try {
-            takeScreenshot(
-                android.view.Display.DEFAULT_DISPLAY,
-                mainExecutor,
+            shoot(
                 object : TakeScreenshotCallback {
                     override fun onSuccess(screenshot: ScreenshotResult) {
                         val shotAt = android.os.SystemClock.uptimeMillis()
@@ -1183,7 +1198,9 @@ open class AutoBillAccessibilityService : AccessibilityService() {
 
                     override fun onFailure(errorCode: Int) {
                         val at = android.os.SystemClock.uptimeMillis()
-                        finishOcrFallback(pkg, activity, baseText, "", requestAt, at, at, at, evalStartedAt, "takeScreenshot 失败 $errorCode")
+                        // 没回话的和页面没加载完一样，过一会儿再截。
+                        val error = if (errorCode == SHOT_LOST) "" else "takeScreenshot 失败 $errorCode"
+                        finishOcrFallback(pkg, activity, baseText, "", requestAt, at, at, at, evalStartedAt, error)
                     }
                 },
             )
@@ -1508,6 +1525,8 @@ open class AutoBillAccessibilityService : AccessibilityService() {
     private fun addOverlayView(view: View, keepPosition: Boolean = false) {
         val params = overlayParams ?: return
         try {
+            // 系统会把这次连接的凭证写进去；重新连接过的话，旧凭证会被拒绝，团子就再也弹不出来。
+            params.token = null
             windowManager.addView(view, params)
             overlayView = view
             mainHandler.removeCallbacks(watchLeaving)
@@ -1779,8 +1798,23 @@ open class AutoBillAccessibilityService : AccessibilityService() {
     /** 换成能截图的团子；上一笔的结果还在的话让位。 */
     private fun showIdle() {
         if (holding) return
-        setJob(null)
+        stepAside()
         showOrRender()
+    }
+
+    private fun stepAside() {
+        waiting = job?.collapsed() ?: waiting
+        setJob(null)
+    }
+
+    /** 收起能截图的团子；有让过位的结果就换回它。 */
+    private fun putAway() {
+        hideOverlay()
+        val last = waiting ?: return
+        waiting = null
+        if (appVisible) return
+        setJob(last)
+        showJob()
     }
 
     private fun showOrRender() = if (overlayView == null) showOverlay() else renderOverlay()
@@ -1795,17 +1829,19 @@ open class AutoBillAccessibilityService : AccessibilityService() {
         val current = job ?: return
         if (next == null) {
             setJob(null)
-            return hideOverlay()
+            return putAway()
         }
         if (next.state == CaptureJob.State.WORKING) {
             // 样子不变，只是重新计时，并记下是哪一笔。
             if (current.state == CaptureJob.State.WORKING) setJob(next)
             return
         }
-        // App 开着时，它自己会提示。
+        // 点开看到的是所有待核对的，让过位的不用再单独留着。App 开着时，它自己会提示。
+        waiting = null
+        resultAt = android.os.SystemClock.uptimeMillis()
         setJob(if (appVisible) null else next)
         showJob()
-        mainHandler.postDelayed(::lookForNext, NEXT_BILL_MS)
+        mainHandler.postDelayed(::lookForNext, NEXT_BILL_MS + 50L)
     }
 
     /** 记的时候可能已经翻到下一单了，那时没理页面的消息，补看一次。 */
@@ -1816,6 +1852,7 @@ open class AutoBillAccessibilityService : AccessibilityService() {
     }
 
     private fun onAppVisibleChanged() {
+        if (appVisible) waiting = null
         val current = job
         if (current == null) {
             // 团子是给别的应用用的，不盖在自己上面。
@@ -1844,6 +1881,7 @@ open class AutoBillAccessibilityService : AccessibilityService() {
     private fun dismissIdle() {
         val shown = shownPage
         val now = currentPage()
+        waiting = null
         rest(listOfNotNull(shown, now), DONE_MS)
         hideOverlay()
         if (shown == null) return toast("已隐藏悬浮球，换页后会重新出现")
@@ -2077,9 +2115,8 @@ open class AutoBillAccessibilityService : AccessibilityService() {
     /** 下拉快捷开关里点的。等通知栏收完再截，不然截到的是通知栏。 */
     fun captureFromTile() {
         if (job?.state == CaptureJob.State.WORKING) return toast("上一笔还在记，稍等")
-        // 上一笔的结果已经在首页的待核对里。
         if (job != null) {
-            setJob(null)
+            stepAside()
             hideOverlay()
         }
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
@@ -2149,19 +2186,57 @@ open class AutoBillAccessibilityService : AccessibilityService() {
         hideHint()
         // 团子会挡住下面的字，先藏起来；等这一帧真的画完再截。
         overlayView?.visibility = View.INVISIBLE
-        mainHandler.postDelayed(::takeCapture, HIDE_BEFORE_CAPTURE_MS)
+        mainHandler.postDelayed({ takeCapture() }, HIDE_BEFORE_CAPTURE_MS)
     }
 
+    private fun captureEnded() {
+        captureInFlight = false
+        overlayView?.visibility = View.VISIBLE
+    }
+
+    /**
+     * 截一张。系统偶尔截了却不回话（日志里是 ScreenCaptureListenerWrapper consumer not alive），
+     * 等不到就按 [SHOT_LOST] 算失败，不然会一直等下去。
+     */
     @androidx.annotation.RequiresApi(Build.VERSION_CODES.R)
-    private fun takeCapture() {
+    private fun shoot(callback: TakeScreenshotCallback) {
+        var answered = false
+        val lost = Runnable {
+            answered = true
+            callback.onFailure(SHOT_LOST)
+        }
+        mainHandler.postDelayed(lost, SHOT_TIMEOUT_MS)
         try {
             takeScreenshot(
                 android.view.Display.DEFAULT_DISPLAY,
                 mainExecutor,
                 object : TakeScreenshotCallback {
                     override fun onSuccess(screenshot: ScreenshotResult) {
-                        captureInFlight = false
-                        overlayView?.visibility = View.VISIBLE
+                        if (answered) return screenshot.hardwareBuffer.close()
+                        mainHandler.removeCallbacks(lost)
+                        callback.onSuccess(screenshot)
+                    }
+
+                    override fun onFailure(errorCode: Int) {
+                        if (answered) return
+                        mainHandler.removeCallbacks(lost)
+                        callback.onFailure(errorCode)
+                    }
+                },
+            )
+        } catch (e: Exception) {
+            mainHandler.removeCallbacks(lost)
+            throw e
+        }
+    }
+
+    @androidx.annotation.RequiresApi(Build.VERSION_CODES.R)
+    private fun takeCapture(again: Boolean = true) {
+        try {
+            shoot(
+                object : TakeScreenshotCallback {
+                    override fun onSuccess(screenshot: ScreenshotResult) {
+                        captureEnded()
                         var bitmap: Bitmap? = null
                         try {
                             val buffer = screenshot.hardwareBuffer
@@ -2200,20 +2275,19 @@ open class AutoBillAccessibilityService : AccessibilityService() {
                     }
 
                     override fun onFailure(errorCode: Int) {
-                        captureInFlight = false
-                        overlayView?.visibility = View.VISIBLE
+                        if (errorCode == SHOT_LOST && again) return takeCapture(again = false)
+                        captureEnded()
                         if (errorCode == AccessibilityService.ERROR_TAKE_SCREENSHOT_INTERVAL_TIME_SHORT) {
                             toast("截屏太频繁，稍等一下再试")
                         } else {
-                            toast("截屏失败（错误码 $errorCode）")
+                            toast(if (errorCode == SHOT_LOST) "截屏失败，请重试" else "截屏失败（错误码 $errorCode）")
                         }
                         scheduleAutoHide()
                     }
                 },
             )
         } catch (_: Exception) {
-            captureInFlight = false
-            overlayView?.visibility = View.VISIBLE
+            captureEnded()
             toast("截屏失败，请重试")
             scheduleAutoHide()
         }
@@ -2301,7 +2375,7 @@ open class AutoBillAccessibilityService : AccessibilityService() {
 
     private fun cancelCaptures() {
         clearCaptures()
-        if (byTile) hideOverlay() else renderOverlay()
+        if (byTile) putAway() else renderOverlay()
     }
 
     private fun clearCaptures() {

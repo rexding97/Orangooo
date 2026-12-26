@@ -15,6 +15,10 @@
     <uses-permission android:name="android.permission.REQUEST_IGNORE_BATTERY_OPTIMIZATIONS"/>
     <!-- 在 App 里下载新版本后打开系统的安装界面；装不装由用户点。 -->
     <uses-permission android:name="android.permission.REQUEST_INSTALL_PACKAGES"/>
+    <!-- 可选，默认不要：打开「系统截图后问我」时才申请，用来看到刚截的图。平时选图走系统的选图界面，不用权限。 -->
+    <uses-permission android:name="android.permission.READ_MEDIA_IMAGES"/>
+    <uses-permission android:name="android.permission.READ_MEDIA_VISUAL_USER_SELECTED"/>
+    <uses-permission android:name="android.permission.READ_EXTERNAL_STORAGE" android:maxSdkVersion="32"/>
     <application
         android:label="橙团记账"
         android:name=".ChengtuanApplication"
@@ -186,7 +190,12 @@
             <action android:name="android.intent.action.MAIN"/>
             <category android:name="android.intent.category.HOME"/>
         </intent>
-        <!-- 独立包名的新版登记了这个动作，才看得到它有没有装好；手机里别的应用看不到。 -->
+        <!-- 触发页、自己截过的页面要显示是哪个应用；没有这条只查得到包名。不列、不上传装了哪些应用。 -->
+        <intent>
+            <action android:name="android.intent.action.MAIN"/>
+            <category android:name="android.intent.category.LAUNCHER"/>
+        </intent>
+        <!-- 独立包名的新版登记了这个动作，才看得到它有没有装好。 -->
         <intent>
             <action android:name="cn.rexding.tuantuan.action.RECEIVE_MIGRATION"/>
             <data android:mimeType="application/vnd.orangooo.migration+zip"/>

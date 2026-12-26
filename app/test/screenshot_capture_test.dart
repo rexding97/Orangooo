@@ -142,6 +142,25 @@ class _FakeScreenshotCaptureService extends ScreenshotCaptureService {
 
   bool tileAdded = false;
 
+  ShotWatch shots = const ShotWatch();
+  PhotoAccess grants = PhotoAccess.all;
+  @override
+  Future<ShotWatch> getShotWatch() async => shots;
+  @override
+  Future<ShotWatch> setShotWatch(bool on) async => shots = ShotWatch(on: on && grants == PhotoAccess.all, access: grants);
+
+  List<Map<String, dynamic>> pages = [];
+  @override
+  Future<List<Map<String, dynamic>>> getManualPages() async => pages;
+  @override
+  Future<bool> autoShowManualPage(int id) async {
+    pages = [for (final p in pages) p['id'] == id ? {...p, 'state': 'auto'} : p];
+    return true;
+  }
+
+  @override
+  Future<void> clearManualPages() async => pages = [];
+
   @override
   Future<bool> isCaptureTileAdded() async => tileAdded;
 
@@ -452,6 +471,52 @@ void main() {
         findsOneWidget,
       );
       expect(find.text('支持的应用'), findsNothing);
+    });
+
+    testWidgets('自己截：权限没给够不算开；截过的页面能设成自动弹', (tester) async {
+      Map<String, Object?> page(int id, String title, String state, {String how = 'shot', int count = 1}) => {
+        'id': id, 'at': DateTime(2026, 12, 26, 14, 20).millisecondsSinceEpoch, 'pkg': 'com.xunmeng.pinduoduo',
+        'title': title, 'how': how, 'count': count, 'state': state,
+      };
+      final fake = _FakeScreenshotCaptureService()
+        ..grants = PhotoAccess.some
+        ..pages = [page(1, '订单详情', 'auto'), page(2, '退款进度', 'ask', how: 'tile', count: 2), page(3, '', 'thin')];
+      SharedPreferences.setMockInitialValues({});
+      final prefs = await SharedPreferences.getInstance();
+      await tester.pumpWidget(
+        ProviderScope(
+          overrides: [
+            screenshotCaptureServiceProvider.overrideWithValue(fake),
+            sharedPreferencesProvider.overrideWithValue(prefs),
+          ],
+          child: MaterialApp(
+            theme: buildAppTheme(themeSpecById('cream-strawberry')),
+            home: const ScreenshotCaptureSettingsPage(),
+          ),
+        ),
+      );
+      await tester.pumpAndSettle();
+      Future<void> tap(String key) async {
+        await tester.scrollUntilVisible(find.byKey(ValueKey(key)), 120, scrollable: find.byType(Scrollable).first);
+        await tester.pumpAndSettle();
+        await tester.tap(find.byKey(ValueKey(key)));
+        await tester.pumpAndSettle();
+      }
+
+      await tap('screenshot-shots-switch');
+      expect(find.textContaining('始终允许全部'), findsOneWidget);
+      expect(fake.shots.on, isFalse);
+      fake.grants = PhotoAccess.all;
+      await tap('screenshot-shots-switch');
+      expect(fake.shots.working, isTrue);
+
+      await tap('manual-auto-2');
+      expect(fake.pages[1]['state'], 'auto');
+      expect(find.textContaining('下拉截的 · 2 次'), findsOneWidget);
+      expect(find.text('会自动弹'), findsNWidgets(2));
+      expect(find.text('文字太少，认不出'), findsOneWidget);
+      await tap('screenshot-clear-manual');
+      expect(fake.pages, isEmpty);
     });
 
     testWidgets('触发页面采样：显示记录页面、设为触发页与删除规则', (tester) async {

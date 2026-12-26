@@ -77,6 +77,25 @@ class _Capture extends ScreenshotCaptureService {
   @override
   Future<void> clearPageSamples() async => samples = [];
 
+  ShotWatch shots = const ShotWatch();
+  PhotoAccess grants = PhotoAccess.all;
+  @override
+  Future<ShotWatch> getShotWatch() async => shots;
+  @override
+  Future<ShotWatch> setShotWatch(bool on) async => shots = ShotWatch(on: on && grants == PhotoAccess.all, access: grants);
+
+  List<Map<String, dynamic>> pages = [];
+  @override
+  Future<List<Map<String, dynamic>>> getManualPages() async => pages;
+  @override
+  Future<bool> autoShowManualPage(int id) async {
+    pages = [for (final p in pages) p['id'] == id ? {...p, 'state': 'auto'} : p];
+    return true;
+  }
+
+  @override
+  Future<void> clearManualPages() async => pages = [];
+
   bool tile = false;
   CaptureTileResult tileAnswer = CaptureTileResult.added;
   @override
@@ -616,6 +635,36 @@ void main() {
     expect(back.summary, '这类页面恢复弹出');
     await executor.execute(back);
     expect(capture.rules.single['id'], 8);
+  });
+
+  test('自己截过的页面能让助手设成自动弹；页面叫什么不给 AI', () async {
+    capture.pages = [
+      {'id': 5, 'pkg': 'test.parking', 'app': '停车', 'title': '橙子停车场', 'how': 'shot', 'count': 2, 'state': 'ask', 'at': 0},
+      {'id': 6, 'pkg': 'test.parking', 'app': '停车', 'title': '', 'how': 'tile', 'count': 1, 'state': 'thin', 'at': 0},
+    ];
+    Future<Map<Object?, Object?>> first() async =>
+        (((await executor.runRead(action('app.get', {'about': ['capture']}))).data['capture'] as Map)['taken_pages'] as List).first as Map;
+    final seen = await first();
+    expect((seen['page_id'], seen['app'], seen['by'], seen['times'], seen['state']), (5, '停车', '系统截图', 2, '不会自动弹'));
+    expect(jsonEncode(seen), isNot(contains('橙子停车场')));
+    final add = await step({'do': 'trigger.add', 'page_id': 5});
+    expect(add.diff.single.after, contains('橙子停车场'));
+    await executor.execute(add);
+    expect((await first())['state'], '会自动弹');
+    await expectLater(step({'do': 'trigger.add', 'page_id': 5}), fails('本来就会'));
+    await expectLater(step({'do': 'trigger.add', 'page_id': 6}), fails('文字太少'));
+    await expectLater(step({'do': 'trigger.add', 'page_id': 9}), fails('没有这个页面'));
+    await executor.execute(await step({'do': 'taken.clear'}));
+    expect(capture.pages, isEmpty);
+    await expectLater(step({'do': 'taken.clear'}), fails('没有记录'));
+  });
+
+  test('系统截图后问我：没给够相册权限时说清楚', () async {
+    capture.grants = PhotoAccess.some;
+    final prep = await prepare({'capture_system_shots': true});
+    expect(prep.direct, isFalse);
+    await expectLater(executor.execute(prep), fails('始终允许全部'));
+    expect(capture.shots.on, isFalse);
   });
 
   test('把截屏记账放进下拉快捷开关', () async {

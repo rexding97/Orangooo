@@ -63,6 +63,8 @@ class _ScreenshotCaptureSettingsPageState
   List<Map<String, dynamic>> _pageSamples = const <Map<String, dynamic>>[];
   List<Map<String, dynamic>> _triggerRules = const <Map<String, dynamic>>[];
   bool _tileAdded = false;
+  ShotWatch _shots = const ShotWatch();
+  List<Map<String, dynamic>> _manualPages = const <Map<String, dynamic>>[];
   bool _busy = false;
   Map<String, dynamic> _diag = const <String, dynamic>{};
 
@@ -109,6 +111,8 @@ class _ScreenshotCaptureSettingsPageState
       service.getPageSamples(),
       service.getTriggerRules(),
       service.isCaptureTileAdded(),
+      service.getShotWatch(),
+      service.getManualPages(),
     ]);
     final ocrOnly = await service.isOcrOnly();
     if (!mounted) return;
@@ -126,6 +130,8 @@ class _ScreenshotCaptureSettingsPageState
       _pageSamples = (results[7] as List).cast<Map<String, dynamic>>();
       _triggerRules = (results[8] as List).cast<Map<String, dynamic>>();
       _tileAdded = results[9] as bool;
+      _shots = results[10] as ShotWatch;
+      _manualPages = (results[11] as List).cast<Map<String, dynamic>>();
     });
   }
 
@@ -272,6 +278,32 @@ class _ScreenshotCaptureSettingsPageState
     await _refresh();
   }
 
+  Future<void> _toggleShots(bool value) async {
+    if (_busy) return;
+    setState(() => _busy = true);
+    final now = await ref.read(screenshotCaptureServiceProvider).setShotWatch(value);
+    if (!mounted) return;
+    setState(() {
+      _busy = false;
+      _shots = now;
+    });
+    if (value && !now.working) showAppSnack(context, now.problem);
+  }
+
+  Future<void> _autoShowManual(int id) async {
+    final service = ref.read(screenshotCaptureServiceProvider);
+    final done = await service.autoShowManualPage(id);
+    if (!mounted) return;
+    showAppSnack(context, done ? '好，下次到这类页面会自动弹出来' : '这一页的文字太少，认不出来');
+    await _refresh();
+  }
+
+  Future<void> _clearManual() async {
+    await ref.read(screenshotCaptureServiceProvider).clearManualPages();
+    if (!mounted) return;
+    await _refresh();
+  }
+
   Future<void> _addTile() async {
     final result = await ref.read(screenshotCaptureServiceProvider).addCaptureTile();
     if (!mounted) return;
@@ -303,6 +335,129 @@ class _ScreenshotCaptureSettingsPageState
     final v = m['anchors'];
     if (v is List) return v.map((e) => e.toString()).toList();
     return const <String>[];
+  }
+
+  /// 团子没自己弹出来时怎么办：系统截图、下拉开关，和截过的页面。
+  Widget _byHandCard(AppColors c) {
+    final title = TextStyle(fontSize: 12.5, fontWeight: FontWeight.w800, color: c.text);
+    final small = TextStyle(fontSize: 11, fontWeight: FontWeight.w600, color: c.text2, height: 1.5);
+    Widget row(String name, String about, Widget action, {String? warning}) => Container(
+      padding: const EdgeInsets.fromLTRB(12, 8, 8, 8),
+      decoration: BoxDecoration(color: c.surface2, borderRadius: BorderRadius.circular(12)),
+      child: Row(
+        children: [
+          Expanded(
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                Text(name, style: title),
+                const SizedBox(height: 2),
+                Text(about, style: small),
+                if (warning != null) Text(warning, style: small.copyWith(color: c.warningInk, fontWeight: FontWeight.w700)),
+              ],
+            ),
+          ),
+          const SizedBox(width: 6),
+          action,
+        ],
+      ),
+    );
+    return _card(
+      c,
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          Row(
+            children: [
+              Icon(Icons.screenshot_rounded, size: 16, color: c.pInk),
+              const SizedBox(width: 6),
+              Text('团子没弹时，自己截', style: TextStyle(fontSize: 13, fontWeight: FontWeight.w800, color: c.text)),
+            ],
+          ),
+          const SizedBox(height: 10),
+          row(
+            '系统截图后问我要不要记',
+            '平时怎么截图就怎么截，长截图也行，截完点对勾就记。支付、购物类应用里都问；别的应用先在手机上认字，像账单才问。',
+            Switch(
+              key: const ValueKey('screenshot-shots-switch'),
+              value: _shots.on,
+              onChanged: _busy || !_osSupported ? null : _toggleShots,
+            ),
+            warning: _shots.on && !_shots.working ? _shots.problem : null,
+          ),
+          Padding(
+            padding: const EdgeInsets.fromLTRB(4, 4, 4, 0),
+            child: Text('要「所有照片」权限，只看新出现的截图。不点对勾，图片不会离开手机。', style: small),
+          ),
+          const SizedBox(height: 10),
+          row(
+            '下拉开关「截屏记账」',
+            '不想给相册权限就用它：下拉点一下，截下当前这一页。',
+            TextButton(
+              key: const ValueKey('screenshot-add-tile'),
+              onPressed: _tileAdded || !_osSupported ? null : _addTile,
+              child: Text(_tileAdded ? '已添加' : '添加', style: const TextStyle(fontSize: 12, fontWeight: FontWeight.w800)),
+            ),
+          ),
+          const SizedBox(height: 14),
+          Row(
+            children: [
+              Expanded(child: Text('自己截过的页面', style: title)),
+              if (_manualPages.isNotEmpty)
+                TextButton(
+                  key: const ValueKey('screenshot-clear-manual'),
+                  onPressed: _clearManual,
+                  child: Text('清空', style: TextStyle(fontSize: 11, fontWeight: FontWeight.w800, color: c.dangerInk)),
+                ),
+            ],
+          ),
+          if (_manualPages.isEmpty)
+            Text('还没有。用上面两种方式记过账，这里会记下是哪种页面，可以设成以后自动弹。', style: small)
+          else
+            for (final p in _manualPages) _manualRow(c, p, title, small),
+        ],
+      ),
+    );
+  }
+
+  Widget _manualRow(AppColors c, Map<String, dynamic> p, TextStyle title, TextStyle small) {
+    final id = (p['id'] as num?)?.toInt() ?? 0;
+    final count = (p['count'] as num?)?.toInt() ?? 1;
+    final name = p['title']?.toString() ?? '';
+    final state = p['state'];
+    final status = TextStyle(fontSize: 11, fontWeight: FontWeight.w700, color: c.text2);
+    return Padding(
+      key: ValueKey('manual-page-$id'),
+      padding: const EdgeInsets.only(top: 6),
+      child: Row(
+        children: [
+          Expanded(
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                Text([captureRuleApp(p), if (name.isNotEmpty) name].join(' · '), style: title.copyWith(fontSize: 12)),
+                Text(
+                  '${_sampleTime((p['at'] as num?)?.toInt() ?? 0)} · ${p['how'] == 'tile' ? '下拉截的' : '系统截图'}${count > 1 ? ' · $count 次' : ''}',
+                  style: small,
+                ),
+              ],
+            ),
+          ),
+          switch (state) {
+            'auto' => Text('会自动弹', style: status.copyWith(color: c.successInk)),
+            'thin' => Text('文字太少，认不出', style: status),
+            _ => TextButton(
+              key: ValueKey('manual-auto-$id'),
+              onPressed: () => _autoShowManual(id),
+              child: Text(
+                state == 'never' ? '改成自动弹' : '以后自动弹',
+                style: const TextStyle(fontSize: 12, fontWeight: FontWeight.w800),
+              ),
+            ),
+          },
+        ],
+      ),
+    );
   }
 
   Widget _triggerPagesCard(AppColors c) {
@@ -341,8 +496,7 @@ class _ScreenshotCaptureSettingsPageState
           ),
           const SizedBox(height: 2),
           Text(
-            '该弹没弹时，下拉点「截屏记账」截下来记好，会问你下次要不要自动弹。'
-            '也可以自己挑：打开下面的「记录最近页面」，去你希望弹悬浮球的页面各停留一下（约 1 秒），'
+            '自己截过的页面，在上面就能设成自动弹。没截过的也可以在这里挑：打开下面的「记录最近页面」，去你希望弹悬浮球的页面各停留一下（约 1 秒），'
             '回来点刷新，再点「设为触发页」。之后到这些页面就会自动弹出悬浮球。\n'
             '采样会记录页面标题和全部页面文字（最多 6000 字），点开任意一条记录可以查看 / 复制完整内容；'
             '像微信账单这种读不到文字的 WebView 页面，可以在详情里查看读取到的情况，并按页面类（Activity）设为触发页。'
@@ -1358,38 +1512,6 @@ class _ScreenshotCaptureSettingsPageState
                 ),
               ),
             ),
-            const SizedBox(height: 8),
-            Container(
-              padding: const EdgeInsets.fromLTRB(12, 8, 8, 8),
-              decoration: BoxDecoration(color: c.surface2, borderRadius: BorderRadius.circular(12)),
-              child: Row(
-                children: [
-                  Expanded(
-                    child: Column(
-                      crossAxisAlignment: CrossAxisAlignment.start,
-                      children: [
-                        Text(
-                          '下拉就能截',
-                          style: TextStyle(fontSize: 12, fontWeight: FontWeight.w800, color: c.text),
-                        ),
-                        Text(
-                          '悬浮球没出来时，下拉点「截屏记账」，在哪个应用里都能记',
-                          style: TextStyle(fontSize: 9.5, fontWeight: FontWeight.w600, color: c.text2),
-                        ),
-                      ],
-                    ),
-                  ),
-                  TextButton(
-                    key: const ValueKey('screenshot-add-tile'),
-                    onPressed: _tileAdded || !_osSupported ? null : _addTile,
-                    child: Text(
-                      _tileAdded ? '已添加' : '添加',
-                      style: const TextStyle(fontSize: 12, fontWeight: FontWeight.w800),
-                    ),
-                  ),
-                ],
-              ),
-            ),
             const SizedBox(height: 10),
             SizedBox(
               width: double.infinity,
@@ -1450,6 +1572,9 @@ class _ScreenshotCaptureSettingsPageState
       ),
       const SizedBox(height: 14),
 
+      _byHandCard(c),
+      const SizedBox(height: 14),
+
       if (_osSupported) ...[
         _card(
           c,
@@ -1464,7 +1589,7 @@ class _ScreenshotCaptureSettingsPageState
                 style: TextStyle(fontSize: 12, fontWeight: FontWeight.w800, color: c.text),
               ),
               subtitle: Text(
-                '从相册选图识别后，确认页上默认勾好；系统每次还会再问一次。',
+                '从相册选图、用系统截图记的，确认页上默认勾好；系统每次还会再问一次。',
                 style: TextStyle(fontSize: 10, fontWeight: FontWeight.w600, color: c.text2, height: 1.5),
               ),
               value: _trashOriginals,

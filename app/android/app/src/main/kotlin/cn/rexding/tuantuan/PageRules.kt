@@ -82,7 +82,7 @@ object PageRules {
     }
 
     /** 用户自己教的应用不一定在支持名单里；系统不给看名字时为空。 */
-    private fun appName(context: Context, pkg: String): String = try {
+    fun appName(context: Context, pkg: String): String = try {
         context.packageManager.run { getApplicationLabel(getApplicationInfo(pkg, 0)).toString() }
     } catch (_: Exception) {
         ""

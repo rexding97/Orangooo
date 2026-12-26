@@ -110,6 +110,13 @@ object BillPage {
     fun labels(lines: Iterable<String>): Set<String> =
         clean(lines).filterTo(LinkedHashSet()) { it.length in 2..8 && it !in generic && !digits.containsMatchIn(it) }
 
+    /** 这一页叫什么，给人看的：「账单详情」「支付成功」这种；没有就用第一段固定文字。 */
+    fun heading(lines: Iterable<String>): String {
+        val rows = clean(lines)
+        val known = title + done + listTitle
+        return known.firstOrNull { w -> rows.any { it.startsWith(w) && it.length <= w.length + 4 } } ?: labels(rows).firstOrNull().orEmpty()
+    }
+
     /** 两页是不是同一类：较短的那页有六成固定文字，另一页也有。返回共有的文字，不像时为空。 */
     fun shared(a: Set<String>, b: Set<String>): Set<String> {
         val both = a intersect b
@@ -248,9 +255,9 @@ class TriggerRule(
         private val white = Regex("\\s+")
 
         /** 只见过一页，里面会有这一笔才有的字，所以一半对上就算。 */
-        fun show(id: Long, pkg: String, activity: String, labels: Set<String>): TriggerRule {
+        fun show(id: Long, pkg: String, activity: String, labels: Set<String>, title: String = ""): TriggerRule {
             val anchors = labels.take(12)
-            return TriggerRule(id, id, pkg, activity, anchors.first(), anchors, need = maxOf(2, (anchors.size + 1) / 2))
+            return TriggerRule(id, id, pkg, activity, title.ifEmpty { anchors.first() }, anchors, need = maxOf(2, (anchors.size + 1) / 2))
         }
 
         /** 两次都有的字才留下，要对上七成。 */

@@ -287,6 +287,21 @@ class ScreenshotCaptureService {
     _ => CaptureTileResult.manual,
   };
 
+  /// 系统截图后问不问，和相册权限给了没有。
+  Future<ShotWatch> getShotWatch() async => ShotWatch.fromMap(await _quiet<Map<Object?, Object?>>('getShotWatch'));
+
+  /// 打开时没有相册权限就请系统问用户；没给够的话返回的还是关。
+  Future<ShotWatch> setShotWatch(bool on) async =>
+      ShotWatch.fromMap(await _quiet<Map<Object?, Object?>>('setShotWatch', on));
+
+  /// 用户手动截过的页面。`state`：auto 会自己弹，never 说过不弹，ask 可以定成自动弹，thin 文字太少认不出。
+  Future<List<Map<String, dynamic>>> getManualPages() async => _mapList(await _quiet<List<Object?>>('getManualPages'));
+
+  /// 以后到这类页面自动弹出团子；文字太少认不出来的返回 false。
+  Future<bool> autoShowManualPage(int id) async => await _quiet<bool>('autoShowManualPage', id) ?? false;
+
+  Future<void> clearManualPages() => _quiet<void>('clearManualPages');
+
   /// 用户定下的页面：到了会自动弹的，和 `mute` 为 true、不弹的。
   Future<List<Map<String, dynamic>>> getTriggerRules() async {
     try {
@@ -391,6 +406,29 @@ class ScreenshotCaptureService {
     return _signals.stream;
   }
 }
+
+/// 「系统截图后问我」的开关和相册权限。
+class ShotWatch {
+  const ShotWatch({this.on = false, this.access = PhotoAccess.none});
+
+  factory ShotWatch.fromMap(Map<Object?, Object?>? m) => ShotWatch(
+    on: m?['on'] == true,
+    access: PhotoAccess.values.asNameMap()[m?['access']] ?? PhotoAccess.none,
+  );
+
+  final bool on;
+  final PhotoAccess access;
+
+  bool get working => on && access == PhotoAccess.all;
+
+  /// 没打开成时告诉用户怎么办。
+  String get problem => access == PhotoAccess.some
+      ? '只给了选中的几张，看不到新截图；要选「始终允许全部」'
+      : '没有相册权限，看不到新截图；可以在系统的应用信息里打开';
+}
+
+/// [some] 是只给了选中的几张照片。
+enum PhotoAccess { all, some, none }
 
 const captureTileByHand = '下拉通知栏，点编辑（铅笔图标），把「截屏记账」拖进去就行';
 

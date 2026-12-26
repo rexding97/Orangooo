@@ -35,6 +35,7 @@ class AppChannels(private val app: Application, messenger: BinaryMessenger) {
         private const val REQUEST_PICK_BACKUP = 4303
         private const val REQUEST_PICK_GALLERY = 4304
         private const val REQUEST_TRASH = 4305
+        private const val REQUEST_PHOTOS = 4306
     }
 
     private val main = Handler(Looper.getMainLooper())
@@ -43,6 +44,7 @@ class AppChannels(private val app: Application, messenger: BinaryMessenger) {
     /** 新版叫过迁移页、还没打开。 */
     var migrationRequested = false
 
+    private var pendingPhotos: MethodChannel.Result? = null
     private var pendingFileResult: MethodChannel.Result? = null
     private var pendingSaveResult: MethodChannel.Result? = null
     private var pendingSaveSourcePath: String? = null
@@ -134,6 +136,28 @@ class AppChannels(private val app: Application, messenger: BinaryMessenger) {
                 "removeTriggerRule" -> {
                     val id = (call.arguments as? Number)?.toLong() ?: 0L
                     result.success(AutoBillAccessibilityService.removeTriggerRule(app, id))
+                }
+                "getShotWatch" -> result.success(shotWatch())
+                "setShotWatch" -> {
+                    val on = call.arguments as? Boolean ?: false
+                    val host = activity
+                    if (!on || SystemShots.access(app) == "all" || host == null) {
+                        AutoBillAccessibilityService.setWatchingShots(app, on && SystemShots.access(app) == "all")
+                        result.success(shotWatch())
+                    } else {
+                        pendingPhotos?.success(shotWatch())
+                        pendingPhotos = result
+                        host.requestPermissions(SystemShots.permissions, REQUEST_PHOTOS)
+                    }
+                }
+                "getManualPages" -> result.success(ManualPages.forUi(app))
+                "autoShowManualPage" -> {
+                    val done = AutoBillAccessibilityService.autoShowManualPage(app, (call.arguments as? Number)?.toLong() ?: 0L)
+                    result.success(done)
+                }
+                "clearManualPages" -> {
+                    ManualPages.clear(app)
+                    result.success(null)
                 }
                 "consumePendingCapture" ->
                     result.success(AutoBillAccessibilityService.consumePendingCapture(app))
@@ -331,6 +355,18 @@ class AppChannels(private val app: Application, messenger: BinaryMessenger) {
         pendingSaveResult?.success(false)
         pendingSaveResult = null
         pendingSaveSourcePath = null
+        pendingPhotos?.success(shotWatch())
+        pendingPhotos = null
+    }
+
+    /** on 是用户要不要，access 是相册权限：all、some（只给了选中的几张，看不到新截图）、none。 */
+    private fun shotWatch() = mapOf("on" to AutoBillAccessibilityService.isWatchingShots(app), "access" to SystemShots.access(app))
+
+    fun onRequestPermissionsResult(requestCode: Int) {
+        if (requestCode != REQUEST_PHOTOS) return
+        AutoBillAccessibilityService.setWatchingShots(app, SystemShots.access(app) == "all")
+        pendingPhotos?.success(shotWatch())
+        pendingPhotos = null
     }
 
     fun notifyCaptureReady() {

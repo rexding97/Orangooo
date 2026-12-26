@@ -1,11 +1,15 @@
+import 'dart:io';
+
 import 'package:flutter/services.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:go_router/go_router.dart';
 import 'package:material_ui/material_ui.dart';
 import 'package:path/path.dart' as p;
 
+import '../../ai/import/import_file_picker.dart';
 import '../../core/icons/category_icon.dart';
 import '../../core/icons/icon_catalog.dart';
+import '../../core/icons/icon_pack.dart';
 import '../../core/router/app_router.dart';
 import '../../core/services/image_picker_service.dart';
 import '../../core/theme/app_colors.dart';
@@ -58,6 +62,7 @@ class _CategoryManagementPageState
   late CategoryKind _kind = widget.initialKind;
   bool _loading = true;
   bool _saving = false;
+  bool _importing = false;
   bool _dirty = false;
   int _ledgerId = 0;
   int _tempId = -1;
@@ -343,6 +348,121 @@ class _CategoryManagementPageState
     if (cur == null) return;
     _put(_with(cur, iconType: pick.type, iconRef: pick.ref, colorSlot: pick.colorSlot));
   }
+
+  /// 选一个压缩包，图片名和当前页签里的分类同名就换上；没有的先问要不要新建。
+  /// 和别的修改一样，点「完成」才保存。
+  Future<void> _importIcons() async {
+    if (_importing) return;
+    setState(() => _importing = true);
+    String? path;
+    try {
+      final picked = await ref.read(importFilePickerProvider).pick();
+      if (picked == null || !mounted) return;
+      path = picked.path;
+      final kind = _kind;
+      final pack = await openIconPack(path);
+      if (!mounted) return;
+      bool has(String name) => _cats.values.any((c) => c.kind == kind && c.name.trim() == name);
+      final missing = [for (final name in pack.keys) if (!has(name)) name];
+      var create = false;
+      if (missing.isNotEmpty) {
+        final choice = await _askMissing(missing, matched: pack.length - missing.length);
+        if (choice == null || !mounted) return;
+        create = choice;
+      }
+      final store = ref.read(mediaStoreProvider);
+      final refs = <String, String>{};
+      var broken = 0;
+      for (final e in pack.entries) {
+        if (!create && missing.contains(e.key)) continue;
+        try {
+          refs[e.key] = await store.saveIconPng(await iconPackPng(e.value));
+        } catch (_) {
+          broken++;
+        }
+      }
+      if (!mounted) return;
+      var changed = 0, added = 0;
+      setState(() {
+        for (final MapEntry(key: name, value: icon) in refs.entries) {
+          final same = [for (final c in _cats.values) if (c.kind == kind && c.name.trim() == name) c];
+          for (final c in same) {
+            _cats[c.id] = _with(c, iconType: 'custom', iconRef: icon);
+            changed++;
+          }
+          if (same.isEmpty) {
+            final tops = _siblings(kind, null);
+            final id = _tempId--;
+            _cats[id] = _with(
+              _newCategory(id: id, kind: kind, name: name, sort: tops.isEmpty ? 0 : tops.last.sort + 1),
+              iconType: 'custom',
+              iconRef: icon,
+            );
+            added++;
+          }
+        }
+        if (changed + added > 0) _dirty = true;
+      });
+      showAppSnack(
+        context,
+        changed + added == 0
+            ? '没有换图标'
+            : [
+                if (changed > 0) '换了 $changed 个图标',
+                if (added > 0) '新建了 $added 个分类',
+                if (broken > 0) '$broken 张图片读不了',
+                '点「完成」保存',
+              ].join('，'),
+      );
+    } on IconPackException catch (e) {
+      if (mounted) showAppSnack(context, e.message);
+    } catch (e) {
+      if (mounted) showAppSnack(context, '导入失败：${_err(e)}');
+    } finally {
+      if (path != null) File(path).delete().ignore();
+      if (mounted) setState(() => _importing = false);
+    }
+  }
+
+  /// 图标包里有、账本里没有的分类：true 新建，false 只换同名的，null 取消。
+  Future<bool?> _askMissing(List<String> names, {required int matched}) => showDialog<bool>(
+    context: context,
+    builder: (ctx) {
+      final c = ctx.colors;
+      return AlertDialog(
+        backgroundColor: c.surface,
+        shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(20)),
+        title: Text(
+          '有 ${names.length} 个分类你还没有',
+          style: TextStyle(fontSize: 15, fontWeight: FontWeight.w800, color: c.text),
+        ),
+        content: SingleChildScrollView(
+          child: Text(
+            '${names.join('、')}\n\n${matched > 0 ? '另外 $matched 个和现有分类同名，会直接换上。' : ''}'
+            '新建的会放在${_kind == CategoryKind.income ? '收入' : '支出'}大类的最后面。',
+            style: TextStyle(fontSize: 13, height: 1.6, color: c.text2),
+          ),
+        ),
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.of(ctx).pop(),
+            child: Text('取消', style: TextStyle(color: c.text2)),
+          ),
+          if (matched > 0)
+            TextButton(
+              key: const ValueKey('icon-pack-matched'),
+              onPressed: () => Navigator.of(ctx).pop(false),
+              child: Text('只换同名的', style: TextStyle(color: c.pInk)),
+            ),
+          TextButton(
+            key: const ValueKey('icon-pack-create'),
+            onPressed: () => Navigator.of(ctx).pop(true),
+            child: Text('一起新建', style: TextStyle(color: c.pInk, fontWeight: FontWeight.w800)),
+          ),
+        ],
+      );
+    },
+  );
 
   Future<void> _reorderChildren(Category top) async {
     final kids = _children(top.id);
@@ -831,11 +951,27 @@ class _CategoryManagementPageState
                             animatedReorderProxy(context, child, index, animation, radius: 18),
                         footer: Padding(
                           padding: const EdgeInsets.only(top: 6),
-                          child: OutlinedButton.icon(
-                            key: const ValueKey('cat-add-top'),
-                            onPressed: _addTop,
-                            icon: const Icon(Icons.add_rounded),
-                            label: Text(_kind == CategoryKind.income ? '新建收入大类' : '新建支出大类'),
+                          child: Column(
+                            crossAxisAlignment: CrossAxisAlignment.stretch,
+                            children: [
+                              OutlinedButton.icon(
+                                key: const ValueKey('cat-add-top'),
+                                onPressed: _addTop,
+                                icon: const Icon(Icons.add_rounded),
+                                label: Text(_kind == CategoryKind.income ? '新建收入大类' : '新建支出大类'),
+                              ),
+                              TextButton.icon(
+                                key: const ValueKey('cat-import-icons'),
+                                onPressed: _importing ? null : _importIcons,
+                                icon: const Icon(Icons.folder_zip_outlined, size: 18),
+                                label: Text(_importing ? '正在导入…' : '导入图标包'),
+                              ),
+                              Text(
+                                '选一个 zip 压缩包，图片用分类名命名，如「工资.png」',
+                                textAlign: TextAlign.center,
+                                style: TextStyle(fontSize: 12, color: c.text2),
+                              ),
+                            ],
                           ),
                         ),
                         itemBuilder: (context, i) => _buildTopCard(c, tops[i], i),

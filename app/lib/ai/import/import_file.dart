@@ -144,6 +144,8 @@ Future<ImportFile> _openZip(
     throw ImportFileException(
       files.any((f) => p.extension(f.name).toLowerCase() == '.pdf')
           ? '压缩包里是 PDF，暂时读不了；导出时请选表格（Excel 或 CSV）'
+          : images.isNotEmpty
+          ? '压缩包里只有图片。想换分类图标，到「分类与图标」最下面点「导入图标包」'
           : '压缩包里没有找到表格文件',
     );
   }

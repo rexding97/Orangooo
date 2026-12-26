@@ -504,7 +504,7 @@ class _HomePageState extends ConsumerState<HomePage>
                         ),
                       ),
                     const SliverToBoxAdapter(child: NewsStrip()),
-                    SliverToBoxAdapter(child: AiJobsStrip(onOpen: _openAiJob)),
+                    SliverToBoxAdapter(child: AiJobsStrip(onOpen: _openAiJob, onReview: _openPending)),
                     // 多选时概览和筛选照常显示（「已选 N 笔」条放到底部操作栏上），
                     // 避免列表上方内容高度突变、刚长按的那张卡片被顶出屏幕。
                     if (!layout.shows(HomeBlock.summary))
@@ -612,10 +612,15 @@ class _HomePageState extends ConsumerState<HomePage>
   /// [goBack] 从别的应用里点悬浮团子过来的，确认完送回去，不留在这里。
   Future<void> _openAiJob(int jobId, {bool goBack = false}) async {
     if (ref.read(aiJobsProvider.notifier).byId(jobId) == null) return;
+    await _review(AiImportPage(jobId: jobId), goBack: goBack);
+  }
+
+  /// 所有待核对的放到一起看。
+  Future<void> _openPending() => _review(const AiImportPage.pending());
+
+  Future<void> _review(AiImportPage page, {bool goBack = false}) async {
     ScaffoldMessenger.of(context).hideCurrentSnackBar();
-    final result = await Navigator.of(context).push<AiImportSaveResult>(
-      MaterialPageRoute(builder: (_) => AiImportPage(jobId: jobId)),
-    );
+    final result = await Navigator.of(context).push<AiImportSaveResult>(MaterialPageRoute(builder: (_) => page));
     if (!mounted) return;
     if (goBack) {
       final saved = result?.count ?? 0;
@@ -625,7 +630,7 @@ class _HomePageState extends ConsumerState<HomePage>
     }
     if (result == null) return;
     final dupNote = result.skippedDuplicates > 0
-        ? '，${result.skippedDuplicates} 条重复未保存'
+        ? '，${result.skippedDuplicates} 笔记过的没再记'
         : '';
     final note = '$dupNote${result.held > 0 ? '，还有 ${result.held} 笔待核对' : ''}'
         '${ref.read(aiServerProvider).onTrial ? AiTrial.lowNote : ''}';
@@ -635,7 +640,7 @@ class _HomePageState extends ConsumerState<HomePage>
         result.held > 0
             ? '还有 ${result.held} 笔待核对'
             : result.skippedDuplicates > 0
-            ? '都是已经记过的账单，没有重复保存'
+            ? '都是已经记过的，没有再记'
             : '没有保存账单',
       );
       return;
@@ -648,24 +653,39 @@ class _HomePageState extends ConsumerState<HomePage>
             .toList()
           ..sort((a, b) => b.compareTo(a));
     final savedBillId = result.billIds.isEmpty ? null : result.billIds.last;
+    // 好几笔一起记的给整批撤销，一笔的给直接打开。
+    final undo = result.undo;
+    final label = undo == null ? '跳转' : '撤销';
+    final action = undo != null
+        ? () => _undoReview(undo)
+        : savedBillId == null
+        ? null
+        : () => _jumpToBill(savedBillId);
 
     if (outside.isEmpty) {
-      showAppSnack(
-        context,
-        '已导入 ${result.count} 条账单$note',
-        actionLabel: '跳转',
-        onAction: savedBillId == null ? null : () => _jumpToBill(savedBillId),
-      );
+      showAppSnack(context, '记好了 ${result.count} 笔$note', actionLabel: label, onAction: action);
     } else {
       final target = outside.first;
       _setMonth(target);
       showAppSnack(
         context,
-        '已导入 ${result.count} 条账单，日期在 ${target.month}月${target.day}日，已切到${_monthLabel(target)}$note',
-        actionLabel: '跳转',
-        onAction: savedBillId == null ? null : () => _jumpToBill(savedBillId),
+        '记好了 ${result.count} 笔，日期在 ${target.month}月${target.day}日，已切到${_monthLabel(target)}$note',
+        actionLabel: label,
+        onAction: action,
       );
     }
+  }
+
+  /// 刚记的这批都不算，回到清单里重新核对。
+  Future<void> _undoReview(Future<void> Function() undo) async {
+    ScaffoldMessenger.of(context).hideCurrentSnackBar();
+    try {
+      await undo();
+    } catch (e) {
+      if (mounted) showAppSnack(context, '没撤销成：$e');
+      return;
+    }
+    if (mounted) await _openPending();
   }
 
   // ---------------------------------------------------------------------------

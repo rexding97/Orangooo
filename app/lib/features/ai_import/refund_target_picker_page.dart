@@ -1,6 +1,9 @@
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:material_ui/material_ui.dart';
 
+import '../../ai/ai_import_job.dart';
+import '../../ai/bill_review.dart';
+import '../../ai/refund_candidates.dart';
 import '../../core/theme/app_colors.dart';
 import '../../core/theme/app_tints.dart';
 import '../../core/utils/money.dart';
@@ -11,13 +14,11 @@ import '../../data/repositories/bill_repository.dart';
 import '../../data/repositories/models.dart';
 import '../home/widgets/bill_card.dart';
 import '../search/search_page.dart';
-import 'refund_candidates.dart';
 
-/// 为 `refund_of == null` 的退款草稿选一笔已有账单。
-///
-/// 返回选中的账单 id；[skipSentinel] 表示跳过这笔退款；`null`（返回键）表示放弃保存。
-const int refundTargetSkip = -1;
+/// 退款退到一起核对的另一条 [draft]，或者已有的账单 [billId]；两个都没有就是这笔退款不记。
+typedef RefundPick = ({AiDraftState? draft, int? billId, String title});
 
+/// 给一笔退款选原账单；返回键返回 null。
 class RefundTargetPickerPage extends ConsumerStatefulWidget {
   const RefundTargetPickerPage({
     super.key,
@@ -25,12 +26,18 @@ class RefundTargetPickerPage extends ConsumerStatefulWidget {
     required this.title,
     this.merchant = '',
     this.occurredAt,
+    this.pending = const [],
+    this.canSkip = true,
   });
 
   final int amountCents;
   final String title;
   final String merchant;
   final DateTime? occurredAt;
+
+  /// 一起核对的、退得下这么多钱的几笔。
+  final List<ReviewEntry> pending;
+  final bool canSkip;
 
   @override
   ConsumerState<RefundTargetPickerPage> createState() =>
@@ -47,6 +54,31 @@ class _RefundTargetPickerPageState
     _queryCtrl.dispose();
     super.dispose();
   }
+
+  Widget _pendingRow(AppColors c, ReviewEntry e) => Material(
+    color: c.surface,
+    shape: RoundedRectangleBorder(
+      borderRadius: BorderRadius.circular(14),
+      side: BorderSide(color: c.border),
+    ),
+    clipBehavior: Clip.antiAlias,
+    child: ListTile(
+      key: ValueKey('ai-refund-pending-${e.job.id}-${e.job.drafts!.indexOf(e.draft)}'),
+      dense: true,
+      title: Text(
+        e.title,
+        maxLines: 1,
+        overflow: TextOverflow.ellipsis,
+        style: TextStyle(fontSize: 14, fontWeight: FontWeight.w800, color: c.text),
+      ),
+      subtitle: Text('这次一起核对的', style: TextStyle(fontSize: 11.5, color: c.text2)),
+      trailing: Text(
+        formatCents(e.draft.amountCents, withSymbol: true),
+        style: TextStyle(fontSize: 14, fontWeight: FontWeight.w800, color: c.text),
+      ),
+      onTap: () => Navigator.of(context).pop<RefundPick>((draft: e.draft, billId: null, title: e.title)),
+    ),
+  );
 
   String _categoryPath(BillListItem item, Map<int, Category> byId) {
     final cat = item.category;
@@ -73,7 +105,7 @@ class _RefundTargetPickerPageState
     // 自己搜的时候照搜到的来，不再分「可能」和「其他」。
     final likely = _query.trim().isEmpty ? ranked.likely.length : 0;
     final byId = {for (final cat in categories) cat.id: cat};
-    final title = widget.title.trim().isEmpty ? '退款草稿' : widget.title.trim();
+    final title = widget.title.trim().isEmpty ? '这笔' : widget.title.trim();
 
     return Scaffold(
       backgroundColor: c.bg,
@@ -104,12 +136,15 @@ class _RefundTargetPickerPageState
                         ),
                       ),
                     ),
+                    if (!widget.canSkip)
+                      const SizedBox(width: 36)
+                    else
                     TextButton(
                       key: const ValueKey('ai-refund-skip'),
-                      onPressed: () =>
-                          Navigator.of(context).pop(refundTargetSkip),
+                      onPressed: () => Navigator.of(context)
+                          .pop<RefundPick>((draft: null, billId: null, title: '')),
                       child: Text(
-                        '跳过',
+                        '不记',
                         style: TextStyle(
                           fontSize: 12.5,
                           fontWeight: FontWeight.w800,
@@ -131,7 +166,7 @@ class _RefundTargetPickerPageState
                   borderRadius: BorderRadius.circular(12),
                 ),
                 child: Text(
-                  '这笔退款草稿（${formatCents(widget.amountCents, withSymbol: true)} · $title）没找到同批次的原账单，请选一笔已有账单挂上去，或跳过不保存。',
+                  '$title 退款 ${formatCents(widget.amountCents, withSymbol: true)}，退的是哪一笔？',
                   style: TextStyle(
                     fontSize: 10.5,
                     fontWeight: FontWeight.w700,
@@ -181,6 +216,12 @@ class _RefundTargetPickerPageState
                 ),
               ),
             ),
+            if (_query.trim().isEmpty)
+              for (final e in widget.pending)
+                Padding(
+                  padding: const EdgeInsets.fromLTRB(16, 0, 16, 8),
+                  child: _pendingRow(c, e),
+                ),
             Expanded(
               child: resultAsync.isLoading && items.isEmpty
                   ? Center(
@@ -196,7 +237,7 @@ class _RefundTargetPickerPageState
                   : items.isEmpty
                       ? Center(
                           child: Text(
-                            _query.trim().isEmpty ? '没有够退这么多的账单，可以跳过这笔' : '没有找到匹配的账单',
+                            _query.trim().isEmpty ? '没有够退这么多的账单' : '没有找到匹配的账单',
                             style: TextStyle(
                               fontSize: 12,
                               fontWeight: FontWeight.w600,
@@ -214,8 +255,11 @@ class _RefundTargetPickerPageState
                               showDate: true,
                               item: item,
                               categoryPath: _categoryPath(item, byId),
-                              onTap: () =>
-                                  Navigator.of(context).pop(item.bill.id),
+                              onTap: () => Navigator.of(context).pop<RefundPick>((
+                                draft: null,
+                                billId: item.bill.id,
+                                title: billDisplayTitle(item.bill, item.category),
+                              )),
                             );
                             final header = likely == 0
                                 ? null

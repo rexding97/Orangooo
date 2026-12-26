@@ -7,6 +7,7 @@ import '../../../ai/ai_import_job.dart';
 import '../../../ai/brain/amount_check.dart';
 import '../../../core/theme/app_colors.dart';
 import '../../../core/theme/app_tints.dart';
+import '../../../core/utils/money.dart';
 
 /// 金额核对要给用户看的东西：结论、原图上的位置、这批图片的路径。
 class AmountReview {
@@ -20,21 +21,23 @@ class AmountReview {
   bool get discountDoubt => check.issues.any((i) => i.field == 'discount');
 }
 
-/// 金额下面的核对卡：红色要点「没错」才能存，黄色只提醒，算出来的金额写出算式。
+/// 金额下面的核对卡：红色要点过金额才能存，黄色只提醒，算出来的金额写出算式。
 /// [confirmed] 是用户点过确认或自己改过金额。
 class AmountReviewCard extends StatelessWidget {
   const AmountReviewCard({
     super.key,
     required this.review,
+    required this.amountCents,
     required this.confirmed,
-    required this.onConfirm,
+    required this.onPick,
     required this.onEdit,
     required this.onOpenImage,
   });
 
   final AmountReview review;
+  final int amountCents;
   final bool confirmed;
-  final VoidCallback onConfirm;
+  final ValueChanged<int> onPick;
   final VoidCallback onEdit;
 
   /// 点截图看整张，参数是第几张图。
@@ -51,112 +54,21 @@ class AmountReviewCard extends StatelessWidget {
     if (confirmed) {
       return _line(c, Icons.check_circle_rounded, '已核对', c.successInk, 'amount-review-done');
     }
-    final red = review.blocks;
-    final ink = red ? c.dangerInk : c.warningInk;
-    final shots = [
-      if (check.issues.any((i) => i.field != 'discount'))
-        for (final s in review.shots.take(3))
-          if (s.image < review.imagePaths.length) s,
-    ];
     return Container(
       key: const ValueKey('amount-review'),
       width: double.infinity,
       margin: const EdgeInsets.symmetric(vertical: 4),
       padding: const EdgeInsets.all(10),
       decoration: BoxDecoration(
-        color: red ? c.dangerTint : c.warningTint,
+        color: review.blocks ? c.dangerTint : c.warningTint,
         borderRadius: BorderRadius.circular(16),
       ),
-      child: Column(
-        crossAxisAlignment: CrossAxisAlignment.stretch,
-        children: [
-          for (final (i, issue) in check.issues.indexed)
-            Padding(
-              padding: EdgeInsets.only(left: 2, top: i == 0 ? 0 : 4),
-              child: Row(
-                crossAxisAlignment: CrossAxisAlignment.start,
-                children: [
-                  Icon(
-                    issue.level == AmountCheckLevel.block
-                        ? Icons.error_outline_rounded
-                        : Icons.info_outline_rounded,
-                    size: 17,
-                    color: ink,
-                  ),
-                  const SizedBox(width: 6),
-                  Expanded(
-                    child: Text(
-                      issue.message,
-                      style: TextStyle(
-                        fontSize: 13,
-                        fontWeight: FontWeight.w800,
-                        color: ink,
-                        height: 1.3,
-                      ),
-                    ),
-                  ),
-                ],
-              ),
-            ),
-          if (check.formula.isNotEmpty)
-            Padding(
-              padding: const EdgeInsets.only(left: 25, top: 3),
-              child: Text(
-                check.formula,
-                style: TextStyle(fontSize: 12, fontWeight: FontWeight.w700, color: c.text2),
-              ),
-            ),
-          if (shots.isNotEmpty) ...[
-            const SizedBox(height: 8),
-            // 几处拼成一块，像把截图剪下来摆在一起。
-            ClipRRect(
-              borderRadius: BorderRadius.circular(11),
-              child: Column(
-                children: [
-                  for (final (i, s) in shots.indexed) ...[
-                    if (i > 0) const SizedBox(height: 2),
-                    Semantics(
-                      button: true,
-                      label: '第 ${s.image + 1} 张图：${s.text}',
-                      child: GestureDetector(
-                        key: ValueKey('amount-shot-$i'),
-                        behavior: HitTestBehavior.opaque,
-                        onTap: () => onOpenImage(s.image),
-                        child: _ShotImage(path: review.imagePaths[s.image], box: s.box),
-                      ),
-                    ),
-                  ],
-                ],
-              ),
-            ),
-          ],
-          if (red) ...[
-            const SizedBox(height: 10),
-            Row(
-              children: [
-                Expanded(
-                  child: OutlinedButton(
-                    key: const ValueKey('amount-edit'),
-                    style: OutlinedButton.styleFrom(
-                      backgroundColor: c.surface,
-                      foregroundColor: c.text,
-                    ),
-                    onPressed: onEdit,
-                    child: const Text('改金额', style: TextStyle(fontWeight: FontWeight.w800)),
-                  ),
-                ),
-                const SizedBox(width: 10),
-                Expanded(
-                  child: FilledButton(
-                    key: const ValueKey('amount-confirm'),
-                    onPressed: onConfirm,
-                    child: const Text('没错', style: TextStyle(fontWeight: FontWeight.w800)),
-                  ),
-                ),
-              ],
-            ),
-          ],
-        ],
+      child: AmountReviewBody(
+        review: review,
+        amountCents: amountCents,
+        onPick: onPick,
+        onEdit: onEdit,
+        onOpenImage: onOpenImage,
       ),
     );
   }
@@ -176,6 +88,140 @@ class AmountReviewCard extends StatelessWidget {
           ),
         ),
       ],
+    ),
+  );
+}
+
+/// 有疑问的金额：说明、截图上的那几行、选哪个金额。「记一笔」和多笔清单共用。
+class AmountReviewBody extends StatelessWidget {
+  const AmountReviewBody({
+    super.key,
+    required this.review,
+    required this.amountCents,
+    required this.onPick,
+    required this.onEdit,
+    required this.onOpenImage,
+    this.trailing,
+  });
+
+  final AmountReview review;
+  final int amountCents;
+  final ValueChanged<int> onPick;
+  final VoidCallback onEdit;
+  final void Function(int image) onOpenImage;
+
+  /// 第一行说明右边的操作。
+  final Widget? trailing;
+
+  @override
+  Widget build(BuildContext context) {
+    final c = context.colors;
+    final check = review.check;
+    final red = review.blocks;
+    final ink = red ? c.dangerInk : c.warningInk;
+    final other = check.issues.map((i) => i.cents).nonNulls.firstOrNull;
+    final shots = [
+      if (check.issues.any((i) => i.field != 'discount'))
+        for (final s in review.shots.take(3))
+          if (s.image < review.imagePaths.length) s,
+    ];
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.stretch,
+      children: [
+        for (final (i, issue) in check.issues.indexed)
+          Padding(
+            padding: EdgeInsets.only(left: 2, top: i == 0 ? 0 : 4),
+            child: Row(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                Icon(
+                  issue.level == AmountCheckLevel.block
+                      ? Icons.error_outline_rounded
+                      : Icons.info_outline_rounded,
+                  size: 17,
+                  color: ink,
+                ),
+                const SizedBox(width: 6),
+                Expanded(
+                  child: Text(
+                    issue.cents == null ? issue.message : '截图上有两个实付，是哪个？',
+                    style: TextStyle(
+                      fontSize: 13,
+                      fontWeight: FontWeight.w800,
+                      color: ink,
+                      height: 1.3,
+                    ),
+                  ),
+                ),
+                if (i == 0) ?trailing,
+              ],
+            ),
+          ),
+        if (check.formula.isNotEmpty)
+          Padding(
+            padding: const EdgeInsets.only(left: 25, top: 3),
+            child: Text(
+              check.formula,
+              style: TextStyle(fontSize: 12, fontWeight: FontWeight.w700, color: c.text2),
+            ),
+          ),
+        if (shots.isNotEmpty) ...[
+          const SizedBox(height: 8),
+          // 几处拼成一块，像把截图剪下来摆在一起。
+          ClipRRect(
+            borderRadius: BorderRadius.circular(11),
+            child: Column(
+              children: [
+                for (final (i, s) in shots.indexed) ...[
+                  if (i > 0) const SizedBox(height: 2),
+                  Semantics(
+                    button: true,
+                    label: '第 ${s.image + 1} 张图：${s.text}',
+                    child: GestureDetector(
+                      key: ValueKey('amount-shot-$i'),
+                      behavior: HitTestBehavior.opaque,
+                      onTap: () => onOpenImage(s.image),
+                      child: _ShotImage(path: review.imagePaths[s.image], box: s.box),
+                    ),
+                  ),
+                ],
+              ],
+            ),
+          ),
+        ],
+        if (red) ...[
+          const SizedBox(height: 10),
+          // 哪个都不替用户先点亮。
+          Row(
+            children: [
+              if (other == null) ...[
+                _button(c, 'amount-edit', '改金额', onEdit),
+                const SizedBox(width: 10),
+                _button(c, 'amount-confirm', '没错', () => onPick(amountCents)),
+              ] else ...[
+                _button(c, 'amount-confirm', formatCents(amountCents, withSymbol: true), () => onPick(amountCents)),
+                const SizedBox(width: 8),
+                _button(c, 'amount-other', formatCents(other, withSymbol: true), () => onPick(other)),
+                const SizedBox(width: 8),
+                _button(c, 'amount-edit', '都不对', onEdit),
+              ],
+            ],
+          ),
+        ],
+      ],
+    );
+  }
+
+  Widget _button(AppColors c, String key, String label, VoidCallback onTap) => Expanded(
+    child: OutlinedButton(
+      key: ValueKey(key),
+      style: OutlinedButton.styleFrom(
+        backgroundColor: c.surface,
+        foregroundColor: c.text,
+        padding: const EdgeInsets.symmetric(horizontal: 6),
+      ),
+      onPressed: onTap,
+      child: FittedBox(child: Text(label, style: const TextStyle(fontWeight: FontWeight.w800))),
     ),
   );
 }

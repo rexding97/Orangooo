@@ -29,6 +29,23 @@ class AiDraftStore {
     return kept;
   }
 
+  /// 已经存好的一次识别再加几张图，接着编号。
+  Future<List<String>> addImages(String key, int from, List<String> paths) async {
+    final dir = await _of(key).create(recursive: true);
+    return [
+      for (final (i, path) in paths.indexed)
+        (await File(path).copy(
+          p.join(dir.path, '${from + i}${p.extension(path).length > 5 ? '' : p.extension(path).toLowerCase()}'),
+        )).path,
+    ];
+  }
+
+  /// 只去掉草稿，截图留着；撤销时重新 [write]，不撤销的下次 [readAll] 会清掉。
+  void forgetDraft(String key) {
+    final file = _json(key);
+    if (file.existsSync()) file.deleteSync();
+  }
+
   /// 先写临时文件再改名，写到一半被关掉也不会留下坏文件。
   void write(String key, Map<String, dynamic> json) {
     final file = _json(key);

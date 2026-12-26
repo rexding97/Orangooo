@@ -161,7 +161,6 @@ Future<List<AiDraftState>> resolveAiDrafts(
         memberId: mem?.id,
         memberName: mem?.name,
         imageIndexes: idxs,
-        refundOf: rd.refundOf,
         reason: rd.reason.trim(),
       amountCheck: rd.amountCheck,
       original: {},
@@ -179,19 +178,11 @@ Future<List<AiDraftState>> resolveAiDrafts(
   }
   for (var i = 0; i < drafts.length; i++) {
     final d = drafts[i];
-    if (d.type != 'refund') {
-      d.refundOf = null;
-      continue;
-    }
-    final ref = d.refundOf;
-    if (ref == null ||
-        ref < 0 ||
-        ref >= drafts.length ||
-        ref == i ||
-        drafts[ref].type == 'refund' ||
-        drafts[ref].amountCents <= 0) {
-      d.refundOf = null;
-    }
+    if (d.type != 'refund') continue;
+    final ref = rawDrafts[i].refundOf;
+    if (ref == null || ref < 0 || ref >= drafts.length || ref == i) continue;
+    final target = drafts[ref];
+    if (target.type != 'refund' && target.amountCents > 0) d.refundTo = target;
   }
   return drafts;
 }

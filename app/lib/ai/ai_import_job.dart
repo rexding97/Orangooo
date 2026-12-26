@@ -6,6 +6,7 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 
 import 'package:path/path.dart' as p;
 
+import '../data/database/tables.dart' show ReimburseStatus;
 import '../data/ledgers/ledger_providers.dart';
 import '../data/providers.dart';
 import '../sync/sync_providers.dart';
@@ -131,7 +132,7 @@ class AiDraftState {
     this.memberId,
     this.memberName,
     this.imageIndexes = const [],
-    this.refundOf,
+    this.refundBillId,
     this.reason = '',
     this.amountCheck,
     this.original = const {},
@@ -160,8 +161,16 @@ class AiDraftState {
   int? memberId;
   String? memberName;
   List<int> imageIndexes;
-  int? refundOf;
+
+  /// 退款挂到一起核对的哪一条。重启后只认得同一次识别里的，挂到别次的要重新选。
+  AiDraftState? refundTo;
+
+  /// 退款挂到哪笔已有的账单，用户在核对时选的。
+  int? refundBillId;
   String reason;
+
+  /// 用户在核对时填的报销。
+  DraftReimbursement? reimbursement;
 
   /// 金额核对结果；没有截图文字可核对时为 null。
   final AmountCheck? amountCheck;
@@ -184,11 +193,71 @@ class AiDraftState {
   List<AiDuplicateMatch> duplicates = const [];
   AiDuplicateMatch? get duplicate => duplicates.firstOrNull;
 
-  /// 用户（或强重复时默认）选择不保存这条。
+  /// 一起核对的另一次识别里，前面那条像是同一笔（同一单截了两次）。
+  AiDraftState? twin;
+
+  /// 不记这条：像是记过的默认不记，其余由用户去掉勾。
   bool skip = false;
 
-  /// 存到本机用。分类、账户等只存名字，读回来时重新对上本地的；重复账单也重新查。
-  Map<String, dynamic> toJson() => {
+  /// 记不记是用户自己选的，之后重新查重不再替他改。
+  bool skipChosen = false;
+
+  /// 改金额：优惠跟着对上，也算核对过了。
+  void setAmount(int cents) {
+    amountCents = cents;
+    amountConfirmed = true;
+    final norm = normalizeAiDiscount(
+      type: type,
+      amountCents: cents,
+      originalCents: originalAmountCents,
+      discountCents: discountCents,
+    );
+    originalAmountCents = norm.originalCents;
+    discountCents = norm.discountCents;
+    if (refundedCents > cents) refundedCents = cents;
+  }
+
+  /// 照现在的样子留一份，撤销时用 [restore] 换回来。
+  AiDraftState copy() =>
+      AiDraftState(type: type, amountCents: amountCents, amountCheck: amountCheck, original: original)
+        ..restore(this);
+
+  void restore(AiDraftState from) {
+    type = from.type;
+    amountCents = from.amountCents;
+    originalAmountCents = from.originalAmountCents;
+    discountCents = from.discountCents;
+    refundedCents = from.refundedCents;
+    refundedAt = from.refundedAt;
+    occurredAt = from.occurredAt;
+    merchant = from.merchant;
+    note = from.note;
+    title = from.title;
+    categoryId = from.categoryId;
+    categoryPath = from.categoryPath;
+    tagIds = [...from.tagIds];
+    tagNames = [...from.tagNames];
+    accountId = from.accountId;
+    accountName = from.accountName;
+    memberId = from.memberId;
+    memberName = from.memberName;
+    imageIndexes = [...from.imageIndexes];
+    refundTo = from.refundTo;
+    refundBillId = from.refundBillId;
+    reason = from.reason;
+    reimbursement = from.reimbursement;
+    amountShots = from.amountShots;
+    amountConfirmed = from.amountConfirmed;
+    remember = from.remember;
+    duplicates = from.duplicates;
+    twin = from.twin;
+    skip = from.skip;
+    skipChosen = from.skipChosen;
+  }
+
+  /// 存到本机用，[batch] 是同一次识别里的全部草稿。
+  /// 分类、账户等只存名字，读回来时重新对上本地的；重复账单也重新查。
+  Map<String, dynamic> toJson(List<AiDraftState> batch) => {
     'type': type,
     'amount_cents': amountCents,
     'original_amount_cents': originalAmountCents,
@@ -204,14 +273,51 @@ class AiDraftState {
     'account': accountName,
     'member': memberName,
     'image_indexes': imageIndexes,
-    'refund_of': refundOf,
+    'refund_of': switch (refundTo) {
+      final to? when batch.contains(to) => batch.indexOf(to),
+      _ => null,
+    },
+    'refund_bill_id': ?refundBillId,
+    'reimbursement': ?reimbursement?.toJson(),
     'reason': reason,
     'amount_check': amountCheck?.toJson(),
     'amount_shots': [for (final s in amountShots) s.toJson()],
     'amount_confirmed': amountConfirmed,
     'remember': remember,
+    if (skipChosen) 'skip': skip,
     'original': original,
   };
+}
+
+/// 核对时填的报销，和「记一笔」里的一样。
+class DraftReimbursement {
+  const DraftReimbursement({required this.status, this.cents = 0, this.at, this.note = ''});
+
+  final ReimburseStatus status;
+
+  /// 已报销的金额，0 表示全额。
+  final int cents;
+  final DateTime? at;
+  final String note;
+
+  Map<String, dynamic> toJson() => {
+    'status': status.name,
+    'cents': cents,
+    'at': at?.toIso8601String(),
+    'note': note,
+  };
+
+  static DraftReimbursement? fromJson(Object? raw) {
+    if (raw is! Map) return null;
+    final status = ReimburseStatus.values.asNameMap()['${raw['status']}'];
+    if (status == null || status == ReimburseStatus.none) return null;
+    return DraftReimbursement(
+      status: status,
+      cents: raw['cents'] as int? ?? 0,
+      at: DateTime.tryParse('${raw['at']}'),
+      note: '${raw['note'] ?? ''}',
+    );
+  }
 }
 
 /// 一次 AI 识别任务。识别在后台跑，用户可以离开页面做别的事，回来再确认草稿。
@@ -226,6 +332,9 @@ class AiJob {
   final int id;
   AiImportMode mode;
   List<String> imagePaths;
+
+  /// 有账单等着核对。
+  bool get reviewable => status == AiJobStatus.ready && (drafts?.isNotEmpty ?? false);
 
   /// 每张图在手机相册里的编号，和 [imagePaths] 一一对应；不知道的为 null。
   final List<int?> originals;
@@ -246,7 +355,7 @@ class AiJob {
   /// 实际发给 AI 的截图文字，一张图一段，给用户查看；只在内存里，不写进文件。
   List<String> sent = const [];
 
-  /// 用户说「先留着」，或重启后读回来的：主页合成一行「有 N 笔待核对」。
+  /// 看过、先留着的，或重启后读回来的：打开新截的图时不带上它们。
   bool parked = false;
 
   /// 已经存到本机，重启不丢。
@@ -255,14 +364,11 @@ class AiJob {
   /// 「先存其他的」时已经存下的账单，查重时不算。
   Set<int> savedBillIds = {};
 
-  /// 查过重复；第一次查到明显重复时默认不保存，之后听用户的。
-  bool duplicatesChecked = false;
-
   /// 识别结果解析成的可编辑草稿，离开页面再回来编辑不丢。
   List<AiDraftState>? drafts;
   List<int>? unassigned;
 
-  /// 草稿页正在显示这个任务（完成时不再弹「识别好了」提示）。
+  /// 核对页正在显示这个任务（完成时不再弹「识别好了」提示）。
   bool viewing = false;
 
   bool get running =>
@@ -296,6 +402,10 @@ class AiJobsController extends Notifier<List<AiJob>> {
 
   /// 与 state 同步的任务列表（dispose 时不能再读 state）。
   final List<AiJob> _tracked = <AiJob>[];
+
+  /// 记完了、还能撤销的。
+  final List<AiJob> _finished = <AiJob>[];
+  final Map<String, String> _shas = {};
   final StreamController<AiJobEvent> _events =
       StreamController<AiJobEvent>.broadcast();
 
@@ -355,7 +465,7 @@ class AiJobsController extends Notifier<List<AiJob>> {
       imagePaths: [for (final n in json['images'] as List) _store!.imagePath(key, '$n')],
       mode: AiImportMode.values.asNameMap()['${json['mode']}'] ?? AiImportMode.auto,
       createdAt: DateTime.fromMicrosecondsSinceEpoch(int.parse(key)),
-      originals: (json['originals'] as List?)?.cast<int?>(),
+      originals: (json['originals'] as List?)?.cast<int?>().toList(),
     );
     final drafts = await resolveAiDrafts(
       ref.read(appDatabaseProvider),
@@ -370,7 +480,11 @@ class AiJobsController extends Notifier<List<AiJob>> {
           for (final s in raw[i]['amount_shots'] as List? ?? const []) ?AmountShot.fromJson(s),
         ]
         ..amountConfirmed = raw[i]['amount_confirmed'] == true
-        ..remember = raw[i]['remember'] == true;
+        ..remember = raw[i]['remember'] == true
+        ..refundBillId = raw[i]['refund_bill_id'] as int?
+        ..reimbursement = DraftReimbursement.fromJson(raw[i]['reimbursement'])
+        ..skipChosen = raw[i]['skip'] is bool
+        ..skip = raw[i]['skip'] == true;
       d.original
         ..clear()
         ..addAll(Map<String, String>.from(raw[i]['original'] as Map? ?? const {}));
@@ -415,7 +529,7 @@ class AiJobsController extends Notifier<List<AiJob>> {
         'zero_amount_drafts': job.zeroAmountDrafts,
         'saved_bill_ids': job.savedBillIds.toList(),
         'unassigned': job.unassigned ?? const [],
-        'drafts': [for (final d in drafts) d.toJson()],
+        'drafts': [for (final d in drafts) d.toJson(drafts)],
       });
     } catch (_) {
       // 空间不够等：内存里的草稿照常用。
@@ -430,7 +544,60 @@ class AiJobsController extends Notifier<List<AiJob>> {
     }
   }
 
-  /// 先不处理，留在主页「有 N 笔待核对」里。
+  /// 截图存进账本后的指纹，查重用。核对时会反复用到，算过就记着。
+  Future<String?> shaOf(String path) async {
+    if (_shas[path] case final known?) return known;
+    final sha = await ref.read(mediaStoreProvider).storedSha256(path);
+    if (sha != null) _shas[path] = sha;
+    return sha;
+  }
+
+  /// 核对时加进来的图（另选的，或从别的识别里并过来的）：另存一份，返回它们在 [job] 里的编号。
+  Future<List<int>> addImages(AiJob job, List<String> paths) async {
+    final at = job.imagePaths.length;
+    final kept = job.stored ? await _store!.addImages(job._key, at, paths) : paths;
+    job
+      ..imagePaths = List.unmodifiable([...job.imagePaths, ...kept])
+      ..originals.addAll([for (final path in paths) GalleryService.originalOf(path)]);
+    save(job.id);
+    return [for (var i = 0; i < paths.length; i++) at + i];
+  }
+
+  /// 记完了：从列表里拿掉，但截图先留着，撤销时还能放回来。
+  /// 之后要么 [restoreFinished]，要么 [discardFinished]；都没来得及时，下次打开 App 会清掉。
+  void finish(AiJob job) {
+    _tracked.remove(job);
+    _finished.add(job);
+    try {
+      _store!.forgetDraft(job._key);
+    } catch (_) {
+      // 删不掉的下次打开还会出现，会提示像是记过了。
+    }
+    state = [
+      for (final j in state)
+        if (j != job) j,
+    ];
+  }
+
+  void restoreFinished(AiJob job) {
+    if (_disposed) return;
+    job.parked = true;
+    _finished.remove(job);
+    if (byId(job.id) == null) {
+      _tracked.add(job);
+      state = [...state, job]..sort((a, b) => a.id.compareTo(b.id));
+    }
+    notifyChanged(job.id);
+  }
+
+  /// 之前记完的不会再撤销了，截图也删掉。
+  void discardFinished() {
+    if (_disposed) return;
+    _finished.forEach(_forget);
+    _finished.clear();
+  }
+
+  /// 先不处理，留在主页「N 笔待核对」里。
   void park(int id) {
     byId(id)?.parked = true;
     save(id);
@@ -467,7 +634,6 @@ class AiJobsController extends Notifier<List<AiJob>> {
     job.ocrImages = const [];
     job.drafts = null;
     job.unassigned = null;
-    job.duplicatesChecked = false;
     job.parked = false;
     _touch();
     _pump();
@@ -497,8 +663,22 @@ class AiJobsController extends Notifier<List<AiJob>> {
     job.viewing = viewing;
   }
 
+  /// 核对页关掉了。看过还没记的留在「待核对」里，以后不再和新截的放到一起打开。
+  void leave(Iterable<AiJob> jobs) {
+    if (_disposed) return;
+    for (final job in jobs) {
+      job.viewing = false;
+      if (job.reviewable) job.parked = true;
+    }
+    // 正在关页面，等这一帧过了再通知。
+    Future.microtask(() {
+      if (!_disposed) _touch();
+    });
+  }
+
   /// 草稿页编辑草稿后调用，让主页的任务条刷新。
   void notifyChanged(int id) {
+    if (_disposed) return;
     save(id);
     _touch();
   }

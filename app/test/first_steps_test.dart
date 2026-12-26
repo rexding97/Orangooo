@@ -217,11 +217,11 @@ void main() {
     await tester.tap(find.text('交通'));
     await _settle(tester);
     await tester.tap(find.text('记下这笔'));
-    for (var i = 0; i < 40 && find.textContaining('已导入').evaluate().isEmpty; i++) {
+    for (var i = 0; i < 40 && find.textContaining('记好了').evaluate().isEmpty; i++) {
       await _settle(tester);
     }
     // 切页动画没走完时，两个页面上会各有一条提示。
-    for (var i = 0; i < 40 && find.textContaining('已导入').evaluate().length > 1; i++) {
+    for (var i = 0; i < 40 && find.textContaining('记好了').evaluate().length > 1; i++) {
       await _settle(tester);
     }
     await _shot(tester, env, 'trial_saved.png');

@@ -21,6 +21,7 @@ import '../../core/widgets/account_picker_sheet.dart';
 import '../../core/widgets/candy_widgets.dart';
 import '../../ai/agent_actions.dart';
 import '../../ai/ai_import_job.dart';
+import '../../ai/ai_import_models.dart' show normalizeAiDiscount;
 import '../../ai/ai_preferences.dart';
 import '../../ai/assistant_messages.dart' show DraftRecurring;
 import '../../data/database/app_database.dart';
@@ -147,6 +148,86 @@ class BillPrefill {
   final List<String> sentToAi;
 }
 
+/// 多笔核对时打开其中一笔：改完交回清单，不在这里保存。
+class DraftSlot {
+  const DraftSlot({
+    required this.title,
+    required this.isRefund,
+    required this.remember,
+    required this.reimbursement,
+    required this.refundTitle,
+    required this.onPickRefund,
+    required this.onDone,
+    this.hasPrevious = false,
+    this.hasNext = false,
+  });
+
+  final String title;
+  final bool isRefund;
+  final bool remember;
+  final DraftReimbursement? reimbursement;
+
+  /// 退款现在退到哪笔。
+  final String? refundTitle;
+
+  /// 另选一笔，返回选中的名字；没选返回 null。
+  final Future<String?> Function() onPickRefund;
+
+  /// [step] 是接着看上一笔（-1）、下一笔（1），还是回清单（0）。
+  final void Function(DraftValues values, int step) onDone;
+  final bool hasPrevious;
+  final bool hasNext;
+}
+
+/// 在 [DraftSlot] 里改好的内容。
+class DraftValues {
+  const DraftValues({
+    required this.type,
+    required this.amountCents,
+    required this.amountConfirmed,
+    required this.originalCents,
+    required this.discountCents,
+    required this.refundedCents,
+    required this.refundedAt,
+    required this.category,
+    required this.categoryPath,
+    required this.accountId,
+    required this.accountName,
+    required this.member,
+    required this.occurredAt,
+    required this.title,
+    required this.note,
+    required this.tags,
+    required this.imagePaths,
+    required this.reimbursement,
+    required this.remember,
+  });
+
+  final String type;
+  final int amountCents;
+  final bool amountConfirmed;
+  final int originalCents;
+  final int discountCents;
+  final int refundedCents;
+  final DateTime? refundedAt;
+  final Category? category;
+
+  /// 「餐饮/奶茶」这样的全名。
+  final String? categoryPath;
+  final int? accountId;
+  final String accountName;
+  final Member? member;
+
+  /// 没改过时间就是 null：截图上没认出时间的，仍然按没认出处理。
+  final DateTime? occurredAt;
+  final String title;
+  final String note;
+  final List<Tag> tags;
+  final List<String> imagePaths;
+  final DraftReimbursement? reimbursement;
+  final bool remember;
+}
+
 /// 记一笔 / 编辑账单。也承担「记一笔 · 退款」：选择一个原账单后新增一条退款。
 class AddBillPage extends ConsumerStatefulWidget {
   const AddBillPage({
@@ -155,6 +236,7 @@ class AddBillPage extends ConsumerStatefulWidget {
     this.copyBillId,
     this.prefill,
     this.onCreated,
+    this.draft,
   });
 
   final int? editBillId;
@@ -164,6 +246,9 @@ class AddBillPage extends ConsumerStatefulWidget {
 
   /// 新建时预填的内容；为空就是普通的记一笔。
   final BillPrefill? prefill;
+
+  /// 正在核对多笔里的一笔；和 [prefill] 一起给。
+  final DraftSlot? draft;
 
   /// 新建账单保存成功后回调账单 id（AI 助手据此把草稿标成「已保存」）。
   final void Function(int billId)? onCreated;
@@ -188,6 +273,7 @@ class _AddBillPageState extends ConsumerState<AddBillPage> {
   int? _accountId;
   String _account = '';
   DateTime _occurredAt = DateTime.now();
+  late final DateTime _openedAt;
   final TextEditingController _noteCtrl = TextEditingController();
   final TextEditingController _titleCtrl = TextEditingController();
   final FocusNode _noteFocus = FocusNode();
@@ -212,7 +298,8 @@ class _AddBillPageState extends ConsumerState<AddBillPage> {
 
   /// 「记住这家店」：默认不勾，用户想记才点；「AI 记忆」关掉时不显示。
   bool _memoryOn = false;
-  bool _remember = false;
+  late bool _remember = widget.draft?.remember ?? false;
+  late String? _refundTitle = widget.draft?.refundTitle;
 
   /// 用户点过「金额没错」。
   late bool _trashOriginals = TrashOriginals.byDefault(ref.read(sharedPreferencesProvider));
@@ -276,6 +363,7 @@ class _AddBillPageState extends ConsumerState<AddBillPage> {
   @override
   void initState() {
     super.initState();
+    _openedAt = _occurredAt;
     _recurringStartDate = dateOnly(_occurredAt);
     _noteFocus.addListener(_onFocusChanged);
     _titleFocus.addListener(_onFocusChanged);
@@ -309,7 +397,17 @@ class _AddBillPageState extends ConsumerState<AddBillPage> {
   }
 
   void _applyPrefill(BillPrefill p) {
-    _type = p.isIncome ? _EntryMode.income : _EntryMode.expense;
+    _type = widget.draft?.isRefund ?? false
+        ? _EntryMode.refund
+        : p.isIncome
+        ? _EntryMode.income
+        : _EntryMode.expense;
+    if (widget.draft?.reimbursement case final r?) {
+      _reimburseStatus = r.status;
+      _reimburseCents = r.cents;
+      _reimburseAt = r.at;
+      _reimburseNote = r.note;
+    }
     _amount = p.amountCents > 0 ? formatCents(p.amountCents) : '';
     if (p.discountAmountCents > 0 && p.originalAmountCents > p.amountCents) {
       _discountCents = p.discountAmountCents;
@@ -324,7 +422,7 @@ class _AddBillPageState extends ConsumerState<AddBillPage> {
       _occurredAt = p.occurredAt!;
       _recurringStartDate = dateOnly(_occurredAt);
     }
-    if (!p.isIncome) _reimburseStatus = p.reimburse;
+    if (!p.isIncome && p.reimburse != ReimburseStatus.none) _reimburseStatus = p.reimburse;
     if (p.recurring case final r?) {
       _recurringEnabled = true;
       _recurringFrequency = r.frequency;
@@ -340,6 +438,7 @@ class _AddBillPageState extends ConsumerState<AddBillPage> {
     final categoryId = p.categoryId;
     _categoryMissing = categoryId == null;
     _categoryOpen = categoryId == null;
+    _initialSnapshot = _snapshot();
     if (categoryId == null) return;
     // 有分类时先挡住「默认选第一个分类」，再异步解析成一级/二级。
     _catInit = true;
@@ -365,6 +464,7 @@ class _AddBillPageState extends ConsumerState<AddBillPage> {
           _level2Id = null;
         }
       });
+      _initialSnapshot = _snapshot();
     });
   }
 
@@ -500,8 +600,7 @@ class _AddBillPageState extends ConsumerState<AddBillPage> {
     return [
       _type.name,
       parseYuanToCents(_amount) ?? _amount,
-      _level1Id,
-      _level2Id,
+      if (!_categoryMissing) ...[_level1Id, _level2Id],
       _memberId,
       _accountId,
       _account,
@@ -516,12 +615,16 @@ class _AddBillPageState extends ConsumerState<AddBillPage> {
       _reimburseNote,
       _originalCents,
       _discountCents,
+      _refundedCents,
+      _amountConfirmed,
+      _remember,
+      _refundTitle,
     ].join('|');
   }
 
   /// 有没有值得提醒的未保存内容：新建时看是否填过东西，编辑时和加载时的状态比较。
   bool get _hasUnsavedChanges {
-    if (_isEdit || _isCopy) {
+    if (_isEdit || _isCopy || widget.draft != null) {
       final initial = _initialSnapshot;
       return initial != null && _snapshot() != initial;
     }
@@ -544,7 +647,7 @@ class _AddBillPageState extends ConsumerState<AddBillPage> {
           backgroundColor: c.surface,
           shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(20)),
           title: Text(
-            _isEdit ? '放弃这次修改？' : (canKeep ? '先不记？' : '放弃这笔记账？'),
+            _isEdit || widget.draft != null ? '放弃这次修改？' : (canKeep ? '先不记？' : '放弃这笔记账？'),
             style: TextStyle(fontSize: 15, fontWeight: FontWeight.w800, color: c.text),
           ),
           content: Text(
@@ -1356,7 +1459,66 @@ class _AddBillPageState extends ConsumerState<AddBillPage> {
     });
   }
 
+  /// 改好了，交回清单；[step] 是接着看上一笔、下一笔还是回清单。没核对完的照样能回去。
+  void _finishDraft(int step) {
+    final cents = parseYuanToCents(_amount);
+    if (cents == null || cents <= 0) {
+      showAppSnack(context, _amount.isEmpty ? '先输入金额' : '请输入正确的金额');
+      return;
+    }
+    final refunded = _type == _EntryMode.expense ? _refundedCents : 0;
+    if (cents < refunded) {
+      showAppSnack(context, '这笔已经退款 ${formatCents(refunded, withSymbol: true)}，金额不能比它少');
+      return;
+    }
+    if (_type == _EntryMode.expense && _reimburseStatus == ReimburseStatus.done && _reimburseCents > cents - refunded) {
+      showAppSnack(context, '报销金额不能超过账单金额');
+      return;
+    }
+    FocusScope.of(context).unfocus();
+    final categories = ref.read(categoriesProvider).value ?? const <Category>[];
+    final categoryId = _isRefund || _categoryMissing ? null : _effectiveCategoryId(categories);
+    final category = categories.where((x) => x.id == categoryId).firstOrNull;
+    final prefill = widget.prefill!;
+    final account = _resolveSelectedAccount(ref.read(accountsProvider).value ?? const []);
+    widget.draft!.onDone(
+      DraftValues(
+        type: _type.name,
+        amountCents: cents,
+        amountConfirmed: _amountSettled,
+        originalCents: _discountCents > 0 ? _originalCents : 0,
+        discountCents: _discountCents,
+        refundedCents: refunded,
+        refundedAt: _refundedAt,
+        category: category,
+        categoryPath: category == null ? null : categoryPathName(category, categories).replaceAll(' / ', '/'),
+        accountId: account?.id,
+        accountName: account?.name ?? _account.trim(),
+        member: _findMember(ref.read(membersProvider).value ?? const [], _memberId),
+        occurredAt: prefill.occurredAt == null && _occurredAt == _openedAt ? null : _occurredAt,
+        title: _titleCtrl.text.trim(),
+        note: _noteCtrl.text.trim(),
+        tags: [
+          for (final t in ref.read(tagsProvider).value ?? const <Tag>[])
+            if (_tagIds.contains(t.id)) t,
+        ],
+        imagePaths: [for (final d in _images) ?d.pickedPath],
+        reimbursement: _type != _EntryMode.expense || _reimburseStatus == ReimburseStatus.none
+            ? null
+            : DraftReimbursement(
+                status: _reimburseStatus,
+                cents: _reimburseCents,
+                at: _reimburseAt,
+                note: _reimburseNote,
+              ),
+        remember: _remember,
+      ),
+      step,
+    );
+  }
+
   Future<void> _save() async {
+    if (widget.draft != null) return _finishDraft(0);
     if (_saving) return;
     final cents = parseYuanToCents(_amount);
     if (cents == null || cents <= 0) {
@@ -1786,7 +1948,7 @@ class _AddBillPageState extends ConsumerState<AddBillPage> {
                     Expanded(
                       child: Center(
                         child: Text(
-                          _isEdit ? '编辑账单' : (_isCopy ? '复制账单' : '记一笔'),
+                          widget.draft?.title ?? (_isEdit ? '编辑账单' : (_isCopy ? '复制账单' : '记一笔')),
                           style: TextStyle(
                             fontSize: 17,
                             fontWeight: FontWeight.w800,
@@ -1798,7 +1960,7 @@ class _AddBillPageState extends ConsumerState<AddBillPage> {
                     // 底部有大的保存按钮时，这里就不重复放了。
                     if (_keypadOpen || _typingText)
                       CandyPillButton(
-                      label: _saving ? '保存中…' : '保存',
+                      label: _saving ? '保存中…' : (widget.draft == null ? '保存' : '改好了'),
                       height: 30,
                       onTap: _saving || readOnly != null ? null : _save,
                     )
@@ -1841,8 +2003,9 @@ class _AddBillPageState extends ConsumerState<AddBillPage> {
                         padding: const EdgeInsets.symmetric(horizontal: 16),
                         child: AmountReviewCard(
                           review: review,
+                          amountCents: widget.prefill!.amountCents,
                           confirmed: _amountSettled,
-                          onConfirm: () => setState(() => _amountConfirmed = true),
+                          onPick: _pickAmount,
                           onEdit: _editAmount,
                           onOpenImage: (i) => openViewerImages(
                             context,
@@ -1876,7 +2039,7 @@ class _AddBillPageState extends ConsumerState<AddBillPage> {
                         _buildDiscountChip(c),
                       if (_compact && _type == _EntryMode.expense && _refundedCents == 0) _buildRefundedChip(),
                       _buildReimburseSection(c),
-                      if (!_isEdit) _buildRecurringSection(c),
+                      if (!_isEdit && widget.draft == null) _buildRecurringSection(c),
                     ],
                   ],
                 ),
@@ -1909,6 +2072,22 @@ class _AddBillPageState extends ConsumerState<AddBillPage> {
       child: page,
     );
   }
+
+  /// 核对时选了截图上的一个金额；和认出来的不一样时，优惠不一定还对，跟着算一遍。
+  void _pickAmount(int cents) => setState(() {
+    if (cents != widget.prefill!.amountCents) {
+      _amount = formatCents(cents);
+      final norm = normalizeAiDiscount(
+        type: _type.name,
+        amountCents: cents,
+        originalCents: _originalCents,
+        discountCents: _discountCents,
+      );
+      _originalCents = norm.originalCents;
+      _discountCents = norm.discountCents;
+    }
+    _amountConfirmed = true;
+  });
 
   void _editAmount() {
     FocusScope.of(context).unfocus();
@@ -2167,7 +2346,7 @@ class _AddBillPageState extends ConsumerState<AddBillPage> {
             mainAxisAlignment: MainAxisAlignment.center,
             children: [
               Text(
-                _moreOpen ? '收起' : '更多：优惠、退款、报销、周期记账',
+                _moreOpen ? '收起' : widget.draft == null ? '更多：优惠、退款、报销、周期记账' : '更多：优惠、退款、报销',
                 style: TextStyle(fontSize: 11.5, fontWeight: FontWeight.w700, color: c.text2),
               ),
               Icon(
@@ -2202,6 +2381,9 @@ class _AddBillPageState extends ConsumerState<AddBillPage> {
                 value: _remember,
                 onChanged: (v) => setState(() => _remember = v),
               ),
+            if (widget.draft case final slot?)
+              _buildDraftSteps(c, slot)
+            else
             SizedBox(
               width: double.infinity,
               height: 46,
@@ -2223,6 +2405,41 @@ class _AddBillPageState extends ConsumerState<AddBillPage> {
           ],
         ),
       ),
+    );
+  }
+
+  Widget _buildDraftSteps(AppColors c, DraftSlot slot) {
+    Widget arrow(String key, IconData icon, String label, bool on, int step) => SizedBox(
+      width: 52,
+      height: 46,
+      child: IconButton(
+        key: ValueKey(key),
+        tooltip: label,
+        style: IconButton.styleFrom(
+          backgroundColor: c.surface2,
+          shape: StadiumBorder(side: BorderSide(color: c.border)),
+        ),
+        icon: Icon(icon, size: 22, color: on ? c.text : c.text2.withValues(alpha: 0.35)),
+        onPressed: on ? () => _finishDraft(step) : null,
+      ),
+    );
+    return Row(
+      children: [
+        arrow('draft-previous', Icons.chevron_left_rounded, '上一笔', slot.hasPrevious, -1),
+        const SizedBox(width: 8),
+        Expanded(
+          child: SizedBox(
+            height: 46,
+            child: FilledButton(
+              key: const ValueKey('add-bill-confirm'),
+              onPressed: () => _finishDraft(0),
+              child: const Text('改好了', style: TextStyle(fontSize: 15, fontWeight: FontWeight.w800)),
+            ),
+          ),
+        ),
+        const SizedBox(width: 8),
+        arrow('draft-next', Icons.chevron_right_rounded, '下一笔', slot.hasNext, 1),
+      ],
     );
   }
 
@@ -2287,7 +2504,46 @@ class _AddBillPageState extends ConsumerState<AddBillPage> {
     return categories.where((x) => x.parentId == parentId).toList();
   }
 
+  /// 多笔核对里的退款：可以退到一起核对的另一笔，由清单那边来选。
+  Widget _buildDraftRefund(AppColors c, DraftSlot slot) => Padding(
+    padding: const EdgeInsets.fromLTRB(16, 4, 16, 0),
+    child: Material(
+      color: c.surface,
+      shape: RoundedRectangleBorder(
+        borderRadius: BorderRadius.circular(14),
+        side: BorderSide(color: c.border),
+      ),
+      clipBehavior: Clip.antiAlias,
+      child: InkWell(
+        key: const ValueKey('draft-refund-target'),
+        onTap: () async {
+          final picked = await slot.onPickRefund();
+          if (picked != null && mounted) setState(() => _refundTitle = picked);
+        },
+        child: Padding(
+          padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 12),
+          child: Row(
+            children: [
+              Icon(Icons.receipt_long_outlined, size: 20, color: c.text2),
+              const SizedBox(width: 8),
+              Expanded(
+                child: Text(
+                  _refundTitle == null ? '选一下退的是哪笔' : '退到「$_refundTitle」',
+                  maxLines: 1,
+                  overflow: TextOverflow.ellipsis,
+                  style: TextStyle(fontSize: 13, fontWeight: FontWeight.w700, color: c.text),
+                ),
+              ),
+              Icon(Icons.chevron_right_rounded, size: 18, color: c.text2),
+            ],
+          ),
+        ),
+      ),
+    ),
+  );
+
   Widget _buildRefundSection(AppColors c) {
+    if (widget.draft case final slot?) return _buildDraftRefund(c, slot);
     final target = _refundBill;
     final remaining = target == null
         ? 0

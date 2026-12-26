@@ -514,6 +514,6 @@ void main() {
       imageCount: 1,
     );
     expect(drafts.length, 3);
-    expect(drafts[1].refundOf, isNull, reason: '指向金额非法的草稿时退款关联应清空');
+    expect(drafts[1].refundTo, isNull, reason: '指向金额非法的草稿时退款关联应清空');
   });
 }

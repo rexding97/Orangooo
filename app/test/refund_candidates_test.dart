@@ -1,7 +1,7 @@
 import 'package:chengtuan_ledger/data/database/app_database.dart';
 import 'package:chengtuan_ledger/data/database/tables.dart';
 import 'package:chengtuan_ledger/data/repositories/models.dart';
-import 'package:chengtuan_ledger/features/ai_import/refund_candidates.dart';
+import 'package:chengtuan_ledger/ai/refund_candidates.dart';
 import 'package:flutter_test/flutter_test.dart';
 
 void main() {

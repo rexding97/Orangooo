@@ -367,6 +367,20 @@ Future<void> _waitAddBill(WidgetTester tester) async {
   await tester.pumpAndSettle();
 }
 
+/// 等清单列出来。
+Future<void> _waitReview(WidgetTester tester) async {
+  await _pumpUntil(tester, () => _k('review-list').evaluate().isNotEmpty);
+  await tester.pumpAndSettle();
+}
+
+Finder _k(String key) => find.byKey(ValueKey(key));
+
+Future<void> _tapOn(WidgetTester tester, String key) async {
+  await _ensureAiVisible(tester, _k(key));
+  await tester.tap(_k(key));
+  await _settle(tester);
+}
+
 Future<void> _tapAddBillSave(WidgetTester tester) async {
   final bottom = find.byKey(const ValueKey('add-bill-confirm'));
   // 键盘收起时只有底部的保存按钮，打开时只有右上角的。
@@ -394,7 +408,7 @@ void main() {
     late int coffeeTagId;
     late int milkTeaCatId;
     late int coffeeCatId;
-    late int salarySubCatId;
+    late int milkTeaTopId;
     late int alipayId;
     late int bankId;
 
@@ -485,10 +499,7 @@ void main() {
             cats.firstWhere((c) => c.name == '奶茶' && c.kind == CategoryKind.expense).id;
         coffeeCatId =
             cats.firstWhere((c) => c.name == '咖啡' && c.kind == CategoryKind.expense).id;
-        final salary =
-            cats.firstWhere((c) => c.name == '工资' && c.kind == CategoryKind.income);
-        salarySubCatId =
-            cats.firstWhere((c) => c.name == '月薪' && c.parentId == salary.id).id;
+        milkTeaTopId = cats.firstWhere((c) => c.id == milkTeaCatId).parentId!;
         final accountRepo = AccountRepository(db);
         final accounts = await accountRepo.getAccounts();
         alipayId = accounts.firstWhere((a) => a.name == '支付宝').id;
@@ -523,7 +534,7 @@ void main() {
 
     // 点主页「AI 记账」→ 选图 → 自动识别。
     await tester.tap(find.byKey(const ValueKey('home-ai-button')));
-    await _pumpUntil(tester, () => find.byKey(const ValueKey('ai-draft-0')).evaluate().isNotEmpty);
+    await _waitReview(tester);
     await tester.pumpAndSettle();
 
     expect(h.picker.pickCalls, 1);
@@ -553,129 +564,85 @@ void main() {
     expect(ctxAccounts.map((a) => a['name']), isNot(contains('现金')));
     expect(ctx['hints'], isEmpty, reason: '手机没认出文字，不知道哪些旧账相似，就不带');
 
-    // 草稿与未归类展示：一次显示一条草稿（和记一笔一样），顶部有切换条；主标题用 AI 给的 title。
+    final id = h.container.read(aiJobsProvider).single.id;
+    String row(int n) => 'review-row-$id-$n';
+    expect(find.text('核对 4 笔'), findsOneWidget);
     expect(find.text('多肉葡萄'), findsOneWidget);
-    expect(find.byKey(const ValueKey('ai-draft-tab-1')), findsOneWidget);
-    expect(find.byKey(const ValueKey('ai-draft-tab-2')), findsOneWidget);
-    expect(find.byKey(const ValueKey('ai-draft-tab-3')), findsOneWidget);
-    expect(find.byKey(const ValueKey('ai-draft-tab-3')), findsOneWidget);
-    expect(find.byKey(const ValueKey('ai-merge-all')), findsOneWidget);
-    await _ensureAiVisible(tester, find.byKey(const ValueKey('ai-unassigned-5')));
-    expect(find.byKey(const ValueKey('ai-unassigned-section')), findsOneWidget);
+    expect(find.textContaining('退到「多肉葡萄」'), findsOneWidget);
+    // 矿泉水没认出分类，放在前面，不选就先不记。
+    expect(find.text('先看这 1 笔'), findsOneWidget);
+    expect(find.text('这 3 笔没问题  点一笔可以改', findRichText: true), findsOneWidget);
+    expect(find.text('记下 3 笔'), findsOneWidget);
+    expect(find.text('矿泉水还没选分类，先留在首页'), findsOneWidget);
 
-    // 把第 3 条（便利店）合并到第 1 条（喜茶）→ 草稿变 3 条，工资升到第 3 条。
-    await tester.tap(find.byKey(const ValueKey('ai-draft-tab-2')));
+    // 把矿泉水合并到多肉葡萄，金额用多肉葡萄的。
+    await _ensureAiVisible(tester, _k(row(0)));
+    await tester.longPress(_k(row(0)));
     await tester.pumpAndSettle();
-    await _ensureAiVisible(tester, find.byKey(const ValueKey('ai-draft-merge-2')));
-    await tester.tap(find.byKey(const ValueKey('ai-draft-merge-2')));
-    await tester.pumpAndSettle();
-    await tester.tap(find.byKey(const ValueKey('ai-merge-to-0')));
-    await tester.pumpAndSettle();
-    expect(find.byKey(const ValueKey('ai-draft-tab-3')), findsNothing);
-    expect(find.byKey(const ValueKey('ai-draft-tab-2')), findsOneWidget);
-    expect(find.byKey(const ValueKey('ai-draft-0')), findsOneWidget);
+    await _tapOn(tester, row(2));
+    await _tapOn(tester, 'review-batch-merge');
+    await _tapOn(tester, 'review-merge-2350');
+    await _pumpUntil(tester, () => find.text('核对 3 笔').evaluate().isNotEmpty);
+    expect(find.text('核对 3 笔'), findsOneWidget);
+    expect(find.text('记下 3 笔'), findsOneWidget);
 
-    // 误删第 2 条可以撤销：草稿和未归类都恢复原样。
-    await tester.tap(find.byKey(const ValueKey('ai-draft-tab-1')));
-    await tester.pumpAndSettle();
-    await _ensureAiVisible(tester, find.byKey(const ValueKey('ai-draft-delete-1')));
-    await tester.tap(find.byKey(const ValueKey('ai-draft-delete-1')));
-    await tester.pumpAndSettle();
-    expect(find.byKey(const ValueKey('ai-draft-tab-2')), findsNothing);
-    await tester.tap(find.byKey(const ValueKey('ai-delete-undo')));
-    await tester.pumpAndSettle();
-    expect(find.byKey(const ValueKey('ai-draft-tab-2')), findsOneWidget);
-    await _ensureAiVisible(tester, find.byKey(const ValueKey('ai-unassigned-section')));
-    expect(find.text('未归类图片（1）· 点图片放到某条草稿里'), findsOneWidget);
-    ScaffoldMessenger.of(tester.element(find.byKey(const ValueKey('ai-save-button')))).removeCurrentSnackBar();
-    await tester.pumpAndSettle();
+    // 去掉勾就是不记，再点一下又记。
+    await _tapOn(tester, 'review-check-$id-1');
+    expect(find.text('记下 2 笔'), findsOneWidget);
+    await _tapOn(tester, 'review-check-$id-1');
+    expect(find.text('记下 3 笔'), findsOneWidget);
 
-    // 未归类图片 5 分给第 3 条（工资）。
-    await _ensureAiVisible(tester, find.byKey(const ValueKey('ai-unassigned-5')));
-    await tester.tap(find.byKey(const ValueKey('ai-unassigned-5')));
-    await tester.pumpAndSettle();
-    await tester.tap(find.byKey(const ValueKey('ai-assign-to-2')));
-    await tester.pumpAndSettle();
-    expect(find.byKey(const ValueKey('ai-unassigned-section')), findsNothing);
+    // 没用上的图片放到工资那笔。
+    await _tapOn(tester, 'ai-unassigned-5');
+    await _tapOn(tester, 'review-assign-2');
+    expect(_k('ai-unassigned-section'), findsNothing);
 
-    // 改第 1 条金额 30.5。
-    await tester.tap(find.byKey(const ValueKey('ai-draft-tab-0')));
-    await tester.pumpAndSettle();
-    await _ensureAiVisible(tester, find.byKey(const ValueKey('ai-draft-amount-0')));
-    await tester.tap(find.byKey(const ValueKey('ai-draft-amount-0')));
-    await tester.pumpAndSettle();
-    await tester.enterText(find.byKey(const ValueKey('ai-edit-amount-field')), '30.5');
-    await tester.tap(find.byKey(const ValueKey('ai-edit-amount-save')));
-    await tester.pumpAndSettle();
-
-    // 改商户和备注。
-    await _ensureAiVisible(tester, find.byKey(const ValueKey('ai-draft-note-0')));
-    await tester.tap(find.byKey(const ValueKey('ai-draft-note-0')));
-    await tester.pumpAndSettle();
-    await tester.enterText(find.byKey(const ValueKey('ai-edit-title-field')), '生椰拿铁');
-    await tester.enterText(find.byKey(const ValueKey('ai-edit-merchant-field')), '喜茶（改）');
-    await tester.enterText(find.byKey(const ValueKey('ai-edit-note-field')), '多肉葡萄 ×2');
-    await tester.tap(find.byKey(const ValueKey('ai-edit-note-save')));
-    await tester.pumpAndSettle();
-    expect(find.text('生椰拿铁'), findsOneWidget);
-    expect(find.text('喜茶（改）'), findsOneWidget);
-
-    // 改分类为咖啡。
-    await _ensureAiVisible(tester, find.byKey(const ValueKey('ai-draft-category-0')));
-    await tester.tap(find.byKey(const ValueKey('ai-draft-category-0')));
-    await tester.pumpAndSettle();
-    await tester.tap(find.byKey(ValueKey('ai-category-$coffeeCatId')));
-    await tester.pumpAndSettle();
-    expect(find.text('餐饮/咖啡'), findsOneWidget);
-
-    // 改标签：加「咖啡」。
-    await _ensureAiVisible(tester, find.byKey(const ValueKey('ai-draft-tags-0')));
-    await tester.tap(find.byKey(const ValueKey('ai-draft-tags-0')));
-    await tester.pumpAndSettle();
-    await tester.tap(find.byKey(ValueKey('ai-tag-$coffeeTagId')));
+    // 点开多肉葡萄，用「记一笔」的页面改：金额、标题、备注、分类、标签、账户、成员、图片顺序。
+    await _tapOn(tester, row(0));
+    await _tapOn(tester, 'add-bill-amount');
+    for (final key in ['⌫', '⌫', '⌫', '⌫', '⌫', '3', '0', '.', '5']) {
+      await tester.tap(_k('keypad-$key'));
+    }
     await tester.pump();
-    await tester.tap(find.byKey(const ValueKey('ai-tags-confirm')));
+    await tester.tap(_k('keypad-collapse'));
     await tester.pumpAndSettle();
-
-    // 改账户为支付宝。
-    await _ensureAiVisible(tester, find.byKey(const ValueKey('ai-draft-account-0')));
-    await tester.tap(find.byKey(const ValueKey('ai-draft-account-0')));
+    await tester.enterText(_k('add-bill-title-field'), '生椰拿铁');
+    await tester.enterText(_k('add-bill-note-field'), '多肉葡萄 ×2');
+    FocusManager.instance.primaryFocus?.unfocus();
     await tester.pumpAndSettle();
-    await tester.tap(find.byKey(ValueKey('ai-account-$alipayId')));
-    await tester.pumpAndSettle();
-
-    // 改成员为小团。
+    await _tapOn(tester, 'add-bill-category-change');
+    await _tapOn(tester, 'add-bill-cat-child-$coffeeCatId');
+    await _tapOn(tester, 'add-bill-tags-open');
+    await _tapOn(tester, 'tag-toggle-$coffeeTagId');
+    await _tapOn(tester, 'add-bill-tags-confirm');
+    await _tapOn(tester, 'add-bill-account-chip');
+    await _tapOn(tester, 'add-bill-account-$alipayId');
     final membersNow = await tester.runAsync(() => MemberRepository(h.db).getMembers());
     final tuanId = membersNow!.firstWhere((m) => m.uuid == 'member-xiaotuan').id;
-    await _ensureAiVisible(tester, find.byKey(const ValueKey('ai-draft-member-0')));
-    await tester.tap(find.byKey(const ValueKey('ai-draft-member-0')));
+    await _ensureAiVisible(tester, find.text('我记'));
+    await tester.tap(find.text('我记'));
     await tester.pumpAndSettle();
-    await tester.tap(find.byKey(ValueKey('ai-member-$tuanId')));
+    await tester.tap(find.text('小团记'));
     await tester.pumpAndSettle();
+    await _tapOn(tester, 'open-image-order');
+    await _tapOn(tester, 'order-down-0');
+    await _tapOn(tester, 'image-order-done');
 
-    // 调整图片顺序：合并后第 1 条图片为 [0,1,3]，把第 1 张下移一位 → [1,0,3]。
-    await _ensureAiVisible(tester, find.byKey(const ValueKey('ai-draft-order-0')));
-    await tester.tap(find.byKey(const ValueKey('ai-draft-order-0')));
+    // 接着看下一笔（退款），再下一笔（工资）改成支出。
+    await _tapOn(tester, 'draft-next');
+    expect(find.text('第 2 笔 · 共 3 笔'), findsOneWidget);
+    expect(find.text('退到「生椰拿铁」'), findsOneWidget);
+    await _tapOn(tester, 'draft-next');
+    await tester.tap(find.text('支出').first);
     await tester.pumpAndSettle();
-    expect(find.text('调整图片顺序'), findsOneWidget);
-    await tester.tap(find.byKey(const ValueKey('order-down-0')));
-    await tester.pumpAndSettle();
-    await tester.tap(find.byKey(const ValueKey('image-order-done')));
-    await tester.pumpAndSettle();
-
-    // 改第 3 条类型：收入 → 支出。
-    await tester.tap(find.byKey(const ValueKey('ai-draft-tab-2')));
-    await tester.pumpAndSettle();
-    await _ensureAiVisible(tester, find.byKey(const ValueKey('ai-draft-type-2')));
-    await tester.tap(find.byKey(const ValueKey('ai-draft-type-2')));
-    await tester.pumpAndSettle();
-    await tester.tap(find.byKey(const ValueKey('ai-edit-type-expense')));
-    await tester.pumpAndSettle();
+    await _tapOn(tester, 'add-bill-cat-top-$milkTeaTopId');
+    await _tapOn(tester, 'add-bill-cat-child-$milkTeaCatId');
+    await _tapOn(tester, 'add-bill-confirm');
+    expect(find.text('生椰拿铁'), findsOneWidget);
 
     // 保存。
-    await tester.tap(find.byKey(const ValueKey('ai-save-button')));
-    await _pumpUntil(tester, () => find.textContaining('已导入 3 条账单').evaluate().isNotEmpty);
-    expect(find.textContaining('已导入 3 条账单'), findsOneWidget);
+    await _tapOn(tester, 'ai-save-button');
+    await _pumpUntil(tester, () => find.textContaining('记好了 3 笔').evaluate().isNotEmpty);
 
     // ---- 数据库断言 ----
     final billRepo = BillRepository(h.db);
@@ -685,7 +652,7 @@ void main() {
     });
     expect(activeBills!.length, 4, reason: '2 条预置 hint 账单 + AI 导入 2 笔账单');
 
-    final teaBill = activeBills.firstWhere((b) => b.merchant == '喜茶（改）');
+    final teaBill = activeBills.firstWhere((b) => b.title == '生椰拿铁');
     expect(teaBill.amount, 3050);
     expect(teaBill.type, BillType.expense);
     expect(teaBill.title, '生椰拿铁');
@@ -724,7 +691,7 @@ void main() {
     expect(salaryBill.title, '12月工资');
     expect(salaryBill.type, BillType.expense, reason: '类型被改成了支出');
     expect(salaryBill.note, '12月工资');
-    expect(salaryBill.categoryId, salarySubCatId);
+    expect(salaryBill.categoryId, milkTeaCatId);
     expect(salaryBill.accountId, bankId);
     expect(salaryBill.account, '银行卡');
     expect(DateTime.now().difference(salaryBill.occurredAt).abs().inMinutes, lessThan(2));
@@ -774,6 +741,7 @@ void main() {
           amountCents: 1500,
           merchant: '新账单',
           note: '随手买',
+          category: '餐饮/奶茶',
           imageIndexes: [],
         ),
       ],
@@ -798,11 +766,14 @@ void main() {
     );
 
     await tester.tap(find.byKey(const ValueKey('home-ai-button')));
-    await _pumpUntil(tester, () => find.byKey(const ValueKey('ai-draft-0')).evaluate().isNotEmpty);
+    await _waitReview(tester);
     await tester.pumpAndSettle();
-    await tester.tap(find.byKey(const ValueKey('ai-save-button')));
+    final id = h.container.read(aiJobsProvider).single.id;
+    expect(find.text('退的是哪一笔？'), findsNWidgets(2));
+    expect(find.text('记下 1 笔'), findsOneWidget, reason: '没选原账单的先留着');
 
     // 第一笔退款：选已有账单。
+    await _tapOn(tester, 'review-refund-other-$id-0');
     await _pumpUntil(
       tester,
       () => find.byKey(ValueKey('ai-refund-pick-$existingBillId')).evaluate().isNotEmpty,
@@ -810,7 +781,9 @@ void main() {
     await _advance(tester, 400);
     await tester.tap(find.byKey(ValueKey('ai-refund-pick-$existingBillId')));
     await _advance(tester, 600);
-    // 第二笔退款：跳过。
+    expect(find.textContaining('退到「奶茶」'), findsOneWidget);
+    // 第二笔退款：不记。
+    await _tapOn(tester, 'review-refund-other-$id-1');
     await _pumpUntil(
       tester,
       () =>
@@ -818,9 +791,11 @@ void main() {
           find.byKey(const ValueKey('ai-refund-skip')).evaluate().length == 1,
     );
     await tester.tap(find.byKey(const ValueKey('ai-refund-skip')));
-    await _pumpUntil(tester, () => find.textContaining('已导入 2 条账单').evaluate().isNotEmpty);
+    await _settle(tester);
+    await _tapOn(tester, 'ai-save-button');
+    await _pumpUntil(tester, () => find.textContaining('记好了 2 笔').evaluate().isNotEmpty);
     await tester.pumpAndSettle();
-    expect(find.textContaining('已导入 2 条账单'), findsOneWidget);
+    expect(find.textContaining('记好了 2 笔'), findsOneWidget);
 
     final refunds = await tester.runAsync(
       () => RefundRepository(h.db).getRefunds(existingBillId),
@@ -862,7 +837,7 @@ void main() {
 
     await tester.tap(find.byKey(const ValueKey('home-ai-button')));
     await _saveInAddBill(tester);
-    await _pumpUntil(tester, () => find.textContaining('已导入 1 条账单').evaluate().isNotEmpty);
+    await _pumpUntil(tester, () => find.textContaining('记好了 1 笔').evaluate().isNotEmpty);
     await tester.pumpAndSettle();
 
     final label = past.year == now.year ? '${past.month}月' : '${past.year}年${past.month}月';
@@ -1025,7 +1000,7 @@ void main() {
     expect(find.text('图片 3 张'), findsOneWidget, reason: '未归类图片也并进这一笔');
 
     await _tapAddBillSave(tester);
-    await _pumpUntil(tester, () => find.textContaining('已导入 1 条账单').evaluate().isNotEmpty);
+    await _pumpUntil(tester, () => find.textContaining('记好了 1 笔').evaluate().isNotEmpty);
     final bills = await tester.runAsync(() => h.db.select(h.db.bills).get());
     final saved = bills!.singleWhere((b) => b.amount == 5990);
     expect(saved.note, contains('运费险 已赠送'));
@@ -1084,8 +1059,8 @@ void main() {
     expect(find.textContaining('识别好了'), findsWidgets);
     expect(h.container.read(aiJobsProvider).single.status, AiJobStatus.ready, reason: '离开页面不取消识别');
 
-    expect(find.textContaining('点我确认'), findsOneWidget);
-    await tester.tap(find.byKey(ValueKey('ai-job-$jobId')));
+    expect(find.text('1 笔待核对'), findsOneWidget);
+    await tester.tap(find.byKey(const ValueKey('ai-pending')));
     await _waitAddBill(tester);
     // 想退出时会先问一句，选「继续编辑」还在记一笔页面。
     await tester.tap(find.byTooltip('关闭'));
@@ -1094,9 +1069,9 @@ void main() {
     await tester.pumpAndSettle();
     expect(find.byType(AddBillPage), findsOneWidget);
     await _tapAddBillSave(tester);
-    await _pumpUntil(tester, () => find.textContaining('已导入 1 条账单').evaluate().isNotEmpty);
+    await _pumpUntil(tester, () => find.textContaining('记好了 1 笔').evaluate().isNotEmpty);
     await tester.pumpAndSettle();
-    expect(find.byKey(ValueKey('ai-job-$jobId')), findsNothing);
+    expect(find.byKey(const ValueKey('ai-pending')), findsNothing);
     expect(h.api.calls, 1, reason: '回来确认不会重复识别');
   });
 
@@ -1111,6 +1086,7 @@ void main() {
         AiRecognizeDraft(
           type: 'expense',
           amountCents: 2680,
+          category: '餐饮/奶茶',
           title: '花茶',
           occurredAt: DateTime(2026, 11, 24, 16, 40),
           imageIndexes: const [0],
@@ -1118,6 +1094,7 @@ void main() {
         AiRecognizeDraft(
           type: 'expense',
           amountCents: 1800,
+          category: '餐饮/奶茶',
           title: '午饭',
           occurredAt: DateTime(2026, 11, 24, 12, 0),
           imageIndexes: const [1],
@@ -1125,6 +1102,7 @@ void main() {
         AiRecognizeDraft(
           type: 'expense',
           amountCents: 700,
+          category: '餐饮/奶茶',
           title: '豆浆',
           occurredAt: DateTime(2026, 11, 25, 8, 0),
           imageIndexes: const [2],
@@ -1146,47 +1124,30 @@ void main() {
       },
     );
     await tester.tap(find.byKey(const ValueKey('home-ai-button')));
-    await _pumpUntil(tester, () => find.byKey(const ValueKey('ai-dup-0')).evaluate().isNotEmpty);
+    await _waitReview(tester);
     await tester.pumpAndSettle();
 
-    // 第 0 条：金额和时间都一样 → 强重复，默认不保存。
-    expect(find.byKey(const ValueKey('ai-dup-0')), findsOneWidget);
-    expect(find.descendant(of: find.byKey(const ValueKey('ai-dup-0')), matching: find.text('茉莉花茶')), findsOneWidget);
-    expect(tester.widget<Switch>(find.byKey(const ValueKey('ai-dup-skip-0'))).value, isTrue);
-    // 一共 4 笔相似：最像的两笔直接列出（时间近的在前），其余点开看。
-    expect(find.descendant(of: find.byKey(const ValueKey('ai-dup-0')), matching: find.text('15 点的茶')), findsOneWidget);
-    expect(find.text('20 点的茶'), findsNothing);
-    expect(find.text('还有 2 笔'), findsOneWidget);
-    await _ensureAiVisible(tester, find.byKey(const ValueKey('duplicate-bills-all')));
-    await tester.tap(find.byKey(const ValueKey('duplicate-bills-all')));
-    await _pumpUntil(tester, () => find.text('20 点的茶').evaluate().isNotEmpty);
-    await tester.pumpAndSettle();
-    expect(find.text('相似的 4 笔'), findsOneWidget);
-    await tester.tapAt(const Offset(195, 30));
-    await tester.pumpAndSettle();
-    expect(find.byKey(const ValueKey('bill-peek')), findsNothing);
-    // 点「可能重复」这一行也一样，把相似的全部拉出来。
-    await tester.tap(find.byKey(const ValueKey('duplicate-bills-title')).first);
+    // 第 0 条：金额和时间都一样 → 像是记过了，默认不记，已有的那笔摆出来对照。
+    final id = h.container.read(aiJobsProvider).single.id;
+    expect(find.text('先看这 1 笔'), findsOneWidget);
+    expect(find.text('像是已经记过了'), findsOneWidget);
+    expect(find.text('茉莉花茶 · 11月24日 16:40'), findsOneWidget);
+    await tester.tap(find.byWidgetPredicate((w) => '${w.key}'.contains('duplicate-bill-')));
     await _pumpUntil(tester, () => find.text('相似的 4 笔').evaluate().isNotEmpty);
     await tester.pumpAndSettle();
-    expect(find.byKey(const ValueKey('bill-peek')), findsOneWidget);
     await tester.tapAt(const Offset(195, 30));
     await tester.pumpAndSettle();
-    expect(find.byKey(const ValueKey('bill-peek')), findsNothing);
-    // 第 1 条：同一天同金额 → 只提醒，默认保存。
-    await tester.tap(find.byKey(const ValueKey('ai-draft-tab-1')));
-    await tester.pumpAndSettle();
-    await _ensureAiVisible(tester, find.byKey(const ValueKey('ai-dup-1')));
-    expect(tester.widget<Switch>(find.byKey(const ValueKey('ai-dup-skip-1'))).value, isFalse);
-    // 第 2 条（豆浆）没有重复提示。
-    await tester.tap(find.byKey(const ValueKey('ai-draft-tab-2')));
-    await tester.pumpAndSettle();
-    expect(find.byKey(const ValueKey('ai-dup-2')), findsNothing);
-    expect(find.textContaining('1 笔重复，不保存'), findsOneWidget);
+    expect(_k('bill-peek'), findsNothing);
+    // 第 1 条：同一天同金额 → 只提醒，照样勾好；第 2 条（豆浆）没有提示。
+    Finder inRow(int n, String text) =>
+        find.descendant(of: _k('review-row-$id-$n'), matching: find.textContaining(text));
+    expect(inRow(1, '当天金额相同'), findsOneWidget);
+    expect(inRow(2, '相同'), findsNothing);
+    expect(find.text('1 笔不记'), findsOneWidget);
 
-    await tester.tap(find.byKey(const ValueKey('ai-save-button')));
-    await _pumpUntil(tester, () => find.textContaining('已导入 2 条账单').evaluate().isNotEmpty);
-    expect(find.textContaining('1 条重复未保存'), findsOneWidget);
+    await _tapOn(tester, 'ai-save-button');
+    await _pumpUntil(tester, () => find.textContaining('记好了 2 笔').evaluate().isNotEmpty);
+    expect(find.textContaining('1 笔记过的没再记'), findsOneWidget);
     var bills = await tester.runAsync(() => h.db.select(h.db.bills).get());
     expect(bills!.where((b) => b.amount == 2680).length, 4, reason: '重复的那笔没有再存一次');
     expect(bills.where((b) => b.amount == 1800).length, 2);
@@ -1261,7 +1222,7 @@ void main() {
 
     // AI 保存后点「跳转」回到首页对应账单位置并高亮，不再打开账单详情。
     await _pumpUntil(tester, () => find.text('跳转').evaluate().isNotEmpty);
-    expect(find.textContaining('已导入 1 条账单'), findsOneWidget);
+    expect(find.textContaining('记好了 1 笔'), findsOneWidget);
     await tester.tap(find.text('跳转'));
     await tester.pumpAndSettle();
     expect(find.byType(BillDetailPage), findsNothing);
@@ -1339,9 +1300,9 @@ void main() {
       ),
     );
     await tester.tap(find.byKey(const ValueKey('home-ai-button')));
-    await _pumpUntil(tester, () => find.byKey(const ValueKey('ai-merge-all')).evaluate().isNotEmpty);
+    await _waitReview(tester);
     await tester.pumpAndSettle();
-    expect(find.text('已退款 ¥50.00 · 净支出 ¥0.00'), findsOneWidget);
+    expect(find.textContaining('已退 ¥50.00'), findsOneWidget);
     await tester.tap(find.byKey(const ValueKey('ai-save-button')));
     await _pumpUntil(tester, () => find.byType(AiImportPage).evaluate().isEmpty);
     final bills = await h.db.select(h.db.bills).get();
@@ -1417,11 +1378,11 @@ void main() {
     );
     await TrashOriginals.setByDefault(h.container.read(sharedPreferencesProvider), true);
     await tester.tap(find.byKey(const ValueKey('home-ai-button')));
-    await _pumpUntil(tester, () => find.byKey(const ValueKey('ai-merge-all')).evaluate().isNotEmpty);
+    await _waitReview(tester);
     await _pumpUntil(tester, () => h.container.read(aiJobsProvider).single.drafts!.last.skip);
     await tester.pumpAndSettle();
     expect(h.container.read(aiJobsProvider).single.originals, [11, 12, 13], reason: '存成草稿后文件名变了，编号还在');
-    expect(find.text('保存后把这 2 张截图移到相册回收站'), findsOneWidget);
+    expect(find.text('记下后把这 2 张截图移到相册回收站'), findsOneWidget);
     expect(tester.widget<CheckRow>(trashCheck).value, isTrue);
     await tester.tap(find.byKey(const ValueKey('ai-save-button')));
     await _pumpUntil(tester, () => find.byType(AiImportPage).evaluate().isEmpty);
@@ -1435,7 +1396,7 @@ void main() {
   testWidgets('相册原图：不知道是相册里哪一张时没有这个选项', (tester) async {
     await _pumpAiApp(tester, demoImages: const [1, 2], gallery: _FakeGallery([0, 0]), response: shots([[0], [1]]));
     await tester.tap(find.byKey(const ValueKey('home-ai-button')));
-    await _pumpUntil(tester, () => find.byKey(const ValueKey('ai-merge-all')).evaluate().isNotEmpty);
+    await _waitReview(tester);
     await tester.pumpAndSettle();
     expect(trashCheck, findsNothing);
   });
@@ -1501,7 +1462,7 @@ void main() {
 
     await tester.tap(find.byKey(const ValueKey('home-ai-button')));
     await _saveInAddBill(tester);
-    await _pumpUntil(tester, () => find.textContaining('已导入 1 条账单').evaluate().isNotEmpty);
+    await _pumpUntil(tester, () => find.textContaining('记好了 1 笔').evaluate().isNotEmpty);
     final bills = await tester.runAsync(() => h.db.select(h.db.bills).get());
     final targetBill = bills!.singleWhere((b) => b.title == '目标定位账单');
     expect(find.byKey(ValueKey('bill-${targetBill.id}')), findsNothing);
@@ -1542,7 +1503,7 @@ void main() {
     await _waitAddBill(tester);
     expect(find.textContaining('原价 ¥599.00 · 已优惠 ¥345.59'), findsOneWidget);
     await _tapAddBillSave(tester);
-    await _pumpUntil(tester, () => find.textContaining('已导入 1 条账单').evaluate().isNotEmpty);
+    await _pumpUntil(tester, () => find.textContaining('记好了 1 笔').evaluate().isNotEmpty);
     await tester.pumpAndSettle();
     final bill = (await h.db.select(h.db.bills).get()).single;
     expect(bill.amount, 25341);
@@ -1574,12 +1535,13 @@ void main() {
       response: twoImages([draft(2350, '多肉葡萄', const [0]), draft(2600, '多肉葡萄原价', const [1])]),
     );
     await tester.tap(find.byKey(const ValueKey('home-ai-button')));
-    await _pumpUntil(tester, () => find.byKey(const ValueKey('ai-merge-all')).evaluate().isNotEmpty);
+    await _waitReview(tester);
     await tester.pumpAndSettle();
-    expect(find.textContaining('识别出 2 笔'), findsOneWidget);
+    expect(find.text('核对 2 笔'), findsOneWidget);
 
     h.api.response = twoImages([draft(2350, '多肉葡萄', const [0, 1])]);
-    await tester.tap(find.byKey(const ValueKey('ai-merge-all')));
+    await _tapOn(tester, 'review-menu');
+    await tester.tap(_k('review-menu-one'));
     await _waitAddBill(tester);
     expect(h.api.lastContext!['mode'], 'single');
     expect(find.byKey(const ValueKey('add-bill-split')), findsNothing, reason: '已经改判过，不再来回切');
@@ -1597,12 +1559,12 @@ void main() {
     await _waitAddBill(tester);
     h.api.response = twoImages([draft(2350, '多肉葡萄', const [0]), draft(900, '地铁', const [1])]);
     await tester.tap(find.byKey(const ValueKey('add-bill-split')));
-    await _pumpUntil(tester, () => find.byKey(const ValueKey('ai-draft-tab-1')).evaluate().isNotEmpty);
+    await _waitReview(tester);
     await tester.pumpAndSettle();
     expect(h.api.lastContext!['mode'], 'batch');
     expect(await h.db.select(h.db.bills).get(), isEmpty);
     await tester.tap(find.byKey(const ValueKey('ai-save-button')));
-    await _pumpUntil(tester, () => find.textContaining('已导入 2 条账单').evaluate().isNotEmpty);
+    await _pumpUntil(tester, () => find.textContaining('记好了 2 笔').evaluate().isNotEmpty);
     expect((await h.db.select(h.db.bills).get()).map((b) => b.amount).toSet(), {2350, 900});
   });
 

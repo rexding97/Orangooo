@@ -4,6 +4,7 @@ import 'package:go_router/go_router.dart';
 import '../../features/accounts/account_detail_page.dart';
 import '../../features/accounts/account_management_page.dart';
 import '../../features/add_bill/add_bill_page.dart';
+import '../../features/ai_import/ai_import_page.dart';
 import '../../features/assistant/assistant_page.dart';
 import '../../features/budget/budget_page.dart';
 import '../../features/bill_detail/add_refund_page.dart';
@@ -54,6 +55,9 @@ abstract final class AppRoutes {
   static const search = '/search';
   static const stats = '/stats';
   static const assistant = '/assistant';
+
+  /// 所有待核对的账；关掉时带回记下了几笔。
+  static const pending = '/pending';
   static const billNew = '/bill/new';
   static const billDetail = '/bill/:id';
   static const billRefund = '/bill/:id/refund';
@@ -137,6 +141,10 @@ final appRouterProvider = Provider<GoRouter>((ref) {
       GoRoute(
         path: AppRoutes.stats,
         builder: (context, state) => StatsPage(filter: state.uri.queryParameters),
+      ),
+      GoRoute(
+        path: AppRoutes.pending,
+        builder: (context, state) => const AiImportPage.pending(),
       ),
       GoRoute(
         path: AppRoutes.assistant,

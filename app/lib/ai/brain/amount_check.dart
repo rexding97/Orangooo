@@ -19,7 +19,7 @@ enum AmountCheckLevel {
 typedef LineRef = ({int image, int line});
 
 class AmountIssue {
-  const AmountIssue(this.level, this.code, this.message, {this.field = 'amount'});
+  const AmountIssue(this.level, this.code, this.message, {this.field = 'amount', this.cents});
 
   final AmountCheckLevel level;
   final String code;
@@ -27,6 +27,9 @@ class AmountIssue {
 
   /// 该标哪一栏：amount / discount。
   final String field;
+
+  /// 截图上另一处实付的数（分），用户可以直接选它。
+  final int? cents;
 }
 
 class AmountCheck {
@@ -46,7 +49,7 @@ class AmountCheck {
   Map<String, dynamic> toJson() => {
     'issues': [
       for (final i in issues)
-        {'level': i.level.name, 'code': i.code, 'message': i.message, 'field': i.field},
+        {'level': i.level.name, 'code': i.code, 'message': i.message, 'field': i.field, 'cents': ?i.cents},
     ],
     'sources': [
       for (final s in sources) [s.image, s.line],
@@ -65,6 +68,7 @@ class AmountCheck {
               '${i['code']}',
               '${i['message']}',
               field: '${i['field'] ?? 'amount'}',
+              cents: i['cents'] as int?,
             ),
       ],
       sources: [
@@ -219,7 +223,12 @@ class AmountChecker {
       if (other != null) {
         sources = [...sources, other.ref];
         issues.add(
-          AmountIssue(AmountCheckLevel.block, 'other_paid', '还有一处实付 ${_yuan(other.cents)}'),
+          AmountIssue(
+            AmountCheckLevel.block,
+            'other_paid',
+            '还有一处实付 ${_yuan(other.cents)}',
+            cents: other.cents,
+          ),
         );
       } else if (!paid && meanings.every(_notPaidRe.hasMatch)) {
         issues.add(const AmountIssue(AmountCheckLevel.warn, 'not_paid_label', '可能是原价或单价'));

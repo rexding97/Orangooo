@@ -1,56 +1,55 @@
-import 'dart:io';
-
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:material_ui/material_ui.dart';
 
 import '../../ai/ai_import_job.dart';
+import '../../ai/bill_review.dart';
 import '../../core/theme/app_colors.dart';
 import '../../core/theme/app_tints.dart';
 import '../../core/utils/money.dart';
-import '../../core/widgets/candy_widgets.dart';
 import '../../core/widgets/themed_svg.dart';
 
-/// 主页顶部的 AI 识别任务条：识别中 / 待确认 / 失败，点一下进入草稿页。
-/// 先留着的（包括重启前没确认的）合成一行「有 N 笔待核对」。
+/// 主页顶部的 AI 识别任务条：识别中、失败的各占一行；
+/// 等着核对的不管识别了几次，合成一行「N 笔待核对」。
 class AiJobsStrip extends ConsumerWidget {
-  const AiJobsStrip({super.key, required this.onOpen});
+  const AiJobsStrip({super.key, required this.onOpen, required this.onReview});
 
   final void Function(int jobId) onOpen;
+  final VoidCallback onReview;
 
   @override
   Widget build(BuildContext context, WidgetRef ref) {
     final jobs = ref.watch(aiJobsProvider);
     if (jobs.isEmpty) return const SizedBox.shrink();
     final c = context.colors;
-    final parked = [
+    final pending = [
       for (final job in jobs)
-        if (job.parked && job.status == AiJobStatus.ready) job,
+        if (job.reviewable) job,
     ];
     return Padding(
       padding: const EdgeInsets.fromLTRB(16, 0, 16, 8),
       child: Column(
-        children: [for (final job in jobs)
-            if (!parked.contains(job)) _row(context, ref, c, job),
-          if (parked.isNotEmpty) _parkedRow(context, ref, c, parked),
+        children: [
+          for (final job in jobs)
+            if (!job.reviewable) _row(context, ref, c, job),
+          if (pending.isNotEmpty) _pendingRow(context, ref, c, pending),
         ],
       ),
     );
   }
 
-  static int _count(List<AiJob> jobs) => jobs.fold(0, (sum, j) => sum + (j.drafts?.length ?? 0));
-
-  Widget _parkedRow(BuildContext context, WidgetRef ref, AppColors c, List<AiJob> parked) {
-    final single = parked.length == 1;
+  Widget _pendingRow(BuildContext context, WidgetRef ref, AppColors c, List<AiJob> pending) {
+    final entries = [for (final job in pending) for (final d in job.drafts!) ReviewEntry(job, d)];
+    final fresh = pending.any((job) => !job.parked);
     return Material(
-      color: c.surface,
+      color: fresh ? c.primarySoft : c.surface,
       shape: RoundedRectangleBorder(
         borderRadius: BorderRadius.circular(14),
         side: BorderSide(color: c.pLine),
       ),
       clipBehavior: Clip.antiAlias,
       child: InkWell(
-        key: const ValueKey('ai-parked'),
-        onTap: () => single ? onOpen(parked.single.id) : _pickParked(context),
+        key: const ValueKey('ai-pending'),
+        onTap: onReview,
         child: SizedBox(
           height: 46,
           child: Row(
@@ -58,22 +57,31 @@ class AiJobsStrip extends ConsumerWidget {
               const SizedBox(width: 12),
               Icon(Icons.fact_check_outlined, size: 19, color: c.pInk),
               const SizedBox(width: 8),
+              Text(
+                '${entries.length} 笔待核对',
+                style: TextStyle(fontSize: 13.5, fontWeight: FontWeight.w800, color: c.text),
+              ),
+              const SizedBox(width: 8),
               Expanded(
                 child: Text(
-                  '${_count(parked)} 笔待核对',
-                  style: TextStyle(fontSize: 13.5, fontWeight: FontWeight.w800, color: c.text),
+                  entries.length == 1
+                      ? '${entries.single.title} ${formatCents(entries.single.draft.amountCents, withSymbol: true)}'
+                      : entries.map((e) => e.title).join('、'),
+                  maxLines: 1,
+                  overflow: TextOverflow.ellipsis,
+                  style: TextStyle(fontSize: 12, fontWeight: FontWeight.w600, color: c.text2),
                 ),
               ),
-              if (single)
+              if (pending.length == 1)
                 IconButton(
-                  key: ValueKey('ai-job-dismiss-${parked.single.id}'),
+                  key: ValueKey('ai-job-dismiss-${pending.single.id}'),
                   tooltip: '丢弃',
                   icon: Icon(Icons.close_rounded, size: 18, color: c.text2),
-                  onPressed: () => _confirmDismiss(context, ref, parked.single),
+                  onPressed: () => _confirmDismiss(context, ref, pending.single),
                 )
               else
                 Padding(
-                  padding: const EdgeInsets.only(right: 10),
+                  padding: const EdgeInsets.symmetric(horizontal: 10),
                   child: Icon(Icons.chevron_right_rounded, size: 20, color: c.text2),
                 ),
             ],
@@ -81,98 +89,6 @@ class AiJobsStrip extends ConsumerWidget {
         ),
       ),
     );
-  }
-
-  /// 有好几次识别都留着时，先选看哪一次。
-  Future<void> _pickParked(BuildContext context) async {
-    final id = await showCandySheet<int>(
-      context,
-      builder: (ctx) => Consumer(
-        builder: (ctx, ref, _) {
-          final c = ctx.colors;
-          final parked = [
-            for (final j in ref.watch(aiJobsProvider))
-              if (j.parked && j.status == AiJobStatus.ready) j,
-          ];
-          return ConstrainedBox(
-            constraints: const BoxConstraints(maxHeight: 440),
-            child: Column(
-              mainAxisSize: MainAxisSize.min,
-              crossAxisAlignment: CrossAxisAlignment.stretch,
-              children: [
-                Padding(
-                  padding: const EdgeInsets.fromLTRB(4, 0, 4, 8),
-                  child: Text(
-                    '${_count(parked)} 笔待核对',
-                    style: TextStyle(fontSize: 17, fontWeight: FontWeight.w800, color: c.text),
-                  ),
-                ),
-                Flexible(
-                  child: ListView(
-                    shrinkWrap: true,
-                    children: [
-                      for (final job in parked)
-                        ListTile(
-                          key: ValueKey('ai-parked-${job.id}'),
-                          contentPadding: EdgeInsets.zero,
-                          leading: ClipRRect(
-                            borderRadius: BorderRadius.circular(9),
-                            child: Image.file(
-                              File(job.imagePaths.first),
-                              width: 40,
-                              height: 50,
-                              cacheWidth: 120,
-                              fit: BoxFit.cover,
-                              alignment: Alignment.topCenter,
-                              errorBuilder: (_, _, _) =>
-                                  Container(width: 40, height: 50, color: c.surface2),
-                            ),
-                          ),
-                          title: Text(
-                            _parkedTitle(job),
-                            maxLines: 1,
-                            overflow: TextOverflow.ellipsis,
-                            style: TextStyle(
-                              fontSize: 14,
-                              fontWeight: FontWeight.w700,
-                              color: c.text,
-                            ),
-                          ),
-                          subtitle: Text(
-                            '${job.createdAt.month}月${job.createdAt.day}日',
-                            style: TextStyle(fontSize: 11, color: c.text2),
-                          ),
-                          trailing: IconButton(
-                            key: ValueKey('ai-job-dismiss-${job.id}'),
-                            tooltip: '丢弃',
-                            icon: Icon(Icons.close_rounded, size: 18, color: c.text2),
-                            onPressed: () => _confirmDismiss(ctx, ref, job),
-                          ),
-                          onTap: () => Navigator.of(ctx).pop(job.id),
-                        ),
-                    ],
-                  ),
-                ),
-              ],
-      ),
-    );
-  },
-      ),
-    );
-    if (id != null) onOpen(id);
-  }
-
-  static String _parkedTitle(AiJob job) {
-    final drafts = job.drafts!;
-    if (drafts.isEmpty) return '没有账单了';
-    final d = drafts.first;
-    final name = [
-      d.title,
-      d.merchant,
-      d.note,
-    ].map((s) => s.trim()).firstWhere((s) => s.isNotEmpty, orElse: () => '未命名账单');
-    final first = '$name ${formatCents(d.amountCents, withSymbol: true)}';
-    return drafts.length == 1 ? first : '$first 等 ${drafts.length} 笔';
   }
 
   String _statusText(AiJob job) {
@@ -186,15 +102,7 @@ class AiJobsStrip extends ConsumerWidget {
       case AiJobStatus.recognizing:
         return '正在识别 · $n 张图，可以先做别的';
       case AiJobStatus.ready:
-        final drafts = job.drafts;
-        final count = drafts?.length ?? job.response?.drafts.length ?? 0;
-        final dup = drafts?.where((d) => d.duplicate != null).length ?? 0;
-        final base = count == 0
-            ? '识别好了，没认出账单，点我查看'
-            : (count == 1
-                  ? '识别好了，点我确认'
-                  : '识别出 $count 条，点我确认');
-        return dup > 0 ? '$base（$dup 条重复）' : base;
+        return '识别好了，没认出账单，点我查看';
       case AiJobStatus.failed:
         return '识别失败：${job.errorMessage}';
     }

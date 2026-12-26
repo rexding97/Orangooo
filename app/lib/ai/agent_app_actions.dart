@@ -7,6 +7,7 @@ import 'agent_config_actions.dart';
 import 'agent_icon_actions.dart';
 import 'agent_ledger_actions.dart';
 import 'agent_look_actions.dart';
+import 'agent_pending_actions.dart';
 import 'assistant_api.dart';
 import 'assistant_app.dart';
 import 'assistant_pages.dart';
@@ -29,7 +30,8 @@ extension AgentAppActions on AgentActionExecutor {
         'account' => await _app.account(),
         'look' => await _app.look(),
         'icons' => await icons(),
-        _ => throw AgentActionException('没有「$a」，about 只能是 settings、look、icons、sync、capture、backup、account'),
+        'pending' => await pendingBills(),
+        _ => throw AgentActionException('没有「$a」，about 只能是 settings、pending、look、icons、sync、capture、backup、account'),
       };
     }
     return AgentObservation(action: action.name, summary: 'App 现在的情况', data: data);
@@ -120,9 +122,10 @@ extension AgentAppActions on AgentActionExecutor {
     final task = '${action.arguments['do'] ?? ''}'.trim();
     if (assistantSteps.contains(task)) return _app.prepareStep(action, task);
     if (assistantLooks.contains(task)) return _app.prepareLook(action, task);
+    if (assistantPending.contains(task)) return preparePending(action, task);
     if (task == assistantIconTask) return prepareIcons(action);
     final name = assistantTasks[task];
-    if (name == null) throw AgentActionException('do 只能是 ${[...assistantTasks.keys, ...assistantSteps, ...assistantLooks, assistantIconTask].join('、')}');
+    if (name == null) throw AgentActionException('do 只能是 ${[...assistantTasks.keys, ...assistantSteps, ...assistantLooks, ...assistantPending, assistantIconTask].join('、')}');
     return AgentPreparedAction(
       action: action,
       summary: name,
@@ -137,13 +140,17 @@ extension AgentAppActions on AgentActionExecutor {
   Future<AgentExecution> executeTask(AgentPreparedAction prep) async {
     if (assistantSteps.contains(prep.normalized['do'])) return _app.executeStep(prep.normalized);
     if (assistantLooks.contains(prep.normalized['do'])) return _app.executeLook(prep.normalized);
+    if (assistantPending.contains(prep.normalized['do'])) return executePending(prep.normalized);
     if (prep.normalized['do'] == assistantIconTask) return executeIcons(_app, prep.normalized);
     final result = await _app.run(prep.normalized['do'] as String);
     return AgentExecution(cardSummary: result, observationSummary: result, undo: const {});
   }
 
-  Future<String> undoTask(Map<String, dynamic> undo) =>
-      undo['look'] == null ? _app.undoStep(undo) : _app.undoLook(undo);
+  Future<String> undoTask(Map<String, dynamic> undo) => undo['pending'] != null
+      ? undoPending(undo)
+      : undo['look'] == null
+      ? _app.undoStep(undo)
+      : _app.undoLook(undo);
 
   /// 把页面名和条件变成地址；名字对不上就让 AI 重说。
   Future<AgentPreparedAction> preparePage(AgentAction action) async {

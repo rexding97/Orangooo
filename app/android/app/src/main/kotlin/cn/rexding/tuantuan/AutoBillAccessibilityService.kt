@@ -127,6 +127,9 @@ open class AutoBillAccessibilityService : AccessibilityService() {
         /** 结果先是一条带字的，这么久没点就收成小图标。 */
         const val JOB_PILL_MS = 10_000L
 
+        /** 结果至少让人看清这么久，再让位给下一单。 */
+        private const val NEXT_BILL_MS = 2_500L
+
         /** 这么久没消息，就当 App 那边出了问题，让用户点开看。 */
         const val JOB_TIMEOUT_MS = 180_000L
 
@@ -590,9 +593,13 @@ open class AutoBillAccessibilityService : AccessibilityService() {
     private var job: CaptureJob? = null
     private var jobRunnable: Runnable? = null
 
-    /** 正在截图或正在记，悬浮团子不能自动消失，也不用再判断页面。 */
+    /** 正在截图、正在记，或者有结果没看，悬浮团子不能自动消失。 */
     private val busy: Boolean
         get() = captures.isNotEmpty() || job != null
+
+    /** 团子在忙或已经弹出来了，不用再判断页面。记好了的结果不算：翻到下一单时让位，它已经在 App 的待核对里。 */
+    private val holding: Boolean
+        get() = job.let { if (it == null) overlayView != null else !it.settled } || captures.isNotEmpty()
     private var captureInFlight = false
     private var lastCaptureAt = 0L
     private var lastEvaluateAt = 0L
@@ -813,6 +820,16 @@ open class AutoBillAccessibilityService : AccessibilityService() {
         val runnable = Runnable {
             autoHideRunnable = null
             if (!busy && overlayView != null) {
+                // 弹着的时候翻到了新的一单，从现在重新算。
+                val next = if (question == null) currentPage() else null
+                val shown = shownPage
+                if (next != null && shown != null && next.expected && !next.id.same(shown.id) &&
+                    !resting.covers(next.id, System.currentTimeMillis()) &&
+                    PageRules.find(this, next.pkg, next.activity, next.rows)?.mute != true
+                ) {
+                    shownPage = next
+                    return@Runnable scheduleAutoHide()
+                }
                 if (question == null) rest(listOfNotNull(shownPage), REST_MS)
                 hideOverlay()
             }
@@ -888,7 +905,7 @@ open class AutoBillAccessibilityService : AccessibilityService() {
         diagEventCount++
 
         // 已经开始截屏、或上一次还在记，悬浮条保持现在的样子，跨页面、跨应用都在。
-        if (busy) return
+        if (busy && holding) return
 
         if (event.eventType == AccessibilityEvent.TYPE_WINDOW_STATE_CHANGED) {
             suppressUntilPageChange = false
@@ -923,19 +940,19 @@ open class AutoBillAccessibilityService : AccessibilityService() {
             diagTextLength = 0
             diagMatchedKeyword = "（始终显示）"
             diagHasMoney = false
-            if (suppressUntilPageChange || overlayView != null) return
+            if (suppressUntilPageChange || holding) return
             // 已经切走的应用还会发来几条消息，别又弹出来。
             if (activePackage()?.let { it != pkg } == true) return
             diagShown = true
             shownPage = null
             shownPkg = pkg
-            showOverlay()
+            showIdle()
             return
         }
 
         // 悬浮条已经在屏幕上：不用再重复读页面、跑 OCR 了。
         // 悬浮条按「自动收起」或「截屏确认 / 取消」结束后，才重新开始判断。
-        if (overlayView != null) {
+        if (holding) {
             diagShown = question == null
             return
         }
@@ -945,7 +962,7 @@ open class AutoBillAccessibilityService : AccessibilityService() {
                 lastEvaluateAt = System.currentTimeMillis()
                 evaluatePage(pkg)
                 // 切换动画里读到的可能还是上一页；内容不变的页面之后不会再有消息，所以稳定下来再看一次。
-                if (overlayView == null && !isOcrOnly(this)) scheduleEvaluate(pkg)
+                if (!holding && !isOcrOnly(this)) scheduleEvaluate(pkg)
             }
             AccessibilityEvent.TYPE_WINDOW_CONTENT_CHANGED,
             AccessibilityEvent.TYPE_WINDOWS_CHANGED,
@@ -971,7 +988,7 @@ open class AutoBillAccessibilityService : AccessibilityService() {
         evaluateRunnable?.let { mainHandler.removeCallbacks(it) }
         val runnable = Runnable {
             evaluateRunnable = null
-            if (!isCaptureEnabled(this) || busy) return@Runnable
+            if (!isCaptureEnabled(this) || holding) return@Runnable
             lastEvaluateAt = System.currentTimeMillis()
             evaluatePage(pkg)
         }
@@ -1046,7 +1063,7 @@ open class AutoBillAccessibilityService : AccessibilityService() {
 
     private fun evaluatePage(pkg: String) {
         // 悬浮条已经弹出（或已截到图）时不再重复判断；已排队的延迟任务也在这一步拦下。
-        if (overlayView != null || busy) return
+        if (holding) return
         val evalStartedAt = android.os.SystemClock.uptimeMillis()
         val activity = currentPageActivity
 
@@ -1098,9 +1115,8 @@ open class AutoBillAccessibilityService : AccessibilityService() {
         ocrScheduleRunnable?.let { mainHandler.removeCallbacks(it) }
         val runnable = Runnable {
             ocrScheduleRunnable = null
-            if (!isCaptureEnabled(this) || busy || ocrInFlight) return@Runnable
-            // 悬浮条已弹出就不再兜底 OCR，避免重复截屏识别。
-            if (overlayView != null) return@Runnable
+            // 悬浮条已弹出就不再兜底 OCR，避免重复截屏识别；结果上写着金额和店名，也别认成账单。
+            if (!isCaptureEnabled(this) || holding || job?.expanded == true || ocrInFlight) return@Runnable
             if (!isOcrOnly(this)) {
                 val activePkg = try {
                     rootInActiveWindow?.packageName?.toString()
@@ -1309,7 +1325,7 @@ open class AutoBillAccessibilityService : AccessibilityService() {
         if (show && !rests) {
             shownPage = page
             shownPkg = pkg
-            showOverlay()
+            showIdle()
         } else if (!show && text.length >= OCR_MAX_TEXT_LENGTH) {
             // 已经显示出来的悬浮条换页面不消失，只在自动隐藏/截屏确认后收起。
             suppressUntilPageChange = false
@@ -1754,9 +1770,17 @@ open class AutoBillAccessibilityService : AccessibilityService() {
         val runnable = Runnable {
             setJob(change)
             showJob()
+            lookForNext()
         }
         jobRunnable = runnable
         mainHandler.postDelayed(runnable, after)
+    }
+
+    /** 换成能截图的团子；上一笔的结果还在的话让位。 */
+    private fun showIdle() {
+        if (holding) return
+        setJob(null)
+        showOrRender()
     }
 
     private fun showOrRender() = if (overlayView == null) showOverlay() else renderOverlay()
@@ -1781,6 +1805,14 @@ open class AutoBillAccessibilityService : AccessibilityService() {
         // App 开着时，它自己会提示。
         setJob(if (appVisible) null else next)
         showJob()
+        mainHandler.postDelayed(::lookForNext, NEXT_BILL_MS)
+    }
+
+    /** 记的时候可能已经翻到下一单了，那时没理页面的消息，补看一次。 */
+    private fun lookForNext() {
+        if (job == null || holding) return
+        val pkg = activePackage() ?: return
+        if (watched(pkg)) scheduleEvaluate(pkg)
     }
 
     private fun onAppVisibleChanged() {

@@ -1,5 +1,5 @@
-import '../../data/database/tables.dart';
-import '../../data/repositories/models.dart';
+import '../data/database/tables.dart';
+import '../data/repositories/models.dart';
 
 /// 退款要挂到哪笔账单：把最可能的几笔挑出来放前面，其余照原来的先后。
 ///
@@ -11,15 +11,15 @@ import '../../data/repositories/models.dart';
   DateTime? at,
 }) {
   final latest = at == null ? null : DateTime(at.year, at.month, at.day + 1);
-  final keys = {for (final n in names) ..._pieces(n)};
   final scored = <(int, int, BillListItem)>[];
   final others = <BillListItem>[];
   for (final (i, it) in items.indexed) {
     final b = it.bill;
     if (b.type != BillType.expense || it.netAmountCents < amountCents) continue;
     if (latest != null && !b.occurredAt.isBefore(latest)) continue;
-    final text = _plain('${b.title}\n${b.merchant}\n${b.note}');
-    final score = (b.amount == amountCents ? 1 : 0) + (keys.any(text.contains) ? 2 : 0);
+    final score =
+        (b.amount == amountCents ? 1 : 0) +
+        (sharesName(names, '${b.title}\n${b.merchant}\n${b.note}') ? 2 : 0);
     score == 0 ? others.add(it) : scored.add((score, i, it));
   }
   scored.sort((a, b) => a.$1 == b.$1 ? a.$2.compareTo(b.$2) : b.$1.compareTo(a.$1));
@@ -29,6 +29,12 @@ import '../../data/repositories/models.dart';
     likely: [for (final s in likely) s.$3],
     others: rest.isEmpty ? others : ([for (final s in rest) s.$3, ...others]..sort((a, b) => b.bill.occurredAt.compareTo(a.bill.occurredAt))),
   );
+}
+
+/// [names] 里有没有哪一段出现在 [text] 里。
+bool sharesName(List<String> names, String text) {
+  final plain = _plain(text);
+  return {for (final n in names) ..._pieces(n)}.any(plain.contains);
 }
 
 String _plain(String s) => s.toLowerCase().replaceAll(RegExp(r'[ ·・()（）【】\[\]]'), '');

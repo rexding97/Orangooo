@@ -303,7 +303,7 @@ void main() {
     await tester.pumpWidget(UncontrolledProviderScope(container: container, child: const ChengtuanApp()));
     await _settle(tester);
 
-    await tester.tap(_key('ai-parked'));
+    await tester.tap(_key('ai-pending'));
     await _settle(tester);
     await _until(tester, () => find.descendant(of: _key('amount-review'), matching: find.byType(AspectRatio)).evaluate().length == 2);
     await _shoot(tester, 'review');
@@ -320,7 +320,7 @@ void main() {
     final router = container.read(appRouterProvider);
     router.go(AppRoutes.home);
     await _settle(tester);
-    // 收起「已导入」的提示条。
+    // 收起「记好了」的提示条。
     for (final e in find.byType(SnackBar).evaluate().toList()) {
       ScaffoldMessenger.of(e).clearSnackBars();
     }

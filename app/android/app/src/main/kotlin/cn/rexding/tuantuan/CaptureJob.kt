@@ -35,6 +35,10 @@ class CaptureJob(
         }
     }
 
+    /** 不用一直占着团子：记好了的随时能让位，要处理的等收成小图标以后。 */
+    val settled: Boolean
+        get() = state == State.READY || (state == State.ATTENTION && !expanded)
+
     fun collapsed() = CaptureJob(state, title, ticket, expanded = false)
 }
 

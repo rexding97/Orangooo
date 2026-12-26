@@ -645,6 +645,7 @@ void main() {
     test('每个路由要么能打开，要么写明为什么不用', () {
       const skipped = {
         AppRoutes.assistant: '就是对话页自己',
+        AppRoutes.pending: '用 app.run 的 pending.open，写法跟着 app.get 的 pending 给',
         AppRoutes.billRefund: '加退款用 refund.add',
         AppRoutes.settingsAccountDetail: '账户 + account',
         AppRoutes.settingsTagDetail: '标签 + tag',

@@ -110,3 +110,37 @@ func TestImportCategoryPresetMergesByName(t *testing.T) {
 		t.Fatalf("second import should be a no-op: %+v", again)
 	}
 }
+
+func TestImportCategoryPresetIncome(t *testing.T) {
+	st := newTestStore(t)
+	_, ledger := mustAddUser(t, st, "demo", "Demo", "home", "pw-123456")
+	pushCategory(t, st, ledger, "e-other", "", "其他", "builtin", 5)
+	dir := writePresetDir(t)
+	write := func(preset string) {
+		if err := os.WriteFile(filepath.Join(dir, "preset.json"), []byte(preset), 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	write(`{"groups":[{"kind":"income","name":"其他","icon":"g1.png"}]}`)
+	stats, err := st.ImportCategoryPreset("demo", dir, false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	// 支出里的同名分类不能动。
+	if stats.GroupsCreated != 1 || stats.IconsUpdated != 0 {
+		t.Fatalf("stats: %+v", stats)
+	}
+	// 大类不写图标：只给它下面加小类，大类自己不变。
+	write(`{"groups":[{"kind":"income","name":"其他","children":[{"name":"零花钱","icon":"g2.png"}]}]}`)
+	stats, err = st.ImportCategoryPreset("demo", dir, false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if stats.GroupsCreated != 0 || stats.ChildrenCreated != 1 || stats.IconsUpdated != 0 {
+		t.Fatalf("stats: %+v", stats)
+	}
+	write(`{"groups":[{"kind":"income","name":"没有的"}]}`)
+	if _, err := st.ImportCategoryPreset("demo", dir, false); err == nil {
+		t.Fatal("new category without icon must fail")
+	}
+}

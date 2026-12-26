@@ -236,6 +236,7 @@ class AddBillPage extends ConsumerStatefulWidget {
     this.copyBillId,
     this.prefill,
     this.onCreated,
+    this.onTrash,
     this.draft,
   });
 
@@ -252,6 +253,9 @@ class AddBillPage extends ConsumerStatefulWidget {
 
   /// 新建账单保存成功后回调账单 id（AI 助手据此把草稿标成「已保存」）。
   final void Function(int billId)? onCreated;
+
+  /// 要移到回收站的原图；给了就由打开这一页的地方去做，它自己也要跟着关掉时用。
+  final void Function(Iterable<int> ids)? onTrash;
 
   @override
   ConsumerState<AddBillPage> createState() => _AddBillPageState();
@@ -316,6 +320,7 @@ class _AddBillPageState extends ConsumerState<AddBillPage> {
     final prefs = ref.read(sharedPreferencesProvider);
     final ids = TrashOriginals.pick(prefs, _originals, _trashOriginals);
     navigator.pop(true);
+    if (widget.onTrash case final later?) return later(ids);
     unawaited(trashOriginals(gallery, navigator, prefs, ids));
   }
 

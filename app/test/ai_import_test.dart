@@ -1401,6 +1401,26 @@ void main() {
     expect(await h.db.select(h.db.bills).get(), hasLength(3));
   });
 
+  testWidgets('单笔记好后头一次删截图：识别页关掉了才问，点了去打开就删', (tester) async {
+    final gallery = _FakeGallery([11])..silent = SilentTrash.off;
+    final h = await _pumpAiApp(tester, demoImages: const [1], gallery: gallery, response: shots([[0]]));
+    await TrashOriginals.setByDefault(h.container.read(sharedPreferencesProvider), true);
+    await tester.tap(find.byKey(const ValueKey('home-ai-button')));
+    await _waitAddBill(tester);
+    await _tapAddBillSave(tester);
+    final go = find.byKey(const ValueKey('silent-trash-go'));
+    await _pumpUntil(tester, () => go.evaluate().isNotEmpty);
+    await tester.pumpAndSettle();
+    expect(find.byType(AiImportPage), findsNothing);
+    await tester.tap(go);
+    await _pumpUntil(tester, () => gallery.trashed.isNotEmpty);
+    await tester.pumpAndSettle();
+    expect(go, findsNothing);
+    expect(gallery.trashed, [
+      [11],
+    ]);
+  });
+
   testWidgets('相册原图：不知道是相册里哪一张时没有这个选项', (tester) async {
     await _pumpAiApp(tester, demoImages: const [1, 2], gallery: _FakeGallery([0, 0]), response: shots([[0], [1]]));
     await tester.tap(find.byKey(const ValueKey('home-ai-button')));

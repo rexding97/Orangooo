@@ -182,6 +182,8 @@ const _notActions = {
   'takeOpenCapture', 'returnToPreviousApp', 'reportCapture',
   // 撤销刚做的
   'restoreAttachment', 'restoreBills',
+  // 打开「系统截图后问我」、头一次删截图时顺带问的那一句
+  'offerSilent',
   // 记完账顺带学的、看过就算的
   'markNoticesRead', 'markUpdateSeen', 'skipNewer',
   'learnFromSavedBillId', 'record', 'markConflictsSeen',

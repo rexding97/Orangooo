@@ -160,6 +160,8 @@ class BlobExchange {
       final digest = await partial.digest();
       final have = digest == null ? 0 : await partial.length();
       if (_closed) return _Outcome.failed;
+      // 先记下再发：对方可能回得比发送返回还快。
+      download.requestedOffset = have;
       await _channel.sendJson({
         'type': 'blob_get',
         'sha256': key.sha256,
@@ -167,7 +169,6 @@ class BlobExchange {
         'offset': have,
         'digest': ?digest,
       });
-      download.requestedOffset = have;
       _watch(download);
       return await download.result.future;
     } on P2pException {

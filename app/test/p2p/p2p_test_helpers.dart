@@ -92,6 +92,9 @@ class MemoryLink implements PeerLink {
   int? cutAfter;
   int bytesSent = 0;
 
+  /// 对方已经收到，但这边的发送过一会儿才返回：对方回得比发送返回还快。
+  Duration? returnsLate;
+
   @override
   final String remoteDeviceId;
   @override
@@ -115,6 +118,7 @@ class MemoryLink implements PeerLink {
     sent.add(message);
     bytesSent += message.length;
     _other._inbox.add(message);
+    if (returnsLate case final late?) await Future<void>.delayed(late);
   }
 
   /// 绕过上限和分帧，直接塞给对方。

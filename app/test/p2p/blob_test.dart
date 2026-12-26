@@ -151,6 +151,21 @@ void main() {
     expect(partial.existsSync(), isFalse);
   });
 
+  test('续传时对方回得比发送返回还快：照样接着传', () async {
+    final [a, b] = await family(2);
+    final pa = Photos('a'), pb = Photos('b');
+    final id = pa.add(1);
+    pb.attachments.addAll(pa.attachments);
+    pb.put(pb.thumb(id), image(1001, 100));
+    pb.put(pb.file('p2p_partial/original-$id.part'),
+        pa.original(id).readAsBytesSync().sublist(0, 50000));
+    pb.put(pb.file('p2p_partial/original-$id.digest'), id.codeUnits);
+    final (_, rb) = await run(a, pa, b, pb,
+        tweak: (_, lb) => lb.returnsLate = const Duration(milliseconds: 100));
+    expect((rb.synced, rb.error), (true, null));
+    expect(pb.original(id).readAsBytesSync(), pa.original(id).readAsBytesSync());
+  });
+
   test('残片坏了：发现摘要不对，丢掉重来一次', () async {
     final [a, b] = await family(2);
     final pa = Photos('a'), pb = Photos('b');

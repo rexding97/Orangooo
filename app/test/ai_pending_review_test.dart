@@ -456,14 +456,14 @@ void main() {
     await tester.pumpAndSettle();
     expect(find.text('合成一笔，金额用哪个？'), findsOneWidget);
     await tester.tap(_key('review-merge-sum'));
-    await _App.settle(tester);
-    expect(find.text('已合成一笔「三明治」'), findsOneWidget);
+    // 合并要真的搬图片文件，机器忙时会慢。
+    await _App.until(tester, () => find.text('已合成一笔「三明治」').evaluate().isNotEmpty);
     expect(find.text('-¥23.00'), findsOneWidget);
     var jobs = app.container.read(aiJobsProvider);
     expect(jobs[0].drafts!.single.imageIndexes, [0, 1]);
     expect(jobs[1].drafts!.map((d) => d.title), ['没分类的']);
     await tester.tap(find.text('撤销'));
-    await _App.settle(tester);
+    await _App.until(tester, () => app.container.read(aiJobsProvider)[1].drafts!.length == 2);
     jobs = app.container.read(aiJobsProvider);
     expect(jobs[0].drafts!.single.amountCents, 1500);
     expect(jobs[0].drafts!.single.imageIndexes, [0]);

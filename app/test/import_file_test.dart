@@ -148,6 +148,15 @@ void main() {
     expect(gbk.tables.single.rows, [['金额']]);
     await expectLater(open([0xbd, 0xf0]), fails('编码'));
     await expectLater(open(utf8.encode('%PDF-1.7')), fails('PDF'));
+    // 图片不能当成 GBK 文字读，读出来是一篇乱码。
+    for (final head in [
+      [0xff, 0xd8, 0xff, 0xe0],
+      [0x89, 0x50, 0x4e, 0x47],
+      [...utf8.encode('RIFF'), 1, 2, 3, 4, ...utf8.encode('WEBP')],
+      [0, 0, 0, 24, ...utf8.encode('ftypheic')],
+    ]) {
+      await expectLater(open([...head, 0xbd, 0xf0], legacy: (_) async => '乱码'), fails('图片'));
+    }
     await expectLater(open([]), fails('空的'));
   });
 

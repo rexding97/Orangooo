@@ -82,6 +82,27 @@ class FakeSyncBackend {
   int pullCalls = 0;
   int blobPutCalls = 0;
 
+  /// 数据库代号；[restore] 之后会换，和真服务器从备份恢复一样。
+  String epoch = 'epoch-1';
+
+  /// 下一次推送在服务端收下之前先跑一遍，模拟「上传途中又改了账」。
+  Future<void> Function()? duringPush;
+
+  /// 一页最多给几条；第几次拉取时断网。
+  int? pageLimit;
+  int? failPullAt;
+
+  (int, Map<String, FakeStoredRecord>) snapshot() =>
+      (seq, {for (final e in records.entries) e.key: FakeStoredRecord(e.value.record, e.value.seq)});
+
+  void restore((int, Map<String, FakeStoredRecord>) from) {
+    seq = from.$1;
+    records
+      ..clear()
+      ..addAll(from.$2);
+    epoch = '$epoch+restored';
+  }
+
   /// 公开服务的说明和额度；默认没有。
   ServerPlan plan = ServerPlan.none;
 
@@ -184,6 +205,8 @@ class FakeSyncBackend {
       }
       var cmp = record.updatedAt.compareTo(existing.record.updatedAt);
       if (cmp == 0) cmp = record.deviceId.compareTo(existing.record.deviceId);
+      // 时间只到秒：同一台设备同一秒里的下一次修改靠 rev 分先后。
+      if (cmp == 0) cmp = record.rev > existing.record.rev ? 1 : 0;
       if (cmp > 0) {
         records[record.uuid] = FakeStoredRecord(record, ++seq);
         accepted.add(record.uuid);
@@ -206,7 +229,8 @@ class FakeSyncBackend {
     pullCalls++;
     final entries = records.values.where((e) => e.seq > since).toList()
       ..sort((a, b) => a.seq.compareTo(b.seq));
-    final page = entries.take(limit).toList();
+    if (pullCalls == failPullAt) throw const SyncOfflineException('断网');
+    final page = entries.take(pageLimit ?? limit).toList();
     final hasMore = entries.length > page.length;
     final nextSince = page.isEmpty ? since : page.last.seq;
     return PullResult(
@@ -216,6 +240,7 @@ class FakeSyncBackend {
       ],
       nextSince: nextSince,
       hasMore: hasMore,
+      epoch: epoch,
     );
   }
 
@@ -362,6 +387,9 @@ class FakeSyncApiClient implements SyncApiClient {
     required List<SyncRecord> records,
   }) async {
     _requireUser();
+    final during = backend.duringPush;
+    backend.duringPush = null;
+    await during?.call();
     return backend.push(records);
   }
 
@@ -622,4 +650,13 @@ Future<int> addTestBill(
 
 extension on Category {
   String get readKindName => kind.name;
+}
+
+/// 同步到停下来为止（拉到新东西、还有待推送时它会自己接着跑一轮）。
+Future<void> syncUntilIdle(TestDevice device) async {
+  await device.service.syncNow();
+  for (var i = 0; device.service.syncing; i++) {
+    if (i == 500) throw StateError('同步停不下来');
+    await Future<void>.delayed(const Duration(milliseconds: 10));
+  }
 }

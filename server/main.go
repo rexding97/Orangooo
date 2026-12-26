@@ -145,6 +145,7 @@ func cmdServe(args []string, dataDir string) error {
 	addr := fs.String("addr", defaultListenAddr(), "listen address")
 	aiEnv := fs.String("ai-env", defaultAIEnvPath(), "path to ai.env (DEEPSEEK_API_KEY, DEEPSEEK_BASE_URL, DEEPSEEK_MODEL)")
 	planFile := fs.String("plan", os.Getenv("LEDGERD_PLAN_FILE"), "path to plan.json (user tiers and quotas); empty means no limits")
+	closed := fs.Bool("closed-registration", os.Getenv("LEDGERD_CLOSED_REGISTRATION") == "1", "reject self-registration; create accounts with `user add`")
 	if err := fs.Parse(args); err != nil {
 		return err
 	}
@@ -188,9 +189,13 @@ func cmdServe(args []string, dataDir string) error {
 	} else {
 		aiService = newAIService(aiCfg, nil, nil)
 	}
+	var opts []apiOption
+	if *closed {
+		opts = append(opts, withClosedRegistration())
+	}
 	srv := &http.Server{
 		Addr:              *addr,
-		Handler:           newAPIHandlerWithPlan(store, logger, aiService, plan),
+		Handler:           newAPIHandlerWithPlan(store, logger, aiService, plan, opts...),
 		ReadHeaderTimeout: 10 * time.Second,
 	}
 	errCh := make(chan error, 1)
@@ -630,6 +635,14 @@ func cmdRestore(args []string, dataDir string) error {
 		}
 	}
 	cleanupTmp = false
+	restored, err := openStore(absData)
+	if err != nil {
+		return fmt.Errorf("open restored database: %w", err)
+	}
+	defer restored.Close()
+	if err := restored.NewEpoch(); err != nil {
+		return fmt.Errorf("mark database as restored: %w", err)
+	}
 	fmt.Printf("restore complete: %s\n", dbPath)
 	return nil
 }

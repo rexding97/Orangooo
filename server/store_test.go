@@ -83,8 +83,8 @@ func TestLWWConflictResolution(t *testing.T) {
 		t.Fatalf("server_seq changed after rejected push: %d", res.ServerSeq)
 	}
 
-	// Same updated_at and same device_id is an idempotent duplicate.
-	duplicate := mustNormalize(t, mustRecord("bills", "bill-1", 99, "2026-12-18T12:00:00.000Z", "dev-a", nil, map[string]any{"amount": 1}), "dev-a")
+	// Same updated_at, device_id and rev is an idempotent duplicate (a retried push).
+	duplicate := mustNormalize(t, mustRecord("bills", "bill-1", 1, "2026-12-18T12:00:00.000Z", "dev-a", nil, map[string]any{"amount": 1}), "dev-a")
 	res, err = st.Push(ledger.ID, []Record{duplicate})
 	if err != nil {
 		t.Fatalf("push duplicate: %v", err)

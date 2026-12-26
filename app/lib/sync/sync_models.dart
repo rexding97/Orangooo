@@ -194,11 +194,15 @@ class PullResult {
     required this.records,
     required this.nextSince,
     required this.hasMore,
+    this.epoch = '',
   });
 
   final List<PulledRecord> records;
   final int nextSince;
   final bool hasMore;
+
+  /// 服务器数据库的代号：从备份恢复后会换。空串是旧版服务器。
+  final String epoch;
 
   factory PullResult.fromJson(Map<String, dynamic> json) => PullResult(
         records: [
@@ -208,6 +212,7 @@ class PullResult {
         ],
         nextSince: (json['next_since'] as num?)?.toInt() ?? 0,
         hasMore: json['has_more'] == true,
+        epoch: json['epoch'] as String? ?? '',
       );
 }
 

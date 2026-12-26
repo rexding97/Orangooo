@@ -556,7 +556,7 @@ class _Batch {
         return _defer(remote, '${parent.$1}|${parent.$2}');
       }
       if (!result.version.deleted) {
-        final rival = await _uniqueRival(content);
+        final rival = await _engine.uniqueRival(content);
         if (rival != null) {
           // 对方可能先改了那一条再建这一条，只是还没传到。等这轮收完再裁决。
           if (!finalRound) return _defer(remote, DriftVersionStore._waitUnique);
@@ -596,30 +596,6 @@ class _Batch {
       (await store._query('SELECT 1 FROM ${key.$1} WHERE uuid = ?', [key.$2])).isNotEmpty;
 
   // --- 唯一约束 --------------------------------------------------------------
-
-  /// 数据库只允许同一分类同一周期有一条预算、同一规则同一期有一笔账。
-  Future<String?> _uniqueRival(SyncRecord r) async {
-    final d = r.data;
-    final List<Map<String, dynamic>> rows;
-    if (r.table == 'budgets') {
-      rows = await store._query(
-        'SELECT b.uuid FROM budgets b LEFT JOIN categories c ON c.id = b.category_id '
-        "WHERE b.deleted_at IS NULL AND b.uuid <> ? AND b.period = ? AND COALESCE(c.uuid, '') = ?",
-        [r.uuid, d['period'] as String, (d['category_uuid'] ?? '') as String],
-      );
-    } else if (r.table == 'bills' &&
-        d['recurring_rule_uuid'] != null &&
-        d['recurring_occurrence'] != null) {
-      rows = await store._query(
-        'SELECT b.uuid FROM bills b JOIN recurring_rules r ON r.id = b.recurring_rule_id '
-        'WHERE b.deleted_at IS NULL AND b.uuid <> ? AND r.uuid = ? AND b.recurring_occurrence = ?',
-        [r.uuid, d['recurring_rule_uuid'] as String, d['recurring_occurrence'] as String],
-      );
-    } else {
-      return null;
-    }
-    return rows.isEmpty ? null : rows.first['uuid'] as String;
-  }
 
   /// 留编号小的一条，每台设备各自裁决结果都一样；另一条作为一次新的删除传出去。
   Future<VersionedRecord> _settle(VersionedRecord incoming, String rivalUuid) async {

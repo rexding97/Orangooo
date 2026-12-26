@@ -160,7 +160,8 @@ func openStore(dataDir string) (*Store, error) {
 		"PRAGMA journal_mode=WAL",
 		"PRAGMA busy_timeout=5000",
 		"PRAGMA foreign_keys=ON",
-		"PRAGMA synchronous=NORMAL",
+		// FULL：掉电也不丢已经答复过手机的写入，否则手机的游标会跑到服务器前面。
+		"PRAGMA synchronous=FULL",
 	} {
 		if _, err := db.Exec(pragma); err != nil {
 			db.Close()
@@ -311,10 +312,15 @@ func (s *Store) initSchema() error {
 			first_day TEXT NOT NULL
 		)`,
 	}
+	// v9：数据库代号。
+	v9 := []string{
+		`CREATE TABLE IF NOT EXISTS server_meta (key TEXT PRIMARY KEY, value TEXT NOT NULL)`,
+		`INSERT OR IGNORE INTO server_meta (key, value) VALUES ('epoch', lower(hex(randomblob(16))))`,
+	}
 	for _, m := range []struct {
 		version int
 		stmts   []string
-	}{{1, baseline}, {2, v2}, {3, v3}, {4, v4}, {5, v5}, {6, v6}, {7, v7}, {8, v8}} {
+	}{{1, baseline}, {2, v2}, {3, v3}, {4, v4}, {5, v5}, {6, v6}, {7, v7}, {8, v8}, {9, v9}} {
 		if err := s.applyMigration(m.version, m.stmts); err != nil {
 			return err
 		}
@@ -345,6 +351,19 @@ func (s *Store) applyMigration(version int, stmts []string) error {
 		return fmt.Errorf("record schema migration %d: %w", version, err)
 	}
 	return tx.Commit()
+}
+
+// Epoch 返回数据库代号；读不出来返回空串，手机就当服务器没有这个功能。
+func (s *Store) Epoch() string {
+	var v string
+	_ = s.db.QueryRow(`SELECT value FROM server_meta WHERE key = 'epoch'`).Scan(&v)
+	return v
+}
+
+// NewEpoch 换一个代号。从备份恢复后调用：序号倒退了，手机要从头对一遍。
+func (s *Store) NewEpoch() error {
+	_, err := s.db.Exec(`UPDATE server_meta SET value = lower(hex(randomblob(16))) WHERE key = 'epoch'`)
+	return err
 }
 
 func nowISO() string {

@@ -36,6 +36,8 @@ type api struct {
 	joinLimiter     *attemptLimiter
 	passwordLimiter *attemptLimiter
 	trialLimiter    *attemptLimiter
+	// closedRegistration 为 true 时不接受注册，账号只能用 `ledgerd user add` 建。
+	closedRegistration bool
 	// 以下只在有等级文件时用。
 	aiGate     *aiGate
 	trialSlots chan struct{}
@@ -50,8 +52,15 @@ func newAPIHandlerWithAI(store *Store, logger *log.Logger, ai *AIService) http.H
 	return newAPIHandlerWithPlan(store, logger, ai, nil)
 }
 
+// apiOption 是启动参数里和等级无关的开关。
+type apiOption func(*api)
+
+func withClosedRegistration() apiOption {
+	return func(a *api) { a.closedRegistration = true }
+}
+
 // plan 为 nil 表示不分等级、没有额度（自己家里用的服务）。
-func newAPIHandlerWithPlan(store *Store, logger *log.Logger, ai *AIService, plan *Plan) http.Handler {
+func newAPIHandlerWithPlan(store *Store, logger *log.Logger, ai *AIService, plan *Plan, opts ...apiOption) http.Handler {
 	if logger == nil {
 		logger = log.New(io.Discard, "", 0)
 	}
@@ -64,6 +73,9 @@ func newAPIHandlerWithPlan(store *Store, logger *log.Logger, ai *AIService, plan
 		registerLimiter: newAttemptLimiter(60, time.Hour),
 		joinLimiter:     newAttemptLimiter(60, 10*time.Minute),
 		passwordLimiter: newAttemptLimiter(10, 10*time.Minute),
+	}
+	for _, opt := range opts {
+		opt(a)
 	}
 	if plan != nil {
 		// 对陌生人开放注册的服务，同一个来源一小时最多注册 10 个账号。
@@ -367,6 +379,7 @@ func (a *api) handlePull(w http.ResponseWriter, r *http.Request) {
 		Records:   records,
 		NextSince: nextSince,
 		HasMore:   hasMore,
+		Epoch:     a.store.Epoch(),
 	})
 }
 

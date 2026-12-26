@@ -74,8 +74,9 @@
 
 服务端逐条处理，规则 **记录级 LWW**：
 - 服务端没有该 uuid → 接受。
-- 有 → 比较 `(updated_at, device_id)` 字典序，新的赢；相等视为重复，幂等接受。
-- 输了的记录不报错，在响应 `rejected` 里返回服务端当前版本，客户端直接用它覆盖本地。
+- 有 → 比较 `(updated_at, device_id)` 字典序，新的赢；两者都相等时 `rev` 更大的赢（时间只到秒，同一秒里可能改两次）；其余视为重复，幂等接受。
+- 输了的记录不报错，在响应 `rejected` 里返回服务端当前版本，客户端用它覆盖本地。
+- 客户端只让「推送之后没再改过」的记录出队；推送期间又改过的留到下一轮，也不让收到的旧版本盖掉。
 
 响应：`200 {accepted:[uuid…], rejected:[record…], server_seq: 1234}`
 
@@ -83,10 +84,12 @@
 
 ### 3.4 拉取
 
-`GET /v1/sync/pull?since=<seq>&limit=500` → `200 {records:[record+seq…], next_since, has_more}`
+`GET /v1/sync/pull?since=<seq>&limit=500` → `200 {records:[record+seq…], next_since, has_more, epoch}`
 
 - 按 seq 升序返回 `seq > since` 的记录，**包括本设备自己推上去的**（客户端按 uuid 幂等覆盖即可）。
-- 客户端持久化 `next_since`；`has_more=true` 就继续拉。
+- 客户端持久化 `next_since`（和还缺依赖的暂存记录在同一个事务里）；`has_more=true` 就继续拉。
+- `epoch` 是服务端数据库的代号，`ledgerd restore` 之后会换。客户端发现它变了，就从 `since=0` 重拉，并把本机全部记录重新排队推送（新旧仍按上面的规则裁决）。手工拷贝数据库文件不会换代号，恢复请用 `ledgerd restore`。
+- 撞上唯一约束（同一分类同一周期的预算、同一规则同一期的账单）时，留 `uuid` 小的那条，另一条当作删除推上去，和设备直连一致。
 - 客户端应用顺序：先按表依赖排序再落库：ledgers → members → categories（先一级后二级）→ tags → bills → bill_tags → refunds → attachments。引用的 uuid 本地还不存在时，把该记录暂存、本批结束再试一次。
 
 ### 3.5 一次完整同步

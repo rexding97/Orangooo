@@ -123,6 +123,7 @@ ledgerd --data ./data user delete --username alice --confirm alice   # 注销，
 - 一个账号默认属于一个当前账本；App 内可以创建/切换账本，或生成邀请码邀请另一半加入。
 - 登录 token 每个设备一个，可单独吊销；重新登录同一 `device_id` 会轮换 token。
 - 邀请码默认 7 天有效；请只发给可信任的人；发现泄露后让对方退出并在服务端吊销 token。
+- 不带等级文件时，任何能访问到服务器的人都可以注册。账号建齐以后，启动时加 `--closed-registration`（或环境变量 `LEDGERD_CLOSED_REGISTRATION=1`）关掉注册；之后要加人用 `ledgerd user add`。
 - 登录、注册、邀请码接口有基础内存限流（重启服务后重置）；如果部署在反向代理后，请确保代理正确传递客户端 IP（`X-Forwarded-For`）。
 
 ## 对外开放：用户等级和额度

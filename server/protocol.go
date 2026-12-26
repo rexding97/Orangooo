@@ -82,6 +82,8 @@ type PullResponse struct {
 	Records   []PulledRecord `json:"records"`
 	NextSince int64          `json:"next_since"`
 	HasMore   bool           `json:"has_more"`
+	// Epoch 是数据库的代号，从备份恢复后会换，手机据此从头对一遍。
+	Epoch string `json:"epoch,omitempty"`
 }
 
 type LoginRequest struct {
@@ -254,6 +256,10 @@ func compareRecords(existing, incoming Record) int {
 			return 1
 		}
 		return -1
+	}
+	// 时间只到秒：同一台设备同一秒里又改了一次，靠版本号分先后，不能当成重复丢掉。
+	if incoming.Rev > existing.Rev {
+		return 1
 	}
 	return 0
 }

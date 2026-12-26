@@ -86,4 +86,11 @@ class SystemShotsTest {
         assertEquals("橙子小店", BillPage.heading(listOf("9:41", "橙子小店", "¥12.00")))
         assertEquals("", BillPage.heading(listOf("12.00")))
     }
+
+    @Test
+    fun `替掉的截图编号写进文件名`() {
+        assertEquals("share_1_0_s43-42.png", GalleryImages.nameWith("share_1_0_s43.png", listOf(42L)))
+        assertEquals("share_1_0_s43.png", GalleryImages.nameWith("share_1_0_s43.png", emptyList()))
+        assertEquals("cap_1.png", GalleryImages.nameWith("cap_1.png", listOf(42L)))
+    }
 }

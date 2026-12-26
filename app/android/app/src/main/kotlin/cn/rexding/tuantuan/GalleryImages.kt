@@ -75,12 +75,16 @@ object GalleryImages {
         }
     }
 
-    /** 打不开、太大或不是图片的返回 null。 */
-    fun copy(context: Context, uri: Uri, index: Int): String? {
+    /** 系统截图替掉了同一页先截的那几张：把它们的编号也写进文件名（`…_s43-42.png`），记好后一起移走。 */
+    fun nameWith(name: String, also: Collection<Long>): String =
+        if (also.isEmpty()) name else name.replace(Regex("""(_s\d+)(?=\.\w+$)"""), "$1-" + also.joinToString("-"))
+
+    /** [shot] 是系统截图，编号前面写 s，别的写 m。打不开、太大或不是图片的返回 null。 */
+    fun copy(context: Context, uri: Uri, index: Int, shot: Boolean = false): String? {
         val dir = File(context.cacheDir, DIR).apply { mkdirs() }
         val old = System.currentTimeMillis() - KEEP_MS
         dir.listFiles()?.filter { it.lastModified() < old }?.forEach { it.delete() }
-        val original = if (canTrash) mediaId(uri)?.let { "_m$it" }.orEmpty() else ""
+        val original = if (canTrash) mediaId(uri)?.let { (if (shot) "_s" else "_m") + it }.orEmpty() else ""
         val file = File(dir, "share_${System.currentTimeMillis()}_$index$original")
         return try {
             val input = context.contentResolver.openInputStream(uri) ?: return null

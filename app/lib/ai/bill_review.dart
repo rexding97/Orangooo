@@ -4,6 +4,7 @@ import 'package:flutter/foundation.dart' show listEquals;
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:path/path.dart' as p;
 
+import '../core/services/gallery_service.dart';
 import '../core/utils/money.dart';
 import '../data/database/app_database.dart';
 import '../data/database/tables.dart';
@@ -82,7 +83,7 @@ class ReviewSaved {
   final int held;
 
   /// 记下的这些图在手机相册里的编号。
-  final Set<int> originals;
+  final Set<OriginalImage> originals;
 
   /// 把这次记的删掉，账单回到待核对。
   final Future<void> Function() undo;
@@ -280,7 +281,7 @@ class BillReview {
   }
 
   /// 记下以后可以移到相册回收站的原图；留着没记的还在用的不算。
-  Set<int> originalsOf(Iterable<ReviewEntry> saved) {
+  Set<OriginalImage> originalsOf(Iterable<ReviewEntry> saved) {
     final done = saved.toList();
     final drafts = {for (final e in done) e.draft};
     return {
@@ -401,7 +402,7 @@ class BillReview {
     for (final e in others) {
       images[e.draft] = e.job == main.job
           ? e.draft.imageIndexes
-          : await _jobs.addImages(main.job, e.imagePaths);
+          : await _jobs.addImages(main.job, e.imagePaths, from: e.job);
     }
     if (amount.sum) {
       final before = kin.fold(0, (sum, e) {

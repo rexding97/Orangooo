@@ -324,7 +324,7 @@ class DraftReimbursement {
 class AiJob {
   AiJob({required this.id, required this.imagePaths, this.mode = AiImportMode.auto,
     DateTime? createdAt,
-    List<int?>? originals,
+    List<OriginalImage?>? originals,
   })
     : createdAt = createdAt ?? DateTime.now(),
       originals = originals ?? [for (final path in imagePaths) GalleryService.originalOf(path)];
@@ -336,8 +336,8 @@ class AiJob {
   /// 有账单等着核对。
   bool get reviewable => status == AiJobStatus.ready && (drafts?.isNotEmpty ?? false);
 
-  /// 每张图在手机相册里的编号，和 [imagePaths] 一一对应；不知道的为 null。
-  final List<int?> originals;
+  /// 每张图是手机相册里的哪一张，和 [imagePaths] 一一对应；不知道的为 null。
+  final List<OriginalImage?> originals;
   final DateTime createdAt;
 
   AiJobStatus status = AiJobStatus.queued;
@@ -465,7 +465,7 @@ class AiJobsController extends Notifier<List<AiJob>> {
       imagePaths: [for (final n in json['images'] as List) _store!.imagePath(key, '$n')],
       mode: AiImportMode.values.asNameMap()['${json['mode']}'] ?? AiImportMode.auto,
       createdAt: DateTime.fromMicrosecondsSinceEpoch(int.parse(key)),
-      originals: (json['originals'] as List?)?.cast<int?>().toList(),
+      originals: (json['originals'] as List?)?.map(OriginalImage.fromJson).toList(),
     );
     final drafts = await resolveAiDrafts(
       ref.read(appDatabaseProvider),
@@ -525,7 +525,7 @@ class AiJobsController extends Notifier<List<AiJob>> {
       _store!.write(job._key, {
         'mode': job.mode.name,
         'images': [for (final path in job.imagePaths) p.basename(path)],
-        'originals': job.originals,
+        'originals': [for (final o in job.originals) o?.toJson()],
         'zero_amount_drafts': job.zeroAmountDrafts,
         'saved_bill_ids': job.savedBillIds.toList(),
         'unassigned': job.unassigned ?? const [],
@@ -552,13 +552,16 @@ class AiJobsController extends Notifier<List<AiJob>> {
     return sha;
   }
 
-  /// 核对时加进来的图（另选的，或从别的识别里并过来的）：另存一份，返回它们在 [job] 里的编号。
-  Future<List<int>> addImages(AiJob job, List<String> paths) async {
+  /// 核对时加进来的图（另选的，或从别的识别 [from] 里并过来的）：另存一份，返回它们在 [job] 里的编号。
+  Future<List<int>> addImages(AiJob job, List<String> paths, {AiJob? from}) async {
     final at = job.imagePaths.length;
     final kept = job.stored ? await _store!.addImages(job._key, at, paths) : paths;
     job
       ..imagePaths = List.unmodifiable([...job.imagePaths, ...kept])
-      ..originals.addAll([for (final path in paths) GalleryService.originalOf(path)]);
+      ..originals.addAll([
+        for (final path in paths)
+          from?.originals.elementAtOrNull(from.imagePaths.indexOf(path)) ?? GalleryService.originalOf(path),
+      ]);
     save(job.id);
     return [for (var i = 0; i < paths.length; i++) at + i];
   }

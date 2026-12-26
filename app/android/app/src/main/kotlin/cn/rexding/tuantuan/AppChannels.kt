@@ -284,7 +284,8 @@ class AppChannels(private val app: Application, messenger: BinaryMessenger) {
                     if (ids.isEmpty() || Build.VERSION.SDK_INT < Build.VERSION_CODES.R) {
                         result.success(false)
                     } else {
-                        trashOriginals(result, ids)
+                        val left = SystemShots.existing(app, ids)
+                        if (left.isEmpty()) result.success(true) else trashOriginals(result, left)
                     }
                 }
                 "decodeLegacyText" -> {

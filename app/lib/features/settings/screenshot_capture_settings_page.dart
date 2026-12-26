@@ -57,6 +57,7 @@ class _ScreenshotCaptureSettingsPageState
   bool _ocrOnly = false;
   bool _alwaysShow = false;
   late bool _trashOriginals = TrashOriginals.byDefault(ref.read(sharedPreferencesProvider));
+  late bool _trashShots = TrashOriginals.shotsByDefault(ref.read(sharedPreferencesProvider));
   int _autoHideSeconds = 15;
   bool _samplingEnabled = false;
   bool _samplingBusy = false;
@@ -388,6 +389,21 @@ class _ScreenshotCaptureSettingsPageState
           Padding(
             padding: const EdgeInsets.fromLTRB(4, 4, 4, 0),
             child: Text('要「所有照片」权限，只看新出现的截图。不点对勾，图片不会离开手机。', style: small),
+          ),
+          const SizedBox(height: 10),
+          row(
+            '记好后删掉这张截图',
+            '确认页上默认勾好，不想删就点掉。移到相册回收站，删之前系统会问一次。',
+            Switch(
+              key: const ValueKey('trash-shots-switch'),
+              value: _trashShots,
+              onChanged: !_osSupported
+                  ? null
+                  : (v) {
+                      setState(() => _trashShots = v);
+                      TrashOriginals.setShotsByDefault(ref.read(sharedPreferencesProvider), v);
+                    },
+            ),
           ),
           const SizedBox(height: 10),
           row(
@@ -1589,7 +1605,7 @@ class _ScreenshotCaptureSettingsPageState
                 style: TextStyle(fontSize: 12, fontWeight: FontWeight.w800, color: c.text),
               ),
               subtitle: Text(
-                '从相册选图、用系统截图记的，确认页上默认勾好；系统每次还会再问一次。',
+                '从相册选的、从别处分享进来的图，确认页上默认勾好；系统每次还会再问一次。',
                 style: TextStyle(fontSize: 10, fontWeight: FontWeight.w600, color: c.text2, height: 1.5),
               ),
               value: _trashOriginals,

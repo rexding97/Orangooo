@@ -643,7 +643,8 @@ open class AutoBillAccessibilityService : AccessibilityService() {
     private val shotFiles = HashMap<Long, ShotFile>()
     private val doneShots = HashSet<Long>()
 
-    private class ShotFile(val file: File, val print: ShotPrint?)
+    /** [also] 是同一页先截的、被这张替掉的那几张。 */
+    private class ShotFile(val file: File, val print: ShotPrint?, val also: MutableSet<Long> = sortedSetOf())
     private var lastCaptureAt = 0L
     private var lastEvaluateAt = 0L
     private var lastOverlayErrorToastAt = 0L
@@ -2245,7 +2246,7 @@ open class AutoBillAccessibilityService : AccessibilityService() {
         val bubble = bubbleOnScreen()
         val screen = resources.displayMetrics.widthPixels
         watcher.onWorker {
-            val path = GalleryImages.copy(this, shot.uri, 0) ?: return@onWorker
+            val path = GalleryImages.copy(this, shot.uri, 0, shot = true) ?: return@onWorker
             if (bubble != null) GalleryImages.cover(File(path), bubble, screen)
             val ready = ShotFile(File(path), ShotPrint.of(File(path)))
             mainHandler.post { sortShot(shot, ready, pkg, activity, text) }
@@ -2298,8 +2299,12 @@ open class AutoBillAccessibilityService : AccessibilityService() {
     /** 弹出和点团子截图一样的那一条。同一页先截了普通的、又截了长的，只留长的。 */
     private fun offer(shot: SystemShot, ready: ShotFile, page: SeenPage?) {
         val covered = shotFiles.filter { (id, old) -> id == shot.id || (ready.print != null && old.print != null && ready.print.covers(old.print)) }
-        if (covered.isEmpty() && shotFiles.values.any { old -> ready.print != null && old.print?.covers(ready.print) == true }) {
-            return discard(ready)
+        if (covered.isEmpty()) {
+            val longer = shotFiles.values.firstOrNull { old -> ready.print != null && old.print?.covers(ready.print) == true }
+            if (longer != null) {
+                longer.also.add(shot.id)
+                return discard(ready)
+            }
         }
         if (captures.size - covered.size >= MAX_CAPTURES) return discard(ready)
         if (captures.isEmpty()) {
@@ -2313,7 +2318,11 @@ open class AutoBillAccessibilityService : AccessibilityService() {
         for ((id, old) in covered) {
             captures.remove(old.file)
             shotFiles.remove(id)
-            if (id != shot.id) doneShots.add(id)
+            ready.also.addAll(old.also)
+            if (id != shot.id) {
+                doneShots.add(id)
+                ready.also.add(id)
+            }
             discard(old)
         }
         captures.add(ready.file)
@@ -2495,6 +2504,7 @@ open class AutoBillAccessibilityService : AccessibilityService() {
     /** 对勾：交给 App 在后台识别，人留在现在的应用里。 */
     private fun confirmCaptures() {
         if (captures.isEmpty()) return
+        captures.replaceAll(::named)
         try {
             addPendingCapture(this, captures.map { it.absolutePath })
         } catch (_: Exception) {
@@ -2513,6 +2523,15 @@ open class AutoBillAccessibilityService : AccessibilityService() {
         toast("正在记，好了提醒你")
         // 让团子先收起来，再启动 App 的引擎；没启动过时要占住主线程一小会儿。
         mainHandler.postDelayed({ handOver() }, 300L)
+    }
+
+    /** 替掉了别的截图的，把那几张的编号也写进文件名。改不了名就照旧，只是少移走那几张。 */
+    private fun named(file: File): File {
+        val also = shotFiles.values.firstOrNull { it.file == file }?.also.orEmpty()
+        val to = File(file.parentFile, GalleryImages.nameWith(file.name, also))
+        if (to == file || !file.renameTo(to)) return file
+        LocalOcr.moved(file.absolutePath, to.absolutePath)
+        return to
     }
 
     private fun handOver() {
@@ -2565,6 +2584,7 @@ open class AutoBillAccessibilityService : AccessibilityService() {
     private fun forgetShots() {
         offered = false
         doneShots.addAll(shotFiles.keys)
+        shotFiles.values.forEach { doneShots.addAll(it.also) }
         shotFiles.clear()
     }
 

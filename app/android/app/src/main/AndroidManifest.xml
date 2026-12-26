@@ -150,7 +150,7 @@
         <service
             android:name=".CaptureTileService"
             android:exported="true"
-            android:icon="@drawable/ic_screenshot_capture"
+            android:icon="@drawable/ic_capture_tile"
             android:label="@string/capture_tile_label"
             android:permission="android.permission.BIND_QUICK_SETTINGS_TILE">
             <intent-filter>

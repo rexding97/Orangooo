@@ -259,6 +259,7 @@ void main() {
       'capture_always_show',
       'capture_auto_hide',
       'trash_originals',
+      'trash_system_shots',
       'ai_note_level',
       'ai_use_memory',
       'ai_daily_reflect',

@@ -1381,7 +1381,7 @@ void main() {
     await _waitReview(tester);
     await _pumpUntil(tester, () => h.container.read(aiJobsProvider).single.drafts!.last.skip);
     await tester.pumpAndSettle();
-    expect(h.container.read(aiJobsProvider).single.originals, [11, 12, 13], reason: '存成草稿后文件名变了，编号还在');
+    expect([for (final o in h.container.read(aiJobsProvider).single.originals) o?.id], [11, 12, 13], reason: '存成草稿后文件名变了，编号还在');
     expect(find.text('记下后把这 2 张截图移到相册回收站'), findsOneWidget);
     expect(tester.widget<CheckRow>(trashCheck).value, isTrue);
     await tester.tap(find.byKey(const ValueKey('ai-save-button')));
@@ -1402,9 +1402,31 @@ void main() {
   });
 
   test('相册编号从文件名里读，只认自己写的那种', () {
-    expect(GalleryService.originalOf('/c/share_1_0_m123.png'), 123);
+    final picked = GalleryService.originalOf('/c/share_1_0_m123.png')!;
+    expect((picked.id, picked.shot, picked.also.length), (123, false, 0));
+    final shot = GalleryService.originalOf('/c/share_1_0_s43-42.png')!;
+    expect((shot.id, shot.shot), (43, true));
+    expect(shot.also, [42]);
+    for (final o in [picked, shot]) {
+      final back = OriginalImage.fromJson(o.toJson())!;
+      expect((back.id, back.shot, back.also.join()), (o.id, o.shot, o.also.join()));
+    }
     expect(GalleryService.originalOf('/c_m9/share_1_0.png'), isNull);
     expect(GalleryService.originalOf('/c/0.png'), isNull);
+  });
+
+  test('系统截图默认移走，连同被长图替掉的那张；自己选的图不会顺带移走', () async {
+    SharedPreferences.setMockInitialValues({});
+    final prefs = await SharedPreferences.getInstance();
+    const all = [OriginalImage(11), OriginalImage(43, shot: true, also: [42])];
+    expect(TrashOriginals.pick(prefs, all, null), {43, 42});
+    expect(TrashOriginals.row(prefs, all, null), (on: true, count: 2));
+    expect(TrashOriginals.pick(prefs, all, true), {11, 43, 42});
+    expect(TrashOriginals.pick(prefs, all, false), isEmpty);
+    expect(TrashOriginals.row(prefs, all, false), (on: false, count: 3));
+    await TrashOriginals.setShotsByDefault(prefs, false);
+    expect(TrashOriginals.pick(prefs, all, null), isEmpty);
+    expect(TrashOriginals.row(prefs, const [], null), (on: false, count: 0));
   });
 
   test('旧服务端把退款拆成单独草稿：只有一笔消费时并回去，对不上的不动', () {

@@ -92,6 +92,7 @@ const _byAssistant = {
   'setAlwaysShow': 'setting:capture_always_show',
   'setAutoHideSeconds': 'setting:capture_auto_hide',
   'setByDefault': 'setting:trash_originals',
+  'setShotsByDefault': 'setting:trash_system_shots',
   'setSamplingEnabled': 'setting:capture_sampling',
   'updateSettings': 'setting:p2p_keep_alive',
   'renameThisDevice': 'setting:device_name',

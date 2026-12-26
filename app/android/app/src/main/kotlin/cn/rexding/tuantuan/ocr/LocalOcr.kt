@@ -22,7 +22,7 @@ object LocalOcr {
     private var lastUsed = 0L
 
     /** 提前认的一张图；除了 [dropped] 都只在主线程读写。 */
-    private class Ahead {
+    private class Ahead(@Volatile var path: String) {
         @Volatile var dropped = false
         var result: Result<List<OcrBox>>? = null
         var waiting: ((Result<List<OcrBox>>) -> Unit)? = null
@@ -33,13 +33,21 @@ object LocalOcr {
     /** 估计马上要认的图先认好，[recognizeFile] 来取时不用再等；不要了用 [forget]。在主线程调用，[ready] 也是。 */
     fun prepare(context: Context, path: String, ready: (List<OcrBox>) -> Unit = {}) {
         if (path in ahead) return
-        val a = Ahead()
+        val a = Ahead(path)
         ahead[path] = a
         submit(context, { r ->
             a.result = r
             a.waiting?.invoke(r)
             r.onSuccess(ready)
-        }) { if (a.dropped) error("不用认了") else decode(path) }
+        }) { if (a.dropped) error("不用认了") else decode(a.path) }
+    }
+
+    /** 提前认的图改了名字；正好撞上没读到的，取的时候会再认一次。 */
+    fun moved(from: String, to: String) {
+        ahead.remove(from)?.let {
+            it.path = to
+            ahead[to] = it
+        }
     }
 
     fun forget(path: String) {

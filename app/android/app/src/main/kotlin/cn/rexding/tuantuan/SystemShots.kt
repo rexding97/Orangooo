@@ -121,6 +121,19 @@ class SystemShots(private val context: Context, private val main: Handler, priva
                 else -> arrayOf(Manifest.permission.READ_EXTERNAL_STORAGE)
             }
 
+        /** 还在相册里的那几张；有的手机截成长图后会自己删掉原来那张。没给全部照片权限时看不出来，原样返回。 */
+        fun existing(context: Context, ids: List<Long>): List<Long> {
+            if (access(context) != "all") return ids
+            return try {
+                context.contentResolver.query(
+                    MediaStore.Images.Media.EXTERNAL_CONTENT_URI, arrayOf(MediaStore.MediaColumns._ID),
+                    "${MediaStore.MediaColumns._ID} IN (${ids.joinToString(",")})", null, null,
+                )?.use { c -> buildSet { while (c.moveToNext()) add(c.getLong(0)) } }?.let { found -> ids.filter { it in found } } ?: ids
+            } catch (_: Exception) {
+                ids
+            }
+        }
+
         /** all 能看到新截图；some 是只给了选中的几张，看不到新的；none 没给。 */
         fun access(context: Context): String {
             val given = permissions.map { context.checkSelfPermission(it) == PackageManager.PERMISSION_GRANTED }

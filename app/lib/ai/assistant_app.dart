@@ -199,6 +199,18 @@ final List<AssistantSetting> assistantSettings = [
     },
   ),
   AssistantSetting(
+    'capture_system_shots',
+    '系统截图后问我要不要记',
+    note: '开：平时怎么截图都行，截完团子会问要不要记，长截图也可以；要「所有照片」权限，系统会弹窗问用户。支付、购物类应用里都问，别的应用先在手机上认字，像账单才问',
+    unavailable: _needCapture,
+    read: (ref) async => (await ref.read(screenshotCaptureServiceProvider).getShotWatch()).on,
+    write: (ref, v) async {
+      final now = await ref.read(screenshotCaptureServiceProvider).setShotWatch(v as bool);
+      if (now.on != v) throw AgentActionException(v ? now.problem : '手机没有改成，请到「截屏记账」里试试');
+      return v && !await ref.read(screenshotCaptureServiceProvider).isCaptureEnabled() ? '还要打开「截屏记账」才会问' : null;
+    },
+  ),
+  AssistantSetting(
     'capture_sampling',
     '记录最近打开的页面',
     note: '用来挑选悬浮球的触发页，会把支持的应用里打开过的页面文字存在本机',
@@ -221,7 +233,7 @@ final List<AssistantSetting> assistantSettings = [
     'trash_originals',
     '存好后把相册原图移到回收站',
     direct: true,
-    note: '从相册选图识别后，确认页上默认勾好；系统每次还会再问一次',
+    note: '从相册选图、用系统截图记的，确认页上默认勾好；系统每次还会再问一次',
     unavailable: _needCapture,
     read: (ref) async => TrashOriginals.byDefault(ref.read(sharedPreferencesProvider)),
     write: (ref, v) async {
@@ -455,6 +467,22 @@ class AssistantApp {
       'quick_tile_added': await service.isCaptureTileAdded(),
       'trigger_pages': pages(mute: false),
       'never_pages': pages(mute: true),
+      'taken_pages': [
+        for (final p in await service.getManualPages())
+          {
+            'page_id': p['id'],
+            'app': captureRuleApp(p),
+            'at': at(p),
+            'by': p['how'] == 'tile' ? '下拉开关' : '系统截图',
+            'times': p['count'],
+            'state': switch (p['state']) {
+              'auto' => '会自动弹',
+              'never' => '用户说过不弹',
+              'thin' => '文字太少，认不出',
+              _ => '不会自动弹',
+            },
+          },
+      ],
       'recent_pages': [
         for (final s in await service.getPageSamples())
           {

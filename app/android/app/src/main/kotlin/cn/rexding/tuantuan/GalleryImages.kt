@@ -3,7 +3,11 @@ package cn.rexding.tuantuan
 import android.content.Context
 import android.graphics.Bitmap
 import android.graphics.BitmapFactory
+import android.graphics.Canvas
 import android.graphics.ImageDecoder
+import android.graphics.Paint
+import android.graphics.Rect
+import android.graphics.RectF
 import android.net.Uri
 import android.os.Build
 import android.os.Process
@@ -46,6 +50,30 @@ object GalleryImages {
     }
 
     private fun mediaId(uri: Uri) = mediaId(uri.authority, uri.pathSegments, Process.myUid() / 100_000)
+
+    /**
+     * 把 [area]（屏幕坐标）涂成旁边的底色。只管普通截图：长截图是拼起来的，位置对不上。
+     * [screen] 是屏幕宽度，有的手机截图会缩小。
+     */
+    fun cover(file: File, area: Rect, screen: Int) {
+        try {
+            val size = BitmapFactory.Options().apply { inJustDecodeBounds = true }
+            BitmapFactory.decodeFile(file.path, size)
+            if (screen <= 0 || size.outHeight > size.outWidth * 5 / 2) return
+            val bitmap = BitmapFactory.decodeFile(file.path, BitmapFactory.Options().apply { inMutable = true }) ?: return
+            val scale = bitmap.width.toFloat() / screen
+            // 连阴影一起盖住。
+            val box = RectF(area.left * scale, area.top * scale, area.right * scale, area.bottom * scale).apply { inset(-12 * scale, -12 * scale) }
+            val x = (box.left - 4).toInt().coerceIn(0, bitmap.width - 1)
+            val y = box.centerY().toInt().coerceIn(0, bitmap.height - 1)
+            Canvas(bitmap).drawRect(box, Paint().apply { color = bitmap.getPixel(x, y) })
+            val format = if (size.outMimeType == "image/png") Bitmap.CompressFormat.PNG else Bitmap.CompressFormat.JPEG
+            file.outputStream().use { bitmap.compress(format, 92, it) }
+            bitmap.recycle()
+        } catch (_: Exception) {
+        } catch (_: OutOfMemoryError) {
+        }
+    }
 
     /** 打不开、太大或不是图片的返回 null。 */
     fun copy(context: Context, uri: Uri, index: Int): String? {

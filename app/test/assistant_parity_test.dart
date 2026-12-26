@@ -98,6 +98,9 @@ const _byAssistant = {
   'addTriggerRuleFromSample': 'app.run:trigger.add',
   'removeTriggerRule': 'app.run:trigger.remove',
   'clearPageSamples': 'app.run:samples.clear',
+  'setShotWatch': 'setting:capture_system_shots',
+  'autoShowManualPage': 'app.run:trigger.add',
+  'clearManualPages': 'app.run:taken.clear',
   'addCaptureTile': 'app.run:capture_tile',
   // 同步和账本
   'syncNow': 'app.run:sync',

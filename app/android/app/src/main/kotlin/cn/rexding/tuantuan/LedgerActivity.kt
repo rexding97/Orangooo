@@ -94,6 +94,7 @@ class LedgerActivity : FlutterActivity() {
     ) {
         super.onRequestPermissionsResult(requestCode, permissions, grantResults)
         host.p2p.onRequestPermissionsResult(requestCode)
+        host.channels.onRequestPermissionsResult(requestCode)
     }
 
     override fun onNewIntent(intent: Intent) {

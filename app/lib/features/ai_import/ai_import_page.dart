@@ -11,8 +11,10 @@ import '../../ai/ai_reflection.dart';
 import '../../ai/ai_server.dart';
 import '../../ai/bill_review.dart';
 import '../../core/router/app_router.dart';
+import '../../core/services/gallery_service.dart';
 import '../../core/theme/app_colors.dart';
 import '../../core/theme/app_tints.dart';
+import '../../core/theme/theme_controller.dart';
 import '../../core/widgets/candy_widgets.dart';
 import '../../data/providers.dart';
 import '../add_bill/add_bill_page.dart';
@@ -185,6 +187,7 @@ class _AiImportPageState extends ConsumerState<AiImportPage> {
     final entry = ReviewEntry(job, job.drafts!.single);
     final d = entry.draft;
     int? savedId;
+    Iterable<int> trash = const [];
     final popped = await Navigator.of(context).push<Object?>(
       MaterialPageRoute(
         builder: (_) => AddBillPage(
@@ -221,6 +224,7 @@ class _AiImportPageState extends ConsumerState<AiImportPage> {
             sentToAi: job.sent,
           ),
           onCreated: (id) => savedId = id,
+          onTrash: (ids) => trash = ids,
         ),
       ),
     );
@@ -251,13 +255,18 @@ class _AiImportPageState extends ConsumerState<AiImportPage> {
       ).record(billId: id, draft: d.original);
     } catch (_) {}
     if (!mounted) return;
-    Navigator.of(context).pop(
+    final navigator = Navigator.of(context);
+    final gallery = ref.read(galleryServiceProvider);
+    final prefs = ref.read(sharedPreferencesProvider);
+    navigator.pop(
       AiImportSaveResult(
         count: 1,
         billDates: [bill?.occurredAt ?? DateTime.now()],
         billIds: [id],
       ),
     );
+    // 等这一页也关了再问：早了的话，关这一页时会把刚弹出来的说明关掉。
+    unawaited(trashOriginals(gallery, navigator, prefs, trash));
   }
 
   void _onReviewSaved(ReviewSaved saved) {

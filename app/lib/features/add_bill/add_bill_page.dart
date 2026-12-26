@@ -125,8 +125,8 @@ class BillPrefill {
   /// 预先放进来的图片（AI 识别用的截图），保存时作为账单图片。
   final List<String> imagePaths;
 
-  /// [imagePaths] 里哪些知道是手机相册的哪一张（路径 → 编号），保存后可以移到回收站。
-  final Map<String, int> originals;
+  /// [imagePaths] 里哪些知道是手机相册的哪一张（按路径查），保存后可以移到回收站。
+  final Map<String, OriginalImage> originals;
 
   /// 疑似记重的已有账单。
   final List<AiDuplicateMatch> duplicates;
@@ -236,6 +236,7 @@ class AddBillPage extends ConsumerStatefulWidget {
     this.copyBillId,
     this.prefill,
     this.onCreated,
+    this.onTrash,
     this.draft,
   });
 
@@ -252,6 +253,9 @@ class AddBillPage extends ConsumerStatefulWidget {
 
   /// 新建账单保存成功后回调账单 id（AI 助手据此把草稿标成「已保存」）。
   final void Function(int billId)? onCreated;
+
+  /// 要移到回收站的原图；给了就由打开这一页的地方去做，它自己也要跟着关掉时用。
+  final void Function(Iterable<int> ids)? onTrash;
 
   @override
   ConsumerState<AddBillPage> createState() => _AddBillPageState();
@@ -301,11 +305,11 @@ class _AddBillPageState extends ConsumerState<AddBillPage> {
   late bool _remember = widget.draft?.remember ?? false;
   late String? _refundTitle = widget.draft?.refundTitle;
 
-  /// 用户点过「金额没错」。
-  late bool _trashOriginals = TrashOriginals.byDefault(ref.read(sharedPreferencesProvider));
+  /// 用户点过「移到回收站」才有值，没点过按设置里的默认。
+  bool? _trashOriginals;
 
   /// 还留在这笔账里的图片，对应手机相册里的哪几张。
-  List<int> get _originals => [
+  List<OriginalImage> get _originals => [
     for (final d in _images) ?widget.prefill?.originals[d.pickedPath],
   ];
 
@@ -313,11 +317,14 @@ class _AddBillPageState extends ConsumerState<AddBillPage> {
   void _closeSaved() {
     final navigator = Navigator.of(context);
     final gallery = ref.read(galleryServiceProvider);
-    final ids = _trashOriginals ? _originals : const <int>[];
+    final prefs = ref.read(sharedPreferencesProvider);
+    final ids = TrashOriginals.pick(prefs, _originals, _trashOriginals);
     navigator.pop(true);
-    unawaited(trashOriginals(gallery, navigator, ids));
+    if (widget.onTrash case final later?) return later(ids);
+    unawaited(trashOriginals(gallery, navigator, prefs, ids));
   }
 
+  /// 用户点过「金额没错」。
   late bool _amountConfirmed = widget.prefill?.amountConfirmed ?? false;
 
   /// 金额核对过了：点过确认，或已经改成别的数。
@@ -3248,11 +3255,11 @@ class _AddBillPageState extends ConsumerState<AddBillPage> {
             onRemove: (i) => setState(() => _images.removeAt(i)),
             onAdd: _showAddImageSheet,
           ),
-          if (_originals.length case final n when n > 0)
+          if (TrashOriginals.row(ref.read(sharedPreferencesProvider), _originals, _trashOriginals) case final trash when trash.count > 0)
             CheckRow(
-              '保存后把这 $n 张截图移到相册回收站',
+              '保存后把这 ${trash.count} 张截图移到相册回收站',
               key: const ValueKey('trash-originals'),
-              value: _trashOriginals,
+              value: trash.on,
               onChanged: _saving ? null : (v) => setState(() => _trashOriginals = v),
             ),
         ],

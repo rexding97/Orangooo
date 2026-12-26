@@ -92,12 +92,10 @@ const _byAssistant = {
   'setAlwaysShow': 'setting:capture_always_show',
   'setAutoHideSeconds': 'setting:capture_auto_hide',
   'setByDefault': 'setting:trash_originals',
-  'setSamplingEnabled': 'setting:capture_sampling',
+  'setShotsByDefault': 'setting:trash_system_shots',
   'updateSettings': 'setting:p2p_keep_alive',
   'renameThisDevice': 'setting:device_name',
-  'addTriggerRuleFromSample': 'app.run:trigger.add',
   'removeTriggerRule': 'app.run:trigger.remove',
-  'clearPageSamples': 'app.run:samples.clear',
   'setShotWatch': 'setting:capture_system_shots',
   'autoShowManualPage': 'app.run:trigger.add',
   'clearManualPages': 'app.run:taken.clear',
@@ -164,6 +162,7 @@ const _byHuman = {
   'openBatterySettings': ('设备直连设置', '系统权限要人点'),
   'openAccessibilitySettings': ('截屏记账', '系统权限要人点'),
   'openAppDetailsSettings': ('截屏记账', '系统权限要人点'),
+  'askSilentTrash': ('截屏记账', '系统权限要人点'),
   'saveConfig': ('网盘自动备份', '网盘密码不经过 AI'),
   'checkWritable': ('网盘自动备份', '网盘密码不经过 AI'),
   'checkKey': ('网盘自动备份', '备份密钥不经过 AI'),
@@ -183,6 +182,8 @@ const _notActions = {
   'takeOpenCapture', 'returnToPreviousApp', 'reportCapture',
   // 撤销刚做的
   'restoreAttachment', 'restoreBills',
+  // 打开「系统截图后问我」、头一次删截图时顺带问的那一句
+  'offerSilent',
   // 记完账顺带学的、看过就算的
   'markNoticesRead', 'markUpdateSeen', 'skipNewer',
   'learnFromSavedBillId', 'record', 'markConflictsSeen',

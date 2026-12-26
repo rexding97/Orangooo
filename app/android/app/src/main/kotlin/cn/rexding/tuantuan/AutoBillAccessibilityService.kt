@@ -50,18 +50,6 @@ import kotlin.math.roundToInt
  *
  * 屏幕文字只在本机判断，不上传。
  */
-private data class PageSample(
-    val id: Long,
-    val at: Long,
-    val pkg: String,
-    val activity: String,
-    val title: String,
-    val preview: String,
-    val fullText: String,
-    val meta: String,
-    val anchors: List<String>,
-)
-
 /** 看过的一页，只在内存里。[expected] 是这一页本来就会自己弹，或者用户说过不弹。 */
 private class SeenPage(
     val pkg: String,
@@ -93,7 +81,6 @@ open class AutoBillAccessibilityService : AccessibilityService() {
         const val KEY_AUTO_HIDE_SECONDS = "auto_hide_seconds"
         const val KEY_POS_X = "pos_x_frac"
         const val KEY_POS_Y = "pos_y_frac"
-        const val KEY_SAMPLING_ENABLED = "sampling_enabled"
         const val DEFAULT_AUTO_HIDE_SECONDS = 15
         const val KEY_BUBBLE_DP = "bubble_dp"
         const val KEY_BUBBLE_OPACITY = "bubble_opacity"
@@ -124,8 +111,6 @@ open class AutoBillAccessibilityService : AccessibilityService() {
         const val OCR_MAX_RETRIES = 4
         const val OCR_MAX_WIDTH = 900
         const val PENDING_FILE = "pending_screenshot_capture.json"
-        const val SAMPLES_FILE = "page_samples.json"
-        const val MAX_SAMPLES = 30
         const val MAX_CAPTURES = 30
         const val CACHE_DIR = "screenshot_bills"
 
@@ -151,6 +136,11 @@ open class AutoBillAccessibilityService : AccessibilityService() {
 
         /** 用户设成不自动收起时，系统截图问的这一句也不能一直挂着。 */
         private const val SHOT_STAY_MS = 30_000L
+
+        /** 系统截图时团子至少藏这么久；截图界面还开着就接着藏。只看得到窗口、不确定是不是在用的，最多等这么久。 */
+        private const val CURTAIN_MS = 2_000L
+        private const val CURTAIN_CHECK_MS = 300L
+        private const val SHOT_WINDOW_MS = 60_000L
 
         /** 问一句以后等多久。 */
         private const val QUESTION_MS = 12_000L
@@ -311,163 +301,18 @@ open class AutoBillAccessibilityService : AccessibilityService() {
         fun autoShowManualPage(context: Context, id: Long): Boolean =
             ManualPages.autoShow(context, id).also { if (it) instance?.configure() }
 
-        fun isSamplingEnabled(context: Context): Boolean {
+        /** 采样模式已经去掉：以前存下的页面文字和开关一起清掉。 */
+        fun dropPageSamples(context: Context) {
             val prefs = context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
-            return prefs.getBoolean(KEY_SAMPLING_ENABLED, false)
-        }
-
-        fun setSamplingEnabled(context: Context, enabled: Boolean) {
-            context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
-                .edit()
-                .putBoolean(KEY_SAMPLING_ENABLED, enabled)
-                .apply()
-            instance?.onSamplingChanged()
-        }
-
-        private fun extractAnchors(text: String): List<String> {
-            val white = Regex("\\s+")
-            val hasDigits = Regex("[0-9¥￥%]")
-            val out = LinkedHashSet<String>()
-            for (raw in text.split('\n')) {
-                val line = raw.replace(white, "")
-                if (line.length !in 2..12) continue
-                if (hasDigits.containsMatchIn(line)) continue
-                if (line in BillPage.generic) continue
-                out.add(line)
-            }
-            // 短词被更长的词包含时只保留更长的，避免「详情」和「账单详情」重复计数。
-            val list = out.toList()
-            val filtered = list.filter { a -> list.none { b -> b != a && b.contains(a) } }
-            return filtered.take(8)
-        }
-
-        private fun sampleTitle(anchors: List<String>, text: String): String {
-            if (anchors.isNotEmpty()) return anchors.first()
-            val first = text.split('\n').map { it.trim() }.firstOrNull { it.isNotEmpty() } ?: "未命名页面"
-            return if (first.length > 14) first.take(14) else first
-        }
-
-        private fun buildPreview(text: String): String {
-            val lines = text.split('\n').map { it.trim() }.filter { it.isNotEmpty() }.take(6)
-            val joined = lines.joinToString(" · ")
-            return if (joined.length > 240) joined.take(240) else joined
-        }
-
-        private fun loadSamples(context: Context): List<PageSample> {
-            val arr = readJsonArray(context, SAMPLES_FILE)
-            val out = mutableListOf<PageSample>()
-            for (i in 0 until arr.length()) {
-                val o = arr.optJSONObject(i) ?: continue
-                out.add(
-                    PageSample(
-                        id = o.optLong("id"),
-                        at = o.optLong("at", o.optLong("id")),
-                        pkg = o.optString("pkg"),
-                        activity = o.optString("activity"),
-                        title = o.optString("title", "未命名页面"),
-                        preview = o.optString("preview"),
-                        fullText = o.optString("full_text"),
-                        meta = o.optString("meta"),
-                        anchors = o.strings("anchors"),
-                    ),
-                )
-            }
-            return out
-        }
-
-        private fun signature(pkg: String, activity: String, anchors: List<String>): String {
-            return pkg + "|" + activity + "|" + anchors.joinToString(",")
-        }
-
-        fun getPageSamplesForUi(context: Context): List<Map<String, Any>> {
-            return loadSamples(context).map { s ->
-                mapOf(
-                    "id" to s.id,
-                    "at" to s.at,
-                    "pkg" to s.pkg,
-                    "activity" to s.activity,
-                    "title" to s.title,
-                    "preview" to s.preview,
-                    "fullText" to s.fullText,
-                    "meta" to s.meta,
-                    "anchors" to s.anchors,
-                    "inRules" to PageRules.has(context, s.pkg, s.activity, s.anchors),
-                )
-            }
-        }
-
-        fun clearPageSamples(context: Context) {
-            try {
-                File(context.filesDir, SAMPLES_FILE).delete()
-            } catch (_: Exception) {
-            }
+            if (prefs.contains("sampling_enabled")) prefs.edit().remove("sampling_enabled").apply()
+            File(context.filesDir, "page_samples.json").delete()
         }
 
         fun getTriggerRulesForUi(context: Context): List<Map<String, Any>> = PageRules.forUi(context)
 
-        fun addTriggerRuleFromSample(context: Context, sampleId: Long): List<Map<String, Any>> {
-            val s = loadSamples(context).firstOrNull { it.id == sampleId }
-            if (s != null && !PageRules.has(context, s.pkg, s.activity, s.anchors)) {
-                val now = System.currentTimeMillis()
-                PageRules.add(
-                    context,
-                    TriggerRule(id = now, at = now, pkg = s.pkg, activity = s.activity, title = s.title, anchors = s.anchors),
-                    s.fullText.split('\n'),
-                )
-                instance?.configure()
-            }
-            return getTriggerRulesForUi(context)
-        }
-
         fun removeTriggerRule(context: Context, ruleId: Long): List<Map<String, Any>> {
             PageRules.remove(context, ruleId)
             return getTriggerRulesForUi(context)
-        }
-
-        private fun recordPageSample(
-            context: Context,
-            pkg: String,
-            activity: String,
-            text: String,
-            meta: String,
-        ) {
-            val anchors = extractAnchors(text)
-            val title = sampleTitle(anchors, text)
-            val preview = buildPreview(text)
-            val fullText = if (text.length > 6000) text.take(6000) else text
-            val id = System.currentTimeMillis()
-            val sig = signature(pkg, activity, anchors)
-            val old = loadSamples(context)
-            val kept = old.filter { item ->
-                if (signature(item.pkg, item.activity, item.anchors) == sig) {
-                    false
-                } else if (anchors.isNotEmpty() && item.pkg == pkg && item.activity == activity && item.anchors.isEmpty()) {
-                    // 之前只有标题的空样本，被带完整文字的样本替换掉。
-                    false
-                } else {
-                    true
-                }
-            }
-            val samples = mutableListOf(PageSample(id, id, pkg, activity, title, preview, fullText, meta, anchors))
-            samples.addAll(kept.take(MAX_SAMPLES - 1))
-            val arr = JSONArray()
-            for (s in samples) {
-                val a = JSONArray()
-                for (x in s.anchors) a.put(x)
-                arr.put(
-                    JSONObject()
-                        .put("id", s.id)
-                        .put("at", s.at)
-                        .put("pkg", s.pkg)
-                        .put("activity", s.activity)
-                        .put("title", s.title)
-                        .put("preview", s.preview)
-                        .put("full_text", s.fullText)
-                        .put("meta", s.meta)
-                        .put("anchors", a),
-                )
-            }
-            writeJsonArray(context, SAMPLES_FILE, arr)
         }
 
         private fun mergeTexts(base: String, extra: String): String {
@@ -639,11 +484,31 @@ open class AutoBillAccessibilityService : AccessibilityService() {
     /** 现在这几张都是系统截的，用户还没理：不理就自己收起来。 */
     private var offered = false
 
+    /** 系统正在截图，团子先藏着：从什么时候开始、至少到什么时候。0 是没藏。 */
+    private var curtainFrom = 0L
+    private var curtainUntil = 0L
+
+    /** 藏之前团子占着哪一块：头一张已经把它拍进去了，要涂掉。只用一次。 */
+    private var curtained: android.graphics.Rect? = null
+
+    /** 截图界面关了就放回来；不管怎样都有个上限，不能一直藏着。 */
+    private val curtainCheck = object : Runnable {
+        override fun run() {
+            val now = android.os.SystemClock.uptimeMillis()
+            if (now - curtainFrom < SHOT_GIVE_UP_MS && (now < curtainUntil || shotUiUp(curtainFrom))) {
+                mainHandler.postDelayed(this, CURTAIN_CHECK_MS)
+                return
+            }
+            liftCurtain()
+        }
+    }
+
     /** 正等着确认的系统截图，和已经处理过、不用再问的。 */
     private val shotFiles = HashMap<Long, ShotFile>()
     private val doneShots = HashSet<Long>()
 
-    private class ShotFile(val file: File, val print: ShotPrint?)
+    /** [also] 是同一页先截的、被这张替掉的那几张。 */
+    private class ShotFile(val file: File, val print: ShotPrint?, val also: MutableSet<Long> = sortedSetOf())
     private var lastCaptureAt = 0L
     private var lastEvaluateAt = 0L
     private var lastOverlayErrorToastAt = 0L
@@ -676,14 +541,6 @@ open class AutoBillAccessibilityService : AccessibilityService() {
     private val hideHintRunnable = Runnable { hideHint() }
     private val capturedPages = mutableListOf<SeenPage>()
     private var currentPageActivity = ""
-    private var sampleRunnable: Runnable? = null
-    private var pendingSamplePkg = ""
-    private var pendingSampleActivity = ""
-    private var pendingSampleEventText = ""
-    private var lastPollKey = ""
-    private var lastCollectNodes = 0
-    private var lastCollectMaxDepth = 0
-    private var lastWindowCount = 0
     private var lastWindowTitles = ""
     private var ocrInFlight = false
     private var lastOcrRequestAt = 0L
@@ -695,36 +552,6 @@ open class AutoBillAccessibilityService : AccessibilityService() {
     private var ocrCachedActivity = ""
     private var ocrCachedText = ""
     private var ocrCachedAt = 0L
-    private val samplingPoll = object : Runnable {
-        override fun run() {
-            try {
-                if (isSamplingEnabled(this@AutoBillAccessibilityService) && !isOcrOnly(this@AutoBillAccessibilityService)) {
-                    val root = try {
-                        rootInActiveWindow
-                    } catch (_: Exception) {
-                        null
-                    }
-                    val pkg = root?.packageName?.toString()
-                    if (pkg != null && pkg in SUPPORTED_PACKAGES) {
-                        val text = readPageText(pkg)
-                        val key = pkg + "|" + text.hashCode()
-                        if (key != lastPollKey) {
-                            lastPollKey = key
-                            scheduleSample(pkg, currentPageActivity, "", 700)
-                        }
-                    } else {
-                        lastPollKey = ""
-                    }
-                }
-            } catch (_: Exception) {
-            } finally {
-                if (isSamplingEnabled(this@AutoBillAccessibilityService)) {
-                    mainHandler.postDelayed(this, 1500L)
-                }
-            }
-        }
-    }
-
     private val windowManager: WindowManager
         get() = getSystemService(Context.WINDOW_SERVICE) as WindowManager
 
@@ -735,13 +562,10 @@ open class AutoBillAccessibilityService : AccessibilityService() {
         // 重新连接时，上次的悬浮窗已经被系统收走了，这里不清掉会以为还显示着。
         hideOverlay()
         hideHint()
+        liftCurtain()
         if (job != null || captures.isNotEmpty()) showJob()
         cleanupOldCaptures()
         watchShots()
-        if (isSamplingEnabled(this) && !isOcrOnly(this)) {
-            mainHandler.removeCallbacks(samplingPoll)
-            mainHandler.postDelayed(samplingPoll, 600L)
-        }
     }
 
     /**
@@ -764,7 +588,7 @@ open class AutoBillAccessibilityService : AccessibilityService() {
             val requiredEvents = AccessibilityEvent.TYPE_WINDOW_STATE_CHANGED or
                 AccessibilityEvent.TYPE_WINDOW_CONTENT_CHANGED or
                 AccessibilityEvent.TYPE_WINDOWS_CHANGED
-            val packages = (SUPPORTED_PACKAGES + PageRules.packages(this)).sorted().toTypedArray()
+            val packages = (SUPPORTED_PACKAGES + SystemShots.uiPackages + PageRules.packages(this)).sorted().toTypedArray()
             if (!packages.contentEquals(info.packageNames) ||
                 info.flags != requiredFlags ||
                 info.eventTypes != requiredEvents ||
@@ -784,7 +608,6 @@ open class AutoBillAccessibilityService : AccessibilityService() {
         mainHandler.removeCallbacksAndMessages(null)
         autoHideRunnable = null
         evaluateRunnable = null
-        sampleRunnable = null
         ocrScheduleRunnable?.let { mainHandler.removeCallbacks(it) }
         ocrScheduleRunnable = null
         ocrInFlight = false
@@ -834,17 +657,6 @@ open class AutoBillAccessibilityService : AccessibilityService() {
     private fun idleAlpha(): Float =
         if (busy || captures.isNotEmpty()) 1f else bubbleLook(this).getValue("opacity") / 100f
 
-    fun onSamplingChanged() {
-        mainHandler.removeCallbacks(samplingPoll)
-        if (!isSamplingEnabled(this)) {
-            sampleRunnable?.let { mainHandler.removeCallbacks(it) }
-            sampleRunnable = null
-        } else if (!isOcrOnly(this)) {
-            lastPollKey = ""
-            mainHandler.postDelayed(samplingPoll, 600L)
-        }
-    }
-
     fun onOcrModeChanged() {
         ocrCachedActivity = ""
         ocrCachedText = ""
@@ -856,7 +668,6 @@ open class AutoBillAccessibilityService : AccessibilityService() {
         ocrScheduleRunnable?.let { mainHandler.removeCallbacks(it) }
         ocrScheduleRunnable = null
         configure()
-        onSamplingChanged()
         if (isCaptureEnabled(this) && !isAlwaysShow(this) && !busy) {
             hideOverlay()
         }
@@ -921,7 +732,7 @@ open class AutoBillAccessibilityService : AccessibilityService() {
             val pkg = activePackage()
             val always = pkg != null && isAlwaysShow(this@AutoBillAccessibilityService) && pkg in SUPPORTED_PACKAGES
             // 空的是正在切换；下拉通知栏不算离开；自己的界面由 onAppVisibleChanged 管。
-            val stays = offered || pkg == null || pkg == SYSTEM_UI || pkg == packageName ||
+            val stays = offered || curtainFrom != 0L || pkg == null || pkg == SYSTEM_UI || pkg == packageName ||
                 pkg == (question?.pkg ?: shownPkg) || (always && question == null)
             if (stays) {
                 mainHandler.postDelayed(this, LEAVE_CHECK_MS)
@@ -953,6 +764,7 @@ open class AutoBillAccessibilityService : AccessibilityService() {
             return
         }
         val pkg = event.packageName?.toString()
+        if (pkg in SystemShots.uiPackages) return drawCurtain()
         if (pkg == null || !watched(pkg)) return
 
         // 记录最近一次事件（只记包名/类型/长度，不存屏幕文字）。
@@ -972,7 +784,6 @@ open class AutoBillAccessibilityService : AccessibilityService() {
         if (event.eventType == AccessibilityEvent.TYPE_WINDOW_STATE_CHANGED) {
             suppressUntilPageChange = false
             currentPageActivity = event.className?.toString() ?: ""
-            pendingSampleEventText = ""
             ocrCachedActivity = ""
             ocrCachedText = ""
             ocrCachedAt = 0L
@@ -981,19 +792,6 @@ open class AutoBillAccessibilityService : AccessibilityService() {
             lastOcrRequestAt = 0L
             ocrScheduleRunnable?.let { mainHandler.removeCallbacks(it) }
             ocrScheduleRunnable = null
-        }
-
-        // 采样模式：在支持的 App 里悄悄记录最近打开的页面（只存本机），供用户挑选触发页。
-        if (isSamplingEnabled(this) && pkg in SUPPORTED_PACKAGES) {
-            val eventText = try {
-                val parts = mutableListOf<String>()
-                event.text.forEach { t -> if (t.toString().isNotBlank()) parts.add(t.toString()) }
-                event.contentDescription?.toString()?.takeIf { it.isNotBlank() }?.let { parts.add(it) }
-                parts.joinToString("\n")
-            } catch (_: Exception) {
-                ""
-            }
-            scheduleSample(pkg, currentPageActivity, eventText)
         }
 
         // 「始终显示」模式不读页面文字，进入支持的应用就显示悬浮按钮（默认关闭，可在设置里打开）。
@@ -1062,9 +860,6 @@ open class AutoBillAccessibilityService : AccessibilityService() {
         val maxNodes = if (deep) 3000 else 1000
         val maxDepth = if (deep) 45 else 25
         val maxChars = if (deep) 12000 else 7000
-        lastCollectNodes = 0
-        lastCollectMaxDepth = 0
-        lastWindowCount = 0
         val root = try {
             rootInActiveWindow
         } catch (_: Exception) {
@@ -1087,7 +882,6 @@ open class AutoBillAccessibilityService : AccessibilityService() {
         val titles = LinkedHashSet<String>()
         try {
             val windowRoots = windows
-            lastWindowCount = windowRoots.size
             for (window in windowRoots) {
                 val r = window.root ?: continue
                 val rPkg = try {
@@ -1319,10 +1113,6 @@ open class AutoBillAccessibilityService : AccessibilityService() {
             ocrCachedText = trimmedOcr
             ocrCachedAt = android.os.SystemClock.uptimeMillis()
             ocrRetryCount = 0
-            if (isSamplingEnabled(this)) {
-                val meta = "本机OCR未识别到账单 · 原文字 ${baseText.length} 字"
-                recordPageSample(this, pkg, activity, mergeTexts(baseText, trimmedOcr), meta)
-            }
             return
         }
         ocrCachedActivity = activity
@@ -1345,10 +1135,6 @@ open class AutoBillAccessibilityService : AccessibilityService() {
             diagOcrLastEvalMs = evalAt - evalStart
             diagOcrLastTotalMs = evalAt - evalStartedAt
             diagOcrLastTextLength = trimmedOcr.length
-        }
-        if (isSamplingEnabled(this)) {
-            val meta = "本机离线OCR · ${merged.length} 字"
-            recordPageSample(this, pkg, activity, merged, meta)
         }
         return
     }
@@ -1395,52 +1181,6 @@ open class AutoBillAccessibilityService : AccessibilityService() {
         return show
     }
 
-    private fun scheduleSample(
-        pkg: String,
-        activity: String,
-        eventText: String,
-        delayMs: Long = 800L,
-    ) {
-        pendingSamplePkg = pkg
-        pendingSampleActivity = activity
-        if (eventText.isNotBlank()) {
-            pendingSampleEventText = mergeTexts(pendingSampleEventText, eventText)
-        }
-        sampleRunnable?.let { mainHandler.removeCallbacks(it) }
-        val runnable = Runnable {
-            sampleRunnable = null
-            if (!isSamplingEnabled(this)) return@Runnable
-            val pkgNow = pendingSamplePkg
-            val activePkg = try {
-                rootInActiveWindow?.packageName?.toString()
-            } catch (_: Exception) {
-                null
-            }
-            if (activePkg != null && activePkg != pkgNow) return@Runnable
-            val ocrOnly = isOcrOnly(this)
-            val text = if (ocrOnly) "" else readPageText(pkgNow, deep = true)
-            val titles = if (ocrOnly || lastWindowTitles.isEmpty()) "" else " · 标题：$lastWindowTitles"
-            val meta = if (ocrOnly) {
-                "OCR 模式 · 不读取页面节点"
-            } else {
-                "节点 $lastCollectNodes · 最深 $lastCollectMaxDepth 层 · 窗口 $lastWindowCount$titles"
-            }
-            val merged = mergeTexts(text, pendingSampleEventText)
-            pendingSampleEventText = ""
-            if (merged.length < 12) {
-                if (ocrInFlight) return@Runnable
-                if (requestOcr(pkgNow, pendingSampleActivity, merged, android.os.SystemClock.uptimeMillis())) {
-                    // OCR 完成后 finishOcrFallback 会记录页面（成功则带完整文字）。
-                    return@Runnable
-                }
-            }
-            // 采集所有信息：即使没读到文字也记录这条页面（方便用户查看为什么没内容）。
-            recordPageSample(this, pkgNow, pendingSampleActivity, merged, meta)
-        }
-        sampleRunnable = runnable
-        mainHandler.postDelayed(runnable, delayMs)
-    }
-
     private fun collectText(
         root: AccessibilityNodeInfo,
         maxNodes: Int = 1000,
@@ -1462,7 +1202,6 @@ open class AutoBillAccessibilityService : AccessibilityService() {
         while (stack.isNotEmpty() && visited < maxNodes && sb.length < maxChars) {
             val (node, depth) = stack.removeLast()
             visited++
-            if (depth > lastCollectMaxDepth) lastCollectMaxDepth = depth
             try {
                 val shown = node.isVisibleToUser
                 add(node.text, shown)
@@ -1487,7 +1226,6 @@ open class AutoBillAccessibilityService : AccessibilityService() {
             } catch (_: Exception) {
             }
         }
-        lastCollectNodes += visited
         return (if (visible.length >= OCR_MAX_TEXT_LENGTH) visible else sb).toString()
     }
 
@@ -1572,6 +1310,7 @@ open class AutoBillAccessibilityService : AccessibilityService() {
         try {
             // 系统会把这次连接的凭证写进去；重新连接过的话，旧凭证会被拒绝，团子就再也弹不出来。
             params.token = null
+            if (curtainFrom != 0L) view.visibility = View.INVISIBLE
             windowManager.addView(view, params)
             overlayView = view
             mainHandler.removeCallbacks(watchLeaving)
@@ -2242,10 +1981,13 @@ open class AutoBillAccessibilityService : AccessibilityService() {
         val activity = if (pkg == diagLastPackage) currentPageActivity else ""
         // 等一会儿再问时可能已经翻页了，所以现在就看清是哪一页；最后没问的话这些字就丢掉。
         val text = if (isOcrOnly(this) || pkg.isEmpty()) "" else readPageText(pkg)
+        // 接着可能要截长图，团子先藏起来，别一屏一屏地拍进去。
         val bubble = bubbleOnScreen()
+        drawCurtain()
+        curtained = null
         val screen = resources.displayMetrics.widthPixels
         watcher.onWorker {
-            val path = GalleryImages.copy(this, shot.uri, 0) ?: return@onWorker
+            val path = GalleryImages.copy(this, shot.uri, 0, shot = true) ?: return@onWorker
             if (bubble != null) GalleryImages.cover(File(path), bubble, screen)
             val ready = ShotFile(File(path), ShotPrint.of(File(path)))
             mainHandler.post { sortShot(shot, ready, pkg, activity, text) }
@@ -2254,9 +1996,44 @@ open class AutoBillAccessibilityService : AccessibilityService() {
 
     /** 团子现在占着屏幕上哪一块。系统截图时没法先藏起来，会被拍进去，上面的金额店名不能当成账单。 */
     private fun bubbleOnScreen(): android.graphics.Rect? {
+        curtained?.let { return it }
         val view = overlayView?.takeIf { it.isAttachedToWindow && it.visibility == View.VISIBLE } ?: return null
         val at = IntArray(2).also(view::getLocationOnScreen)
         return android.graphics.Rect(at[0], at[1], at[0] + view.width, at[1] + view.height)
+    }
+
+    /**
+     * 系统在截图：先把团子藏起来。安卓不会在截之前告诉别的应用，所以头一张里还是会有它（[GalleryImages.cover] 涂掉），
+     * 能避开的是接着截的长图。用户自己正点着团子截的时候不管。
+     */
+    private fun drawCurtain() {
+        val now = android.os.SystemClock.uptimeMillis()
+        curtainUntil = now + CURTAIN_MS
+        if (curtainFrom != 0L || captureInFlight) return
+        curtained = bubbleOnScreen()
+        curtainFrom = now
+        hideHint()
+        overlayView?.visibility = View.INVISIBLE
+        mainHandler.removeCallbacks(curtainCheck)
+        mainHandler.postDelayed(curtainCheck, CURTAIN_CHECK_MS)
+    }
+
+    private fun liftCurtain() {
+        mainHandler.removeCallbacks(curtainCheck)
+        curtainFrom = 0L
+        curtained = null
+        if (!captureInFlight) overlayView?.visibility = View.VISIBLE
+    }
+
+    /** 截图的预览或长截图的界面还开着，[since] 是从什么时候开始等的。 */
+    private fun shotUiUp(since: Long): Boolean {
+        if (activePackage()?.let(SystemShots::isShotUi) == true) return true
+        if (android.os.SystemClock.uptimeMillis() - since > SHOT_WINDOW_MS) return false
+        return try {
+            windows.any { SystemShots.isShotWindow(it.root?.packageName?.toString().orEmpty(), it.title?.toString().orEmpty()) }
+        } catch (_: Exception) {
+            false
+        }
     }
 
     /** 支付类应用里截的都问；别的应用先在本机认一遍字，像账单才问。 */
@@ -2288,7 +2065,7 @@ open class AutoBillAccessibilityService : AccessibilityService() {
             when {
                 shots == null || appVisible || waited > SHOT_GIVE_UP_MS || shot.id in doneShots -> discard(ready)
                 // 还在截（长截图的界面开着）、上一笔还在记：等一等。
-                captureInFlight || job?.state == CaptureJob.State.WORKING || activePackage()?.let(SystemShots::isShotUi) == true ->
+                captureInFlight || job?.state == CaptureJob.State.WORKING || shotUiUp(since) ->
                     offerSoon(shot, ready, page, since)
                 else -> offer(shot, ready, page)
             }
@@ -2298,8 +2075,12 @@ open class AutoBillAccessibilityService : AccessibilityService() {
     /** 弹出和点团子截图一样的那一条。同一页先截了普通的、又截了长的，只留长的。 */
     private fun offer(shot: SystemShot, ready: ShotFile, page: SeenPage?) {
         val covered = shotFiles.filter { (id, old) -> id == shot.id || (ready.print != null && old.print != null && ready.print.covers(old.print)) }
-        if (covered.isEmpty() && shotFiles.values.any { old -> ready.print != null && old.print?.covers(ready.print) == true }) {
-            return discard(ready)
+        if (covered.isEmpty()) {
+            val longer = shotFiles.values.firstOrNull { old -> ready.print != null && old.print?.covers(ready.print) == true }
+            if (longer != null) {
+                longer.also.add(shot.id)
+                return discard(ready)
+            }
         }
         if (captures.size - covered.size >= MAX_CAPTURES) return discard(ready)
         if (captures.isEmpty()) {
@@ -2313,7 +2094,11 @@ open class AutoBillAccessibilityService : AccessibilityService() {
         for ((id, old) in covered) {
             captures.remove(old.file)
             shotFiles.remove(id)
-            if (id != shot.id) doneShots.add(id)
+            ready.also.addAll(old.also)
+            if (id != shot.id) {
+                doneShots.add(id)
+                ready.also.add(id)
+            }
             discard(old)
         }
         captures.add(ready.file)
@@ -2322,6 +2107,7 @@ open class AutoBillAccessibilityService : AccessibilityService() {
             capturedPages.add(page)
             if (covered.isEmpty()) note(ready.file, page, "shot")
         }
+        liftCurtain()
         showOrRender()
     }
 
@@ -2356,7 +2142,7 @@ open class AutoBillAccessibilityService : AccessibilityService() {
 
     private fun captureEnded() {
         captureInFlight = false
-        overlayView?.visibility = View.VISIBLE
+        if (curtainFrom == 0L) overlayView?.visibility = View.VISIBLE
     }
 
     /**
@@ -2495,6 +2281,7 @@ open class AutoBillAccessibilityService : AccessibilityService() {
     /** 对勾：交给 App 在后台识别，人留在现在的应用里。 */
     private fun confirmCaptures() {
         if (captures.isEmpty()) return
+        captures.replaceAll(::named)
         try {
             addPendingCapture(this, captures.map { it.absolutePath })
         } catch (_: Exception) {
@@ -2513,6 +2300,15 @@ open class AutoBillAccessibilityService : AccessibilityService() {
         toast("正在记，好了提醒你")
         // 让团子先收起来，再启动 App 的引擎；没启动过时要占住主线程一小会儿。
         mainHandler.postDelayed({ handOver() }, 300L)
+    }
+
+    /** 替掉了别的截图的，把那几张的编号也写进文件名。改不了名就照旧，只是少移走那几张。 */
+    private fun named(file: File): File {
+        val also = shotFiles.values.firstOrNull { it.file == file }?.also.orEmpty()
+        val to = File(file.parentFile, GalleryImages.nameWith(file.name, also))
+        if (to == file || !file.renameTo(to)) return file
+        LocalOcr.moved(file.absolutePath, to.absolutePath)
+        return to
     }
 
     private fun handOver() {
@@ -2565,6 +2361,7 @@ open class AutoBillAccessibilityService : AccessibilityService() {
     private fun forgetShots() {
         offered = false
         doneShots.addAll(shotFiles.keys)
+        shotFiles.values.forEach { doneShots.addAll(it.also) }
         shotFiles.clear()
     }
 

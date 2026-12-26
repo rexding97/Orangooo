@@ -19,6 +19,8 @@
     <uses-permission android:name="android.permission.READ_MEDIA_IMAGES"/>
     <uses-permission android:name="android.permission.READ_MEDIA_VISUAL_USER_SELECTED"/>
     <uses-permission android:name="android.permission.READ_EXTERNAL_STORAGE" android:maxSdkVersion="32"/>
+    <!-- 记好后把截图移到回收站时不用每次弹窗：用户自己到系统设置里打开才有，默认没有。 -->
+    <uses-permission android:name="android.permission.MANAGE_MEDIA"/>
     <application
         android:label="橙团记账"
         android:name=".ChengtuanApplication"
@@ -150,7 +152,7 @@
         <service
             android:name=".CaptureTileService"
             android:exported="true"
-            android:icon="@drawable/ic_screenshot_capture"
+            android:icon="@drawable/ic_capture_tile"
             android:label="@string/capture_tile_label"
             android:permission="android.permission.BIND_QUICK_SETTINGS_TILE">
             <intent-filter>

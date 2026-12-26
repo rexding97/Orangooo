@@ -88,10 +88,6 @@ object PageRules {
         ""
     }
 
-    /** 这一页已经手动设过要弹。 */
-    fun has(context: Context, pkg: String, activity: String, anchors: List<String>) =
-        all(context).any { !it.mute && it.pkg == pkg && it.activity == activity && it.anchors == anchors }
-
     /** [page] 是定这条时看着的那一页；原来说反话的那几条不再算数，以最后一次说的为准。 */
     fun add(context: Context, rule: TriggerRule, page: List<String>) {
         val rows = BillPage.clean(page)

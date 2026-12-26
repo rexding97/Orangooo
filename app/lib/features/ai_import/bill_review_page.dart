@@ -61,7 +61,9 @@ class _BillReviewPageState extends ConsumerState<BillReviewPage> {
   bool _saving = false;
   bool _closing = false;
   Map<int, Category> _categories = {};
-  late bool _trashOriginals = TrashOriginals.byDefault(ref.read(sharedPreferencesProvider));
+
+  /// 用户点过「移到回收站」才有值，没点过按设置里的默认。
+  bool? _trashOriginals;
 
   @override
   void initState() {
@@ -322,9 +324,10 @@ class _BillReviewPageState extends ConsumerState<BillReviewPage> {
       _closing = true;
       final gallery = ref.read(galleryServiceProvider);
       final navigator = Navigator.of(context);
-      final trash = _trashOriginals ? saved.originals : const <int>{};
+      final prefs = ref.read(sharedPreferencesProvider);
+      final trash = TrashOriginals.pick(prefs, saved.originals, _trashOriginals);
       widget.onSaved(saved);
-      unawaited(trashOriginals(gallery, navigator, trash));
+      unawaited(trashOriginals(gallery, navigator, prefs, trash));
     } catch (e) {
       if (!mounted) return;
       setState(() => _saving = false);
@@ -1134,7 +1137,7 @@ class _BillReviewPageState extends ConsumerState<BillReviewPage> {
     final readOnly = ref.watch(ledgerReadOnlyReasonProvider);
     final go = _review.ready;
     final held = all.where(_review.isHeld).toList();
-    final originals = _review.originalsOf(go).length;
+    final trash = TrashOriginals.row(ref.read(sharedPreferencesProvider), _review.originalsOf(go), _trashOriginals);
     final skipped = all.length - go.length - held.length;
     final hint =
         readOnly ??
@@ -1145,11 +1148,11 @@ class _BillReviewPageState extends ConsumerState<BillReviewPage> {
           _ => null,
         };
     return _bar(c, [
-      if (originals > 0)
+      if (trash.count > 0)
         CheckRow(
-          '记下后把这 $originals 张截图移到相册回收站',
+          '记下后把这 ${trash.count} 张截图移到相册回收站',
           key: const ValueKey('trash-originals'),
-          value: _trashOriginals,
+          value: trash.on,
           onChanged: _saving ? null : (v) => setState(() => _trashOriginals = v),
         ),
       if (hint != null)

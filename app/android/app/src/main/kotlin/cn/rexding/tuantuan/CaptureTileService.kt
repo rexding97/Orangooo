@@ -32,7 +32,7 @@ class CaptureTileService : TileService() {
                 activity.getSystemService(StatusBarManager::class.java).requestAddTileService(
                     ComponentName(context, CaptureTileService::class.java),
                     context.getString(R.string.capture_tile_label),
-                    Icon.createWithResource(context, R.drawable.ic_screenshot_capture),
+                    Icon.createWithResource(context, R.drawable.ic_capture_tile),
                     context.mainExecutor,
                 ) { code ->
                     when (code) {

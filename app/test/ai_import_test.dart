@@ -19,6 +19,7 @@ import 'package:chengtuan_ledger/app.dart';
 import 'package:chengtuan_ledger/core/router/app_router.dart';
 import 'package:chengtuan_ledger/core/services/gallery_service.dart';
 import 'package:chengtuan_ledger/core/services/image_picker_service.dart';
+import 'package:chengtuan_ledger/core/theme/app_themes.dart';
 import 'package:chengtuan_ledger/core/theme/theme_controller.dart';
 import 'package:chengtuan_ledger/core/widgets/svg_asset_cache.dart';
 import 'package:chengtuan_ledger/data/database/app_database.dart';
@@ -74,6 +75,13 @@ class _FakeGallery extends GalleryService {
   final List<List<int>> trashed = [];
   Object? error;
   late List<String> source;
+  SilentTrash silent = SilentTrash.none;
+
+  @override
+  Future<SilentTrash> getSilentTrash() async => silent;
+
+  @override
+  Future<SilentTrash> askSilentTrash() async => silent = SilentTrash.on;
 
   @override
   Future<({List<String> paths, int skipped})?> pick({required int limit}) async => (
@@ -1381,7 +1389,7 @@ void main() {
     await _waitReview(tester);
     await _pumpUntil(tester, () => h.container.read(aiJobsProvider).single.drafts!.last.skip);
     await tester.pumpAndSettle();
-    expect(h.container.read(aiJobsProvider).single.originals, [11, 12, 13], reason: '存成草稿后文件名变了，编号还在');
+    expect([for (final o in h.container.read(aiJobsProvider).single.originals) o?.id], [11, 12, 13], reason: '存成草稿后文件名变了，编号还在');
     expect(find.text('记下后把这 2 张截图移到相册回收站'), findsOneWidget);
     expect(tester.widget<CheckRow>(trashCheck).value, isTrue);
     await tester.tap(find.byKey(const ValueKey('ai-save-button')));
@@ -1393,6 +1401,26 @@ void main() {
     expect(await h.db.select(h.db.bills).get(), hasLength(3));
   });
 
+  testWidgets('单笔记好后头一次删截图：识别页关掉了才问，点了去打开就删', (tester) async {
+    final gallery = _FakeGallery([11])..silent = SilentTrash.off;
+    final h = await _pumpAiApp(tester, demoImages: const [1], gallery: gallery, response: shots([[0]]));
+    await TrashOriginals.setByDefault(h.container.read(sharedPreferencesProvider), true);
+    await tester.tap(find.byKey(const ValueKey('home-ai-button')));
+    await _waitAddBill(tester);
+    await _tapAddBillSave(tester);
+    final go = find.byKey(const ValueKey('silent-trash-go'));
+    await _pumpUntil(tester, () => go.evaluate().isNotEmpty);
+    await tester.pumpAndSettle();
+    expect(find.byType(AiImportPage), findsNothing);
+    await tester.tap(go);
+    await _pumpUntil(tester, () => gallery.trashed.isNotEmpty);
+    await tester.pumpAndSettle();
+    expect(go, findsNothing);
+    expect(gallery.trashed, [
+      [11],
+    ]);
+  });
+
   testWidgets('相册原图：不知道是相册里哪一张时没有这个选项', (tester) async {
     await _pumpAiApp(tester, demoImages: const [1, 2], gallery: _FakeGallery([0, 0]), response: shots([[0], [1]]));
     await tester.tap(find.byKey(const ValueKey('home-ai-button')));
@@ -1402,9 +1430,54 @@ void main() {
   });
 
   test('相册编号从文件名里读，只认自己写的那种', () {
-    expect(GalleryService.originalOf('/c/share_1_0_m123.png'), 123);
+    final picked = GalleryService.originalOf('/c/share_1_0_m123.png')!;
+    expect((picked.id, picked.shot, picked.also.length), (123, false, 0));
+    final shot = GalleryService.originalOf('/c/share_1_0_s43-42.png')!;
+    expect((shot.id, shot.shot), (43, true));
+    expect(shot.also, [42]);
+    for (final o in [picked, shot]) {
+      final back = OriginalImage.fromJson(o.toJson())!;
+      expect((back.id, back.shot, back.also.join()), (o.id, o.shot, o.also.join()));
+    }
     expect(GalleryService.originalOf('/c_m9/share_1_0.png'), isNull);
     expect(GalleryService.originalOf('/c/0.png'), isNull);
+  });
+
+  testWidgets('头一次删截图时说清楚、带去开权限，之后不再问', (tester) async {
+    SharedPreferences.setMockInitialValues({});
+    final prefs = await SharedPreferences.getInstance();
+    final gallery = _FakeGallery(const [])..silent = SilentTrash.off;
+    final navigator = GlobalKey<NavigatorState>();
+    await tester.pumpWidget(MaterialApp(theme: buildAppTheme(appThemes.first), navigatorKey: navigator, home: const Scaffold()));
+    final first = trashOriginals(gallery, navigator.currentState!, prefs, [43, 42]);
+    await tester.pumpAndSettle();
+    expect(gallery.trashed, isEmpty, reason: '说清楚之前不动');
+    await tester.tap(find.byKey(const ValueKey('silent-trash-go')));
+    await tester.pumpAndSettle();
+    await first;
+    expect(gallery.silent, SilentTrash.on);
+    gallery.silent = SilentTrash.off;
+    await trashOriginals(gallery, navigator.currentState!, prefs, [44]);
+    await tester.pumpAndSettle();
+    expect(find.byKey(const ValueKey('silent-trash-go')), findsNothing);
+    expect(gallery.trashed, [
+      [43, 42],
+      [44],
+    ]);
+  });
+
+  test('系统截图默认移走，连同被长图替掉的那张；自己选的图不会顺带移走', () async {
+    SharedPreferences.setMockInitialValues({});
+    final prefs = await SharedPreferences.getInstance();
+    const all = [OriginalImage(11), OriginalImage(43, shot: true, also: [42])];
+    expect(TrashOriginals.pick(prefs, all, null), {43, 42});
+    expect(TrashOriginals.row(prefs, all, null), (on: true, count: 2));
+    expect(TrashOriginals.pick(prefs, all, true), {11, 43, 42});
+    expect(TrashOriginals.pick(prefs, all, false), isEmpty);
+    expect(TrashOriginals.row(prefs, all, false), (on: false, count: 3));
+    await TrashOriginals.setShotsByDefault(prefs, false);
+    expect(TrashOriginals.pick(prefs, all, null), isEmpty);
+    expect(TrashOriginals.row(prefs, const [], null), (on: false, count: 0));
   });
 
   test('旧服务端把退款拆成单独草稿：只有一笔消费时并回去，对不上的不动', () {

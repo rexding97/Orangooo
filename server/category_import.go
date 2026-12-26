@@ -15,13 +15,16 @@ import (
 // 手机下次同步时自动拿到分类并下载图标，不需要在 App 里打包图标。
 //
 // 规则（可重复执行）：
-//   - 按名字查重：大类按「支出 + 一级 + 同名」，小类按「同一大类下同名」；已有的不重建。
+//   - 按名字查重：大类按「同为支出或收入 + 一级 + 同名」，小类按「同一大类下同名」；已有的不重建。
 //   - 已有的同名分类如果还是内置图标，换成方案里的图标；已经是自定义图标的不动。
 //   - 新建的排在现有分类后面。
 
 type categoryPreset struct {
 	Groups []struct {
-		Name     string `json:"name"`
+		// 支出（默认）还是收入。
+		Kind string `json:"kind"`
+		Name string `json:"name"`
+		// 大类可以不写图标：只是为了找到它下面的小类。
 		Icon     string `json:"icon"`
 		Children []struct {
 			Name string `json:"name"`
@@ -182,11 +185,11 @@ func (s *Store) ImportCategoryPreset(username, dir string, dryRun bool) (categor
 		stats.IconsUpdated++
 		return nil
 	}
-	maxSort := func(parent string) int {
+	maxSort := func(parent, kind string) int {
 		m := -1
 		for _, c := range cats {
 			p, _ := c.data["parent_uuid"].(string)
-			if p != parent || (parent == "" && c.str("kind") != "expense") {
+			if p != parent || (parent == "" && c.str("kind") != kind) {
 				continue
 			}
 			if v, ok := c.data["sort"].(float64); ok && int(v) > m {
@@ -196,27 +199,39 @@ func (s *Store) ImportCategoryPreset(username, dir string, dryRun bool) (categor
 		return m
 	}
 
-	topSort := maxSort("")
+	topSort := map[string]int{"expense": maxSort("", "expense"), "income": maxSort("", "income")}
 	for gi, g := range preset.Groups {
 		colorSlot := gi % 4
-		gsha, err := loadIcon(g.Icon)
-		if err != nil {
-			return stats, err
+		kind := g.Kind
+		if kind == "" {
+			kind = "expense"
+		}
+		if _, ok := topSort[kind]; !ok {
+			return stats, fmt.Errorf("%s: unknown kind %q", g.Name, kind)
+		}
+		gsha := ""
+		if g.Icon != "" {
+			if gsha, err = loadIcon(g.Icon); err != nil {
+				return stats, err
+			}
 		}
 		var group *catRec
 		for i := range cats {
 			p, _ := cats[i].data["parent_uuid"].(string)
-			if p == "" && cats[i].str("kind") == "expense" && strings.TrimSpace(cats[i].str("name")) == g.Name {
+			if p == "" && cats[i].str("kind") == kind && strings.TrimSpace(cats[i].str("name")) == g.Name {
 				group = &cats[i]
 				break
 			}
 		}
 		if group == nil {
-			topSort++
+			if gsha == "" {
+				return stats, fmt.Errorf("%s: new category needs an icon", g.Name)
+			}
+			topSort[kind]++
 			c, err := newRec(map[string]any{
 				"created_at": now, "ledger_uuid": ledger.UUID, "parent_uuid": nil,
-				"kind": "expense", "name": g.Name, "icon_type": "custom", "icon_ref": gsha,
-				"color_slot": colorSlot, "sort": topSort, "hidden": false,
+				"kind": kind, "name": g.Name, "icon_type": "custom", "icon_ref": gsha,
+				"color_slot": colorSlot, "sort": topSort[kind], "hidden": false,
 			})
 			if err != nil {
 				return stats, err
@@ -224,11 +239,13 @@ func (s *Store) ImportCategoryPreset(username, dir string, dryRun bool) (categor
 			cats = append(cats, c)
 			group = &cats[len(cats)-1]
 			stats.GroupsCreated++
-		} else if err := updateIcon(*group, gsha); err != nil {
-			return stats, err
+		} else if gsha != "" {
+			if err := updateIcon(*group, gsha); err != nil {
+				return stats, err
+			}
 		}
 		groupUUID := group.rec.UUID
-		childSort := maxSort(groupUUID)
+		childSort := maxSort(groupUUID, kind)
 		for _, ch := range g.Children {
 			sha, err := loadIcon(ch.Icon)
 			if err != nil {
@@ -251,7 +268,7 @@ func (s *Store) ImportCategoryPreset(username, dir string, dryRun bool) (categor
 			childSort++
 			c, err := newRec(map[string]any{
 				"created_at": now, "ledger_uuid": ledger.UUID, "parent_uuid": groupUUID,
-				"kind": "expense", "name": ch.Name, "icon_type": "custom", "icon_ref": sha,
+				"kind": kind, "name": ch.Name, "icon_type": "custom", "icon_ref": sha,
 				"color_slot": colorSlot, "sort": childSort, "hidden": false,
 			})
 			if err != nil {

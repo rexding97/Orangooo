@@ -221,60 +221,12 @@ class ScreenshotCaptureService {
     }
   }
 
-  /// 采样模式：是否记录最近打开的支持应用页面（只存本机，用于挑选触发页）。
-  Future<bool> isSamplingEnabled() async {
-    try {
-      final result = await _channel.invokeMethod<bool>('isSamplingEnabled');
-      return result ?? false;
-    } on MissingPluginException {
-      return false;
-    } on PlatformException {
-      return false;
-    }
-  }
-
-  Future<bool> setSamplingEnabled(bool enabled) async {
-    try {
-      final result = await _channel.invokeMethod<bool>(
-        'setSamplingEnabled',
-        enabled,
-      );
-      return result ?? enabled;
-    } on MissingPluginException {
-      return enabled;
-    } on PlatformException {
-      return !enabled;
-    }
-  }
-
   List<Map<String, dynamic>> _mapList(Object? value) {
     if (value is! List) return const <Map<String, dynamic>>[];
     return value
         .whereType<Map>()
         .map((m) => m.map((k, v) => MapEntry(k.toString(), v)))
         .toList();
-  }
-
-  /// 采样到的最近页面列表（本机，最多 30 条）。
-  Future<List<Map<String, dynamic>>> getPageSamples() async {
-    try {
-      final result = await _channel.invokeMethod<List<Object?>>('getPageSamples');
-      return _mapList(result);
-    } on MissingPluginException {
-      return const <Map<String, dynamic>>[];
-    } on PlatformException {
-      return const <Map<String, dynamic>>[];
-    }
-  }
-
-  Future<void> clearPageSamples() async {
-    try {
-      await _channel.invokeMethod<void>('clearPageSamples');
-    } on MissingPluginException {
-      // 非 Android 或测试环境：忽略。
-    } on PlatformException {
-      // 清空失败时由页面提示重试。
-    }
   }
 
   /// 下拉快捷开关里有没有放「截屏记账」。
@@ -295,6 +247,7 @@ class ScreenshotCaptureService {
       ShotWatch.fromMap(await _quiet<Map<Object?, Object?>>('setShotWatch', on));
 
   /// 用户手动截过的页面。`state`：auto 会自己弹，never 说过不弹，ask 可以定成自动弹，thin 文字太少认不出。
+  /// `listed` 是已经在弹或不弹的名单里。
   Future<List<Map<String, dynamic>>> getManualPages() async => _mapList(await _quiet<List<Object?>>('getManualPages'));
 
   /// 以后到这类页面自动弹出团子；文字太少认不出来的返回 false。
@@ -306,20 +259,6 @@ class ScreenshotCaptureService {
   Future<List<Map<String, dynamic>>> getTriggerRules() async {
     try {
       final result = await _channel.invokeMethod<List<Object?>>('getTriggerRules');
-      return _mapList(result);
-    } on MissingPluginException {
-      return const <Map<String, dynamic>>[];
-    } on PlatformException {
-      return const <Map<String, dynamic>>[];
-    }
-  }
-
-  Future<List<Map<String, dynamic>>> addTriggerRuleFromSample(int sampleId) async {
-    try {
-      final result = await _channel.invokeMethod<List<Object?>>(
-        'addTriggerRuleFromSample',
-        sampleId,
-      );
       return _mapList(result);
     } on MissingPluginException {
       return const <Map<String, dynamic>>[];

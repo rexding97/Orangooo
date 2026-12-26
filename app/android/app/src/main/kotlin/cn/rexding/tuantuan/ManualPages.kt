@@ -45,7 +45,7 @@ object ManualPages {
         return true
     }
 
-    /** state：auto 会自己弹，never 用户说过不弹，ask 可以定成自动弹，thin 文字太少认不出。 */
+    /** state：auto 会自己弹，never 用户说过不弹，ask 可以定成自动弹，thin 文字太少认不出。listed 是已经在弹或不弹的名单里，不用再列一遍。 */
     fun forUi(context: Context): List<Map<String, Any>> = all(context).map { e ->
         val rule = PageRules.find(context, e.pkg, e.activity, e.labels.toList())
         val state = when {
@@ -57,6 +57,7 @@ object ManualPages {
         mapOf(
             "id" to e.id, "at" to e.at, "pkg" to e.pkg, "app" to PageRules.appName(context, e.pkg),
             "title" to e.title, "how" to e.how, "count" to e.count, "state" to state,
+            "listed" to (rule != null),
         )
     }
 

@@ -17,8 +17,6 @@ class _FakeScreenshotCaptureService extends ScreenshotCaptureService {
   bool ocrOnly = false;
   bool alwaysShow = false;
   int autoHideSeconds = 15;
-  bool samplingEnabled = false;
-  List<Map<String, dynamic>> samples = [];
   List<Map<String, dynamic>> rules = [];
   int openSettingsCalls = 0;
   int openAppDetailsCalls = 0;
@@ -88,51 +86,8 @@ class _FakeScreenshotCaptureService extends ScreenshotCaptureService {
   Future<Map<String, dynamic>> getCaptureDiagnostics() async => diagnostics;
 
   @override
-  Future<bool> isSamplingEnabled() async => samplingEnabled;
-
-  @override
-  Future<bool> setSamplingEnabled(bool enabled) async {
-    samplingEnabled = enabled;
-    return enabled;
-  }
-
-  @override
-  Future<List<Map<String, dynamic>>> getPageSamples() async {
-    final ruleKeys = rules
-        .map((r) => '${r['pkg']}|${r['title']}')
-        .toSet();
-    return samples.map((s) {
-      final m = Map<String, dynamic>.of(s);
-      m['inRules'] = ruleKeys.contains('${s['pkg']}|${s['title']}');
-      return m;
-    }).toList();
-  }
-
-  @override
-  Future<void> clearPageSamples() async {
-    samples.clear();
-  }
-
-  @override
   Future<List<Map<String, dynamic>>> getTriggerRules() async =>
       List<Map<String, dynamic>>.of(rules);
-
-  @override
-  Future<List<Map<String, dynamic>>> addTriggerRuleFromSample(
-    int sampleId,
-  ) async {
-    final sample = samples.firstWhere(
-      (s) => (s['id'] as num).toInt() == sampleId,
-    );
-    rules.add({
-      'id': 9001,
-      'at': sample['at'],
-      'pkg': sample['pkg'],
-      'title': sample['title'],
-      'anchors': sample['anchors'],
-    });
-    return List<Map<String, dynamic>>.of(rules);
-  }
 
   @override
   Future<List<Map<String, dynamic>>> removeTriggerRule(int ruleId) async {
@@ -154,7 +109,8 @@ class _FakeScreenshotCaptureService extends ScreenshotCaptureService {
   Future<List<Map<String, dynamic>>> getManualPages() async => pages;
   @override
   Future<bool> autoShowManualPage(int id) async {
-    pages = [for (final p in pages) p['id'] == id ? {...p, 'state': 'auto'} : p];
+    pages = [for (final p in pages) p['id'] == id ? {...p, 'state': 'auto', 'listed': true} : p];
+    rules = [...rules, {...pages.firstWhere((p) => p['id'] == id), 'anchors': <String>[]}];
     return true;
   }
 
@@ -282,42 +238,14 @@ void main() {
       await listening.cancel();
     });
 
-    test('采样与触发页通道', () async {
+    test('触发页通道', () async {
       messenger.setMockMethodCallHandler(channel, (call) async {
         switch (call.method) {
-          case 'isSamplingEnabled':
-            return false;
-          case 'setSamplingEnabled':
-            return call.arguments as bool;
-          case 'getPageSamples':
-            return <Object?>[
-              <String, Object?>{
-                'id': 1,
-                'at': 2,
-                'pkg': 'com.tencent.mm',
-                'title': '转账',
-                'preview': '转账说明 · 转账单号',
-                'anchors': <String>['转账说明', '转账单号'],
-                'inRules': false,
-              },
-            ];
-          case 'clearPageSamples':
-            return null;
           case 'getTriggerRules':
             return <Object?>[
               <String, Object?>{
                 'id': 9,
                 'at': 10,
-                'pkg': 'com.tencent.mm',
-                'title': '转账',
-                'anchors': <String>['转账说明'],
-              },
-            ];
-          case 'addTriggerRuleFromSample':
-            return <Object?>[
-              <String, Object?>{
-                'id': 11,
-                'at': 12,
                 'pkg': 'com.tencent.mm',
                 'title': '转账',
                 'anchors': <String>['转账说明'],
@@ -331,15 +259,8 @@ void main() {
       });
 
       final service = ScreenshotCaptureService(channel);
-      expect(await service.isSamplingEnabled(), isFalse);
-      expect(await service.setSamplingEnabled(true), isTrue);
-      final samples = await service.getPageSamples();
-      expect(samples.single['title'], '转账');
-      expect(samples.single['anchors'], ['转账说明', '转账单号']);
       expect((await service.getTriggerRules()).single['id'], 9);
-      expect((await service.addTriggerRuleFromSample(1)).single['id'], 11);
       expect(await service.removeTriggerRule(11), isEmpty);
-      await service.clearPageSamples();
     });
 
     test('原生通道不可用时返回安全默认值', () async {
@@ -512,83 +433,12 @@ void main() {
 
       await tap('manual-auto-2');
       expect(fake.pages[1]['state'], 'auto');
-      expect(find.textContaining('下拉截的 · 2 次'), findsOneWidget);
-      expect(find.text('会自动弹'), findsNWidgets(2));
+      expect(find.textContaining('下拉截的 · 2 次'), findsNothing, reason: '挪到会弹的名单里，不列两遍');
+      expect(find.text('会自动弹的页面（1）'), findsOneWidget);
+      expect(find.text('会自动弹'), findsOneWidget);
       expect(find.text('文字太少，认不出'), findsOneWidget);
       await tap('screenshot-clear-manual');
       expect(fake.pages, isEmpty);
-    });
-
-    testWidgets('触发页面采样：显示记录页面、设为触发页与删除规则', (tester) async {
-      final fake = _FakeScreenshotCaptureService()
-        ..samples = [
-          {
-            'id': 1001,
-            'at': DateTime(2026, 12, 20, 9, 15).millisecondsSinceEpoch,
-            'pkg': 'com.eg.android.AlipayGphone',
-            'title': '账单详情',
-            'preview': '账单详情 · 退款成功 · 88.00',
-            'fullText': '账单详情\n退款成功\n88.00\n关联记录\n查看原账单',
-            'anchors': ['账单详情', '退款成功'],
-            'inRules': false,
-          },
-        ];
-      SharedPreferences.setMockInitialValues({});
-      final prefs = await SharedPreferences.getInstance();
-      await tester.pumpWidget(
-        ProviderScope(
-          overrides: [
-            screenshotCaptureServiceProvider.overrideWithValue(fake),
-            sharedPreferencesProvider.overrideWithValue(prefs),
-          ],
-          child: MaterialApp(
-            theme: buildAppTheme(themeSpecById('cream-strawberry')),
-            home: const ScreenshotCaptureSettingsPage(),
-          ),
-        ),
-      );
-      await tester.pumpAndSettle();
-      await tester.scrollUntilVisible(
-        find.text('触发页面（协同设置）'),
-        150,
-        scrollable: find.byType(Scrollable).first,
-      );
-      await tester.pumpAndSettle();
-      expect(find.byKey(const ValueKey('screenshot-sample-1001')), findsOneWidget);
-      expect(find.textContaining('账单详情 · 退款成功'), findsOneWidget);
-
-      await tester.tap(find.byKey(const ValueKey('screenshot-sample-1001')));
-      await tester.pumpAndSettle();
-      expect(find.text('采集到的页面内容'), findsOneWidget);
-      expect(find.textContaining('关联记录'), findsOneWidget);
-      await tester.tap(find.byKey(const ValueKey('screenshot-sample-detail-close')));
-      await tester.pumpAndSettle();
-
-      final samplingSwitch = find.byKey(
-        const ValueKey('screenshot-sampling-switch'),
-      );
-      await tester.ensureVisible(samplingSwitch);
-      await tester.pumpAndSettle();
-      await tester.tap(samplingSwitch);
-      await tester.pumpAndSettle();
-      expect(fake.samplingEnabled, isTrue);
-
-      final addFinder = find.byKey(const ValueKey('screenshot-sample-add-1001'));
-      await tester.ensureVisible(addFinder);
-      await tester.pumpAndSettle();
-      await tester.tap(addFinder);
-      await tester.pumpAndSettle();
-      expect(fake.rules.length, 1);
-
-      await tester.scrollUntilVisible(
-        find.byKey(const ValueKey('screenshot-rule-delete-9001')),
-        120,
-        scrollable: find.byType(Scrollable).first,
-      );
-      await tester.pumpAndSettle();
-      await tester.tap(find.byKey(const ValueKey('screenshot-rule-delete-9001')));
-      await tester.pumpAndSettle();
-      expect(fake.rules, isEmpty);
     });
 
     testWidgets('说过不弹的页面能改回来，下拉开关能添加', (tester) async {

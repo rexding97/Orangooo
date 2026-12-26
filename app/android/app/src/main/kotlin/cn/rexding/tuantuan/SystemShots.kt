@@ -113,6 +113,17 @@ class SystemShots(private val context: Context, private val main: Handler, priva
 
         fun isShotUi(pkg: String) = pkg == "com.android.systemui" || shotUi.containsMatchIn(pkg)
 
+        /** 窗口的名字或应用一看就是截图用的；状态栏也是 systemui，所以不能只看它。 */
+        fun isShotWindow(pkg: String, title: String) = shotUi.containsMatchIn(pkg) || shotUi.containsMatchIn(title)
+
+        /** 各家截图界面的应用：它们一出现就知道正在截。 */
+        val uiPackages = setOf(
+            "com.miui.screenshot", // 小米
+            "com.oplus.screenshot", "com.coloros.screenshot", // OPPO、一加
+            "com.vivo.smartshot", // vivo
+            "com.samsung.android.app.smartcapture", // 三星
+        )
+
         val permissions: Array<String>
             get() = when {
                 Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE ->
@@ -120,6 +131,19 @@ class SystemShots(private val context: Context, private val main: Handler, priva
                 Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU -> arrayOf(Manifest.permission.READ_MEDIA_IMAGES)
                 else -> arrayOf(Manifest.permission.READ_EXTERNAL_STORAGE)
             }
+
+        /** 还在相册里的那几张；有的手机截成长图后会自己删掉原来那张。没给全部照片权限时看不出来，原样返回。 */
+        fun existing(context: Context, ids: List<Long>): List<Long> {
+            if (access(context) != "all") return ids
+            return try {
+                context.contentResolver.query(
+                    MediaStore.Images.Media.EXTERNAL_CONTENT_URI, arrayOf(MediaStore.MediaColumns._ID),
+                    "${MediaStore.MediaColumns._ID} IN (${ids.joinToString(",")})", null, null,
+                )?.use { c -> buildSet { while (c.moveToNext()) add(c.getLong(0)) } }?.let { found -> ids.filter { it in found } } ?: ids
+            } catch (_: Exception) {
+                ids
+            }
+        }
 
         /** all 能看到新截图；some 是只给了选中的几张，看不到新的；none 没给。 */
         fun access(context: Context): String {

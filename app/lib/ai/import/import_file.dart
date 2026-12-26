@@ -144,6 +144,8 @@ Future<ImportFile> _openZip(
     throw ImportFileException(
       files.any((f) => p.extension(f.name).toLowerCase() == '.pdf')
           ? '压缩包里是 PDF，暂时读不了；导出时请选表格（Excel 或 CSV）'
+          : images.isNotEmpty
+          ? '压缩包里只有图片。想换分类图标，到「分类与图标」最下面点「导入图标包」'
           : '压缩包里没有找到表格文件',
     );
   }
@@ -182,6 +184,10 @@ Future<List<ImportTable>> _readTables(
   if (startsWith([0x25, 0x50, 0x44, 0x46])) {
     throw const ImportFileException('暂时读不了 PDF；导出时请选表格（Excel 或 CSV）');
   }
+  if (_isImage(bytes)) {
+    // 不拦下来会被当成 GBK 文字读，整篇乱码发给 AI。
+    throw const ImportFileException('助手还看不了图片。认账单请用「图记」；想拿它当分类图标，到「分类与图标」里点分类的图标上传');
+  }
   final text = await _decodeText(bytes, decodeLegacy);
   final head = text.trimLeft();
   if (head.startsWith('{') || head.startsWith('[')) {
@@ -195,6 +201,16 @@ Future<List<ImportTable>> _readTables(
     return _readHtml(text);
   }
   return [ImportTable('', parseDelimited(text))];
+}
+
+bool _isImage(Uint8List b) {
+  bool at(int offset, List<int> magic) =>
+      b.length >= offset + magic.length && [for (var i = 0; i < magic.length; i++) b[offset + i] == magic[i]].every((v) => v);
+  return at(0, [0xff, 0xd8, 0xff]) || // JPG
+      at(0, [0x89, 0x50, 0x4e, 0x47]) || // PNG
+      at(0, ascii.encode('GIF8')) ||
+      at(0, ascii.encode('RIFF')) && at(8, ascii.encode('WEBP')) ||
+      at(4, ascii.encode('ftyp')); // HEIC、AVIF
 }
 
 Future<String> _decodeText(Uint8List bytes, LegacyTextDecoder? decodeLegacy) async {

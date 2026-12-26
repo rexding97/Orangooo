@@ -426,8 +426,9 @@ extension AssistantPending on AgentActionExecutor {
           throw AgentActionException(BillReview.errorText(e));
         }
         final ref = app!.ref;
-        if (TrashOriginals.byDefault(ref.read(sharedPreferencesProvider)) && saved.originals.isNotEmpty) {
-          unawaited(ref.read(galleryServiceProvider).trash([...saved.originals]).catchError((Object _) => false));
+        final trash = TrashOriginals.pick(ref.read(sharedPreferencesProvider), saved.originals, null);
+        if (trash.isNotEmpty) {
+          unawaited(ref.read(galleryServiceProvider).trash([...trash]).catchError((Object _) => false));
         }
         return done(
           drop ? '已去掉 ${list.length} 笔' : '已记下 ${saved.count} 笔${saved.held > 0 ? '，还有 ${saved.held} 笔待核对' : ''}',

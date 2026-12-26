@@ -133,6 +133,9 @@ class RecurringGenerator {
               existingOccurrences.contains(item.key)) {
             continue;
           }
+          // 自动生成的数据，更新时间记那一期的日子：别的手机后来的删改一定比它新，
+          // 这台晚打开也不会把删掉的账又推回去。
+          final stamp = item.date.isBefore(timestamp) ? item.date : timestamp;
           final billId = await db.into(db.bills).insert(
                 BillsCompanion.insert(
                   uuid: item.uuid,
@@ -150,7 +153,7 @@ class RecurringGenerator {
                   recurringRuleId: Value(rule.id),
                   recurringOccurrence: Value(item.key),
                   createdAt: timestamp,
-                  updatedAt: timestamp,
+                  updatedAt: stamp,
                   deviceId: Value(db.deviceId),
                 ),
               );
@@ -163,7 +166,7 @@ class RecurringGenerator {
                     billId: billId,
                     tagId: tagId,
                     createdAt: timestamp,
-                    updatedAt: timestamp,
+                    updatedAt: stamp,
                     deviceId: Value(db.deviceId),
                   ),
                 );

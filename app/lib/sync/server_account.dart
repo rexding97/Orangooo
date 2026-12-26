@@ -248,6 +248,7 @@ class ServerAccount extends ChangeNotifier {
         inviteCode: inviteCode,
       ),
       text: (e) => switch (e.message) {
+        'registration_closed' => '这台服务器没有开放注册，请让管理它的人帮你建账号',
         'invite_required' => '注册要填邀请码。没有的话，请向提供这个服务的人要一个',
         'invalid_invite' => '邀请码不对，或者已经用完、过期了',
         _ when e.statusCode == 409 => '这个用户名已经被注册了，换一个试试',

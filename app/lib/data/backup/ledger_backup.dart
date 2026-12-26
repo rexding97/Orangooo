@@ -205,9 +205,10 @@ class LedgerBackupService {
       final records = isZip
           ? await _readZip(file, staging, onProgress)
           : await _readOldJson(await file.readAsString(), staging);
-      await _replaceRecords(asNew == null ? records : _renumber(records, asNew));
-      await staging.swapInto(Directory(p.join(mediaStore.rootDir.path, 'media')));
+      // 先放图再换记录：中途被杀只会多出几张没用到的图，不会有账单指着不存在的图。
+      await staging.mergeInto(Directory(p.join(mediaStore.rootDir.path, 'media')));
       mediaStore.forgetVerifiedThumbs();
+      await _replaceRecords(asNew == null ? records : _renumber(records, asNew));
       await mediaStore.ensureDirectories();
       return LedgerBackupImportResult(
         recordCount: records.length,
@@ -371,7 +372,7 @@ class BackupImage {
   bool get isIcon => folder == 'icons';
 }
 
-/// 恢复用的临时图片目录，全部就绪后再和正式目录对调。
+/// 恢复用的临时图片目录，全部就绪后再并进正式目录。
 class _Staging {
   _Staging(this.dir);
   final Directory dir;
@@ -406,11 +407,13 @@ class _Staging {
     images.add(sha);
   }
 
-  Future<void> swapInto(Directory target) async {
-    final old = Directory('${target.path}-old');
-    if (await old.exists()) await old.delete(recursive: true);
-    if (await target.exists()) await target.rename(old.path);
-    await dir.rename(target.path);
-    if (await old.exists()) await old.delete(recursive: true);
+  /// 只添加和替换同名文件，不删原有的图：备份可能不带图片，或只带了一部分。
+  Future<void> mergeInto(Directory target) async {
+    await for (final entry in dir.list(recursive: true)) {
+      if (entry is! File) continue;
+      final to = File(p.join(target.path, p.relative(entry.path, from: dir.path)));
+      await to.parent.create(recursive: true);
+      await entry.rename(to.path);
+    }
   }
 }

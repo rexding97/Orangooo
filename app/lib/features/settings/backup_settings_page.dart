@@ -326,7 +326,7 @@ class _BackupSettingsPageState extends ConsumerState<BackupSettingsPage> {
         title: const Text('导入备份？'),
         content: Text(
           '文件：${picked.name}\n\n'
-          '导入会覆盖本机当前的账本记录、AI 规则/偏好和本地图片，且无法撤销。\n'
+          '导入会覆盖本机当前的账本记录和 AI 规则/偏好，且无法撤销。\n'
           '建议先导出一份当前数据的备份。\n\n'
           '要继续吗？',
           style: TextStyle(color: c.text, height: 1.5),

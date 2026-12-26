@@ -1,4 +1,5 @@
 import 'dart:convert';
+import 'dart:math' as math;
 
 import 'package:drift/drift.dart';
 import 'package:path/path.dart' as p;
@@ -574,17 +575,9 @@ class SyncEngine {
     Map<String, dynamic> row,
     _IdMaps maps,
   ) {
-    final created = _normalizeSec(row['created_at'] as num?);
-    final updated = _normalizeSec(row['updated_at'] as num?);
     final rev = (row['rev'] as num?)?.toInt() ?? 1;
     final deleted = _normalizeSec(row['deleted_at'] as num?);
-    // 数据库里的时间只精确到秒：同一秒内对同一行多次修改时，
-    // 用 rev 把 outgoing updated_at 推到严格递增，避免 LWW 把它们当成重复记录。
-    var effectiveUpdated = updated ?? _nowSec();
-    if (created != null && rev > 1) {
-      final floor = created + (rev - 1);
-      if (effectiveUpdated < floor) effectiveUpdated = floor;
-    }
+    final effectiveUpdated = _pushedUpdatedSec(row);
     return SyncRecord(
       table: table,
       uuid: row['uuid'] as String,
@@ -594,6 +587,16 @@ class SyncEngine {
       deletedAt: deleted == null ? null : isoFromEpochSeconds(deleted),
       data: _encodeData(table, row, maps),
     );
+  }
+
+  /// 推给服务器的更新时间。数据库里只精确到秒：同一秒内对同一行多次修改时，
+  /// 用 rev 把它推到递增，避免被当成重复记录。
+  int _pushedUpdatedSec(Map<String, dynamic> row) {
+    final created = _normalizeSec(row['created_at'] as num?);
+    final rev = (row['rev'] as num?)?.toInt() ?? 1;
+    var updated = _normalizeSec(row['updated_at'] as num?) ?? _nowSec();
+    if (created != null && rev > 1) updated = math.max(updated, created + rev - 1);
+    return updated;
   }
 
   /// 业务表里指向别的表的列（附件的 owner_id 另算）。
@@ -706,38 +709,67 @@ class SyncEngine {
       final uuids = byTable[table];
       if (uuids == null) continue;
       for (final uuid in uuids) {
-        final row = await _row(table, uuid);
-        if (row != null) {
-          records.add(_recordFromRow(table, row, maps));
-          continue;
-        }
-        final tomb = await _query(
-          'SELECT deleted_at FROM sync_tombstones WHERE table_name = ? AND row_uuid = ? LIMIT 1',
-          [table, uuid],
-        );
-        if (tomb.isNotEmpty) {
-          final ms = (tomb.first['deleted_at'] as num?)?.toInt() ??
-              DateTime.now().millisecondsSinceEpoch;
-          final iso =
-              isoUtc(DateTime.fromMillisecondsSinceEpoch(ms, isUtc: true));
-          records.add(SyncRecord(
-            table: table,
-            uuid: uuid,
-            rev: 0,
-            updatedAt: iso,
-            deviceId: db.deviceId,
-            deletedAt: iso,
-          ));
+        final record = await _pendingRecord(table, uuid, maps);
+        if (record != null) {
+          records.add(record);
         } else {
           // 既没有行也没有墓碑：无需推送，清掉队列项。
-          await _run(
-            'DELETE FROM sync_outbox WHERE table_name = ? AND row_uuid = ?',
-            [table, uuid],
-          );
+          await _dequeue(table, uuid);
         }
       }
     }
     return records;
+  }
+
+  /// 队列里这一条现在该推什么；行和墓碑都没有返回 null。
+  Future<SyncRecord?> _pendingRecord(String table, String uuid, _IdMaps maps) async {
+    final row = await _row(table, uuid);
+    if (row != null) return _recordFromRow(table, row, maps);
+    final tomb = await _query(
+      'SELECT deleted_at FROM sync_tombstones WHERE table_name = ? AND row_uuid = ? LIMIT 1',
+      [table, uuid],
+    );
+    if (tomb.isEmpty) return null;
+    final ms = (tomb.first['deleted_at'] as num?)?.toInt() ?? DateTime.now().millisecondsSinceEpoch;
+    final iso = isoUtc(DateTime.fromMillisecondsSinceEpoch(ms, isUtc: true));
+    return SyncRecord(
+      table: table,
+      uuid: uuid,
+      rev: 0,
+      updatedAt: iso,
+      deviceId: db.deviceId,
+      deletedAt: iso,
+    );
+  }
+
+  Future<void> _dequeue(String table, String uuid) async {
+    await _run('DELETE FROM sync_outbox WHERE table_name = ? AND row_uuid = ?', [table, uuid]);
+    await _run('DELETE FROM sync_tombstones WHERE table_name = ? AND row_uuid = ?', [table, uuid]);
+  }
+
+  /// 服务器已经答复过的记录出队。推送期间（传图、等网络）又改过的留在队列里，
+  /// 下一轮再推；按编号一删了之会把那次修改弄丢。
+  Future<void> clearPushed(Iterable<SyncRecord> pushed) async {
+    if (pushed.isEmpty) return;
+    await db.transaction(() async {
+      final maps = await _loadIdMaps();
+      for (final sent in pushed) {
+        final now = await _pendingRecord(sent.table, sent.uuid, maps);
+        if (now == null || jsonEncode(now.toJson()) == jsonEncode(sent.toJson())) {
+          await _dequeue(sent.table, sent.uuid);
+        }
+      }
+    });
+  }
+
+  /// 服务器换了一份数据（从备份恢复过）：本机所有记录重新排队，新旧由服务器按时间裁决。
+  Future<void> enqueueAll() async {
+    for (final table in tableOrder) {
+      await _run(
+        'INSERT OR IGNORE INTO sync_outbox (table_name, row_uuid) SELECT ?, uuid FROM $table',
+        [table],
+      );
+    }
   }
 
   Future<void> clearPendingFor(Iterable<String> uuids) async {
@@ -787,7 +819,7 @@ class SyncEngine {
       await _run('DELETE FROM sync_outbox');
       await _run('DELETE FROM sync_tombstones');
       await _run(
-        "DELETE FROM sync_meta WHERE key IN ('since_seq','last_sync_at','sync_notice','deferred_records')",
+        "DELETE FROM sync_meta WHERE key IN ('since_seq','last_sync_at','sync_notice','deferred_records','server_epoch')",
       );
     });
     db.markTablesUpdated([
@@ -834,20 +866,127 @@ class SyncEngine {
     return base;
   }
 
-  Future<List<SyncRecord>> applyRemoteRecords(List<SyncRecord> records) async {
+  /// 返回这次还写不进去、要留着再试的记录。
+  ///
+  /// [keepLocalPending]：本机有还没推上去、而且更新的修改时，不让收到的旧版本盖掉。
+  /// [settleConflicts]：撞上唯一约束时当场裁决；false 表示先留着，等对方的删除收完。
+  Future<List<SyncRecord>> applyRemoteRecords(
+    List<SyncRecord> records, {
+    bool keepLocalPending = false,
+    bool settleConflicts = true,
+  }) async {
     if (records.isEmpty) return const [];
+    // 同一层里删除的先做，让出唯一约束的位置。
     final sorted = [...records]
-      ..sort((a, b) => _applyRank(a).compareTo(_applyRank(b)));
+      ..sort((a, b) {
+        final rank = _applyRank(a).compareTo(_applyRank(b));
+        return rank != 0 ? rank : (a.isDeleted ? 0 : 1).compareTo(b.isDeleted ? 0 : 1);
+      });
     final deferred = <SyncRecord>[];
     final touched = <String>{};
     await db.applyingRemote(() async {
       for (final record in sorted) {
-        final applied = await _applyOne(record, touched);
-        if (!applied) deferred.add(record);
+        final pending = keepLocalPending && await _isPending(record.table, record.uuid);
+        if (pending && await _localIsNewer(record)) continue;
+        if (!record.isDeleted && _rank.containsKey(record.table)) {
+          final rival = await uniqueRival(record);
+          if (rival != null) {
+            if (!settleConflicts || !await _settle(record, rival, touched)) deferred.add(record);
+            continue;
+          }
+        }
+        if (!await _applyOne(record, touched)) {
+          deferred.add(record);
+        } else if (pending) {
+          // 本机那次修改比服务器上的旧，不用再推了。
+          await _dequeue(record.table, record.uuid);
+        }
       }
     });
     _markDirty(touched);
     return deferred;
+  }
+
+  Future<bool> _isPending(String table, String uuid) async => (await _query(
+    'SELECT 1 FROM sync_outbox WHERE table_name = ? AND row_uuid = ?',
+    [table, uuid],
+  )).isNotEmpty;
+
+  /// 和服务器同一套比法：时间、设备、版本号。
+  Future<bool> _localIsNewer(SyncRecord remote) async {
+    final local = await _pushedVersion(remote.table, remote.uuid);
+    if (local == null) return false;
+    var cmp = local.$1.compareTo(_safeSec(remote.updatedAt, 0));
+    if (cmp == 0) cmp = db.deviceId.compareTo(remote.deviceId);
+    if (cmp == 0) cmp = local.$2.compareTo(remote.rev);
+    return cmp > 0;
+  }
+
+  /// 本机这条推上去时的（更新时间秒，版本号）；不用展开内容，逐条比较也不慢。
+  Future<(int, int)?> _pushedVersion(String table, String uuid) async {
+    final row = await _row(table, uuid);
+    if (row != null) return (_pushedUpdatedSec(row), (row['rev'] as num?)?.toInt() ?? 1);
+    final tomb = await _query(
+      'SELECT deleted_at FROM sync_tombstones WHERE table_name = ? AND row_uuid = ? LIMIT 1',
+      [table, uuid],
+    );
+    final ms = tomb.isEmpty ? null : tomb.first['deleted_at'] as num?;
+    return ms == null ? null : (ms.toInt() ~/ 1000, 0);
+  }
+
+  /// 数据库只允许同一分类同一周期有一条预算、同一规则同一期有一笔账。
+  /// 返回本机占着这个位置的另一条的编号。服务器同步和设备直连共用。
+  Future<String?> uniqueRival(SyncRecord r) async {
+    final d = r.data;
+    final List<Map<String, dynamic>> rows;
+    if (r.table == 'budgets') {
+      rows = await _query(
+        'SELECT b.uuid FROM budgets b LEFT JOIN categories c ON c.id = b.category_id '
+        "WHERE b.deleted_at IS NULL AND b.uuid <> ? AND b.period = ? AND COALESCE(c.uuid, '') = ?",
+        [r.uuid, (d['period'] ?? 'monthly') as String, (d['category_uuid'] ?? '') as String],
+      );
+    } else if (r.table == 'bills' &&
+        d['recurring_rule_uuid'] != null &&
+        d['recurring_occurrence'] != null) {
+      rows = await _query(
+        'SELECT b.uuid FROM bills b JOIN recurring_rules r ON r.id = b.recurring_rule_id '
+        'WHERE b.deleted_at IS NULL AND b.uuid <> ? AND r.uuid = ? AND b.recurring_occurrence = ?',
+        [r.uuid, d['recurring_rule_uuid'] as String, d['recurring_occurrence'] as String],
+      );
+    } else {
+      return null;
+    }
+    return rows.isEmpty ? null : rows.first['uuid'] as String;
+  }
+
+  /// 服务器同步的裁决，规则和设备直连一样：留编号小的那条，另一条当作删除推上去。
+  Future<bool> _settle(SyncRecord incoming, String rivalUuid, Set<String> touched) async {
+    final table = incoming.table;
+    final now = _nowSec();
+    if (incoming.uuid.compareTo(rivalUuid) > 0) {
+      final at = math.max(now, _safeSec(incoming.updatedAt, now) + 1);
+      final lost = SyncRecord(
+        table: table,
+        uuid: incoming.uuid,
+        rev: incoming.rev + 1,
+        updatedAt: isoFromEpochSeconds(at),
+        deviceId: db.deviceId,
+        deletedAt: isoFromEpochSeconds(at),
+        data: incoming.data,
+      );
+      if (!await _applyOne(lost, touched, exact: true)) return false;
+      await enqueueOutbox(table, incoming.uuid);
+      return true;
+    }
+    final rival = await _pushedVersion(table, rivalUuid);
+    final at = math.max(now, (rival?.$1 ?? now) + 1);
+    await _run(
+      'UPDATE $table SET deleted_at = ?, updated_at = ?, rev = rev + 1, device_id = ? WHERE uuid = ?',
+      [at, at, db.deviceId, rivalUuid],
+    );
+    await enqueueOutbox(table, rivalUuid);
+    touched.add(table);
+    return _applyOne(incoming, touched);
   }
 
   Future<void> _applyTombstone(String table, SyncRecord record) async {

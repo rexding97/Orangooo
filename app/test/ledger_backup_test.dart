@@ -209,4 +209,46 @@ void main() {
       '无法恢复',
     );
   });
+  test('用不带图片的备份覆盖这本账：本机原有的图片还在', () async {
+    final tmp = await Directory.systemTemp.createTemp('chengtuan_backup_keep_');
+    addTearDown(() => tmp.delete(recursive: true));
+    final store = MediaStore(Directory(p.join(tmp.path, 'a')));
+    await store.ensureDirectories();
+    final db = AppDatabase(NativeDatabase.memory(), deviceId: 'backup-keep');
+    addTearDown(db.close);
+    await seedIfNeeded(db, now: DateTime(2026, 12, 1));
+    final ledger = (await db.select(db.ledgers).get()).single;
+    final billId = await BillRepository(db).createBill(
+      ledgerId: ledger.id,
+      type: BillType.expense,
+      amountCents: 100,
+      occurredAt: DateTime(2026, 12, 18),
+    );
+    final bytes = Uint8List.fromList(List<int>.generate(128, (i) => i));
+    final sha = sha256.convert(bytes).toString();
+    final original = 'media/originals/${sha.substring(0, 2)}/$sha.jpg';
+    final thumb = 'media/thumbs/$sha.jpg';
+    for (final file in [store.originalFile(original), store.thumbFile(thumb)]) {
+      await file.parent.create(recursive: true);
+      await file.writeAsBytes(bytes);
+    }
+    await AttachmentRepository(db).addAttachment(
+      ownerType: AttachmentOwnerType.bill,
+      ownerId: billId,
+      sha256: sha,
+      originalPath: original,
+      thumbPath: thumb,
+      kind: 'bill',
+    );
+    final service = LedgerBackupService(db: db, mediaStore: store);
+    final dataOnly = File(p.join(tmp.path, 'data.zip'));
+    await service.exportTo(dataOnly, includeImages: false);
+
+    await service.importFile(dataOnly);
+
+    expect(await store.originalFile(original).exists(), isTrue);
+    expect(await store.thumbFile(thumb).exists(), isTrue);
+    expect(await Directory(p.join(store.rootDir.path, 'media-restoring')).exists(), isFalse);
+  });
+
 }

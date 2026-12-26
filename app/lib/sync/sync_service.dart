@@ -383,14 +383,16 @@ class SyncService extends ChangeNotifier {
       var cursor = 0;
       final remoteUuids = <String, Set<String>>{};
       var deferred = <SyncRecord>[];
+      var epoch = '';
       while (true) {
         final page = await auth.pull(since: cursor, limit: 500);
+        epoch = page.epoch;
         final incoming = [for (final p in page.records) p.record];
         for (final record in incoming) {
           remoteUuids.putIfAbsent(record.table, () => <String>{}).add(record.uuid);
         }
         final batch = <SyncRecord>[...deferred, ...incoming];
-        deferred = await engine.applyRemoteRecords(batch);
+        deferred = await engine.applyRemoteRecords(batch, settleConflicts: false);
         cursor = page.nextSince;
         if (!page.hasMore) break;
       }
@@ -420,6 +422,7 @@ class SyncService extends ChangeNotifier {
       _lastSyncAt = null;
       await _persistAuthMeta();
       await engine.metaSet('since_seq', '$cursor');
+      if (epoch.isNotEmpty) await engine.metaSet('server_epoch', epoch);
       await engine.metaSet('last_username', _username ?? usernameFallback);
       if (_notice == null) {
         await engine.metaDelete('sync_notice');
@@ -616,13 +619,16 @@ class SyncService extends ChangeNotifier {
         final batch = pending.sublist(offset, end);
         await _uploadBlobs(batch, client, checkedBlobs);
         final result = await client.push(deviceId: db.deviceId, records: batch);
-        if (result.accepted.isNotEmpty) {
-          await engine.clearPendingFor(result.accepted);
-        }
+        // 先让「推送之后没再改过」的出队，再应用服务器退回来的版本：
+        // 还留在队列里的都是刚又改过的，不能被退回来的旧版本盖掉。
+        final answered = {...result.accepted, for (final r in result.rejected) r.uuid};
+        await engine.clearPushed([for (final r in batch) if (answered.contains(r.uuid)) r]);
         if (result.rejected.isNotEmpty) {
-          final still = await engine.applyRemoteRecords(result.rejected);
-          await engine.clearPendingFor(result.rejected.map((r) => r.uuid));
-          rejectedDeferred.addAll(still);
+          rejectedDeferred.addAll(await engine.applyRemoteRecords(
+            result.rejected,
+            keepLocalPending: true,
+            settleConflicts: false,
+          ));
         }
       }
 
@@ -643,18 +649,31 @@ class SyncService extends ChangeNotifier {
       ];
       while (true) {
         final page = await client.pull(since: since, limit: 500);
-        final incoming = [for (final p in page.records) p.record];
-        final batch = <SyncRecord>[...deferred, ...incoming];
-        deferred = await engine.applyRemoteRecords(batch);
-        if (page.nextSince != since) {
-          since = page.nextSince;
-          _since = since;
-          await engine.metaSet('since_seq', '$since');
+        if (await _adoptEpoch(page.epoch)) {
+          since = 0;
+          deferred = [];
+          continue;
         }
+        final incoming = [for (final p in page.records) p.record];
+        // 暂存的旧版本如果这一页又来了新版，只应用新版。
+        final newer = {for (final r in incoming) (r.table, r.uuid)};
+        final batch = <SyncRecord>[
+          for (final r in deferred)
+            if (!newer.contains((r.table, r.uuid))) r,
+          ...incoming,
+        ];
+        // 游标和暂存一起落盘：游标过去了而暂存没记下，那些账就再也拉不到了。
+        await db.transaction(() async {
+          deferred = await engine.applyRemoteRecords(batch, keepLocalPending: true, settleConflicts: false);
+          await _saveDeferred(deferred);
+          if (page.nextSince != since) await engine.metaSet('since_seq', '${page.nextSince}');
+        });
+        since = page.nextSince;
+        _since = since;
         if (!page.hasMore) break;
       }
       if (deferred.isNotEmpty) {
-        deferred = await engine.applyRemoteRecords(deferred);
+        deferred = await engine.applyRemoteRecords(deferred, keepLocalPending: true);
       }
       // 子记录没有独立业务含义：全量拉取并重试后仍找不到父记录，
       // 说明父记录已被删除或是历史遗留的孤立关联，丢弃而不是永久阻塞同步。
@@ -843,6 +862,24 @@ class SyncService extends ChangeNotifier {
       }
     }
     await engine.metaDelete(ThumbnailUpgrader.pendingUploadKey);
+  }
+
+  /// 记下服务器数据的代号。代号换了说明它从备份恢复过，游标和序号都对不上了：
+  /// 返回 true，本机记录全部重新排队，从头拉。
+  Future<bool> _adoptEpoch(String epoch) async {
+    if (epoch.isEmpty) return false;
+    final known = await engine.metaGet('server_epoch');
+    if (known == epoch) return false;
+    final restored = known != null;
+    await db.transaction(() async {
+      await engine.metaSet('server_epoch', epoch);
+      if (!restored) return;
+      await engine.enqueueAll();
+      await engine.metaDelete('since_seq');
+      await engine.metaDelete('deferred_records');
+    });
+    if (restored) _since = 0;
+    return restored;
   }
 
   Future<List<SyncRecord>> _loadDeferred() async {

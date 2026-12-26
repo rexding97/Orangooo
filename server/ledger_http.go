@@ -20,6 +20,10 @@ func ledgerInfoOf(l Ledger) LedgerInfo {
 }
 
 func (a *api) handleRegister(w http.ResponseWriter, r *http.Request) {
+	if a.closedRegistration {
+		writeError(w, http.StatusForbidden, "registration_closed")
+		return
+	}
 	var req RegisterRequest
 	if err := decodeJSONBody(w, r, &req, 1<<20); err != nil {
 		writeError(w, http.StatusBadRequest, "bad_request")

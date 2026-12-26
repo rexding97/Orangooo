@@ -24,12 +24,21 @@ class NewsStrip extends ConsumerWidget {
           return _Strip(
             icon: Icons.system_update_rounded,
             text: switch (news.step) {
-              UpdateStep.downloading => '正在下载 v${update.version}，${(news.progress * 100).floor()}%',
-              UpdateStep.ready || UpdateStep.waitingPermission => 'v${update.version} 下好了，点这里安装',
+              UpdateStep.downloading =>
+                '正在下载 v${update.version}，${(news.progress * 100).floor()}%',
+              UpdateStep.newAppInstalled => '新版 v${update.version} 已安装，点这里迁移账本',
+              UpdateStep.ready || UpdateStep.waitingPermission =>
+                news.isCrossPackage
+                    ? 'v${update.version} 是独立新版，点这里安装'
+                    : 'v${update.version} 下好了，点这里安装',
               _ => '有新版本 v${update.version}，看看改了什么',
             },
             onTap: () => context.push(AppRoutes.settingsUpdate),
-            onClose: news.step == UpdateStep.downloading ? null : news.skipNewer,
+            onClose:
+                news.step == UpdateStep.downloading ||
+                    news.step == UpdateStep.newAppInstalled
+                ? null
+                : news.skipNewer,
           );
         }
         if (updated != null) {

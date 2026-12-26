@@ -652,6 +652,7 @@ void main() {
         AppRoutes.settingsItemNew: '从物品页进',
         AppRoutes.settingsItemEdit: '从物品详情进',
         AppRoutes.ledgerMoved: '别人改了同步方式时自动出现',
+        AppRoutes.settingsMigrate: '换独立新版本时由用户自己迁移数据，助手不用打开',
       };
       final source = File('lib/core/router/app_router.dart').readAsStringSync();
       final routes = {

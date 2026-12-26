@@ -118,6 +118,7 @@ const _byFile = {
     'cloud_backup_page.dart': '',
     'ai_advanced_settings_page.dart': '',
     'fullscreen_image_viewer.dart': '',
+    'migration_page.dart': '',
   },
   'setEnabled': {
     'ai_settings_page.dart': 'setting:ai_daily_reflect',
@@ -134,6 +135,8 @@ const _byHuman = {
   'importBytes': ('账单', '图片要人选'),
   'importFile': ('备份恢复', '备份文件要人选，恢复会覆盖数据'),
   'exportTo': ('备份恢复', '存到哪里要人选'),
+  'sendMigration': ('我的', '迁移数据由用户自己打包、自己交给新版'),
+  'openNewApp': ('版本更新', '打开刚装好的独立新版'),
   'signIn': ('账号', '密码不经过 AI'),
   'register': ('账号', '密码不经过 AI'),
   'signOut': ('账号', '会停掉同步'),

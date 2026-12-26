@@ -23,13 +23,18 @@ import 'test_fonts.dart';
 
 class _Info extends AppInfoService {
   String version = '0.6.3';
+  String package = 'cn.rexding.tuantuan';
   bool allowed = true;
   AppRelease? github;
   final installed = <String>[];
   final opened = <String>[];
+  final installedPackages = <String>{};
+  final openedPackages = <String>[];
+  AppPackageInfo? inspected;
 
   @override
-  Future<AppInfo> load() async => AppInfo(version: version, build: '1');
+  Future<AppInfo> load() async =>
+      AppInfo(version: version, build: '1', packageName: package);
   @override
   Future<bool> canInstall() async => allowed;
   @override
@@ -40,7 +45,19 @@ class _Info extends AppInfoService {
   }
 
   @override
-  Future<AppRelease?> latestRelease() async => github ?? (throw const SocketException('断网'));
+  Future<AppPackageInfo?> inspectPackage(String path) async => inspected;
+  @override
+  Future<bool> isPackageInstalled(String packageName) async =>
+      installedPackages.contains(packageName);
+  @override
+  Future<bool> openPackage(String packageName) async {
+    openedPackages.add(packageName);
+    return installedPackages.contains(packageName);
+  }
+
+  @override
+  Future<AppRelease?> latestRelease() async =>
+      github ?? (throw const SocketException('断网'));
   @override
   Future<bool> openUrl(String url) async {
     opened.add(url);
@@ -301,6 +318,42 @@ void main() {
       await news.onResumed();
       expect(info.installed, hasLength(1));
     });
+
+    test('下载到的 APK 是独立新包时，装好后提示打开新版并迁移数据', () async {
+      final news = make();
+      info.inspected = const AppPackageInfo(
+        packageName: 'cn.rexding.orangooo',
+        version: '0.7.0',
+        build: '1',
+      );
+      await news.check();
+      await news.download();
+      expect(news.nextPackage, 'cn.rexding.orangooo');
+      expect(news.isCrossPackage, isTrue);
+      expect(news.step, UpdateStep.ready);
+      expect(info.installed, hasLength(1));
+
+      info.installedPackages.add('cn.rexding.orangooo');
+      await news.onResumed();
+      expect(news.step, UpdateStep.newAppInstalled);
+      expect(await news.openNewApp(), isTrue);
+      expect(info.openedPackages, ['cn.rexding.orangooo']);
+
+      // 重启旧版也记得新包名，不用重新下载；新版被卸载后回到可重新安装的状态。
+      final again = make();
+      await again.load();
+      expect(again.nextPackage, 'cn.rexding.orangooo');
+      info.installedPackages.remove('cn.rexding.orangooo');
+      await again.onResumed();
+      expect(again.step, isNot(UpdateStep.newAppInstalled));
+
+      // 后来又下到同包名的普通更新：不再当成独立新版。
+      info.inspected = const AppPackageInfo(packageName: 'cn.rexding.tuantuan');
+      await again.check();
+      await again.download();
+      expect(again.isCrossPackage, isFalse);
+      expect(prefs.getString('app_news_next_package_v1'), isNull);
+    });
   });
 
   group('页面', () {
@@ -398,6 +451,23 @@ void main() {
       await tester.tap(find.byKey(const ValueKey('update-auto')));
       await tester.pumpAndSettle();
       expect(news.auto, isFalse);
+      await tester.runAsync(end);
+    });
+
+    testWidgets('独立新版装好后：首页提示，更新页给迁移入口', (tester) async {
+      await tester.runAsync(() async {
+        await begin({'app_news_next_package_v1': 'cn.rexding.orangooo'});
+        info.installedPackages.add('cn.rexding.orangooo');
+        news = make();
+        await news.check();
+        await news.onResumed();
+      });
+      await pump(tester);
+      expect(find.textContaining('已安装，点这里迁移账本'), findsOneWidget);
+      await tester.tap(find.textContaining('已安装，点这里迁移账本'));
+      await tester.pumpAndSettle();
+      expect(find.byKey(const ValueKey('update-migrate')), findsOneWidget);
+      expect(find.byKey(const ValueKey('update-open-new')), findsOneWidget);
       await tester.runAsync(end);
     });
   });

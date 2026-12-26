@@ -560,6 +560,7 @@ class AssistantApp {
         return newer == null ? '已经是最新版本 v${news.version}' : '有新版本 v${newer.version}，说「更新」就开始下载';
       case 'update_app':
         final news = ref.read(appNewsProvider);
+        if (news.newAppInstalled) return '新版已经装好了，请到「版本更新」里点「迁移数据到新版」';
         if (news.newer == null) await news.check();
         final newer = news.newer;
         if (newer == null) {

@@ -176,6 +176,11 @@
             <action android:name="android.intent.action.MAIN"/>
             <category android:name="android.intent.category.HOME"/>
         </intent>
+        <!-- 独立包名的新版登记了这个动作，才看得到它有没有装好；手机里别的应用看不到。 -->
+        <intent>
+            <action android:name="cn.rexding.tuantuan.action.RECEIVE_MIGRATION"/>
+            <data android:mimeType="application/vnd.orangooo.migration+zip"/>
+        </intent>
         <intent>
             <action android:name="android.intent.action.PROCESS_TEXT"/>
             <data android:mimeType="text/plain"/>

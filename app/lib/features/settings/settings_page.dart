@@ -104,6 +104,13 @@ class _SettingsPageState extends ConsumerState<SettingsPage> {
                         onTap: () => context.push(AppRoutes.settingsTheme),
                       ),
                       SettingsMenuRow(
+                        key: const ValueKey('settings-migrate'),
+                        icon: Icons.move_up_rounded,
+                        title: '迁移到新版',
+                        subtitle: '以后换成独立安装的新版本时，把全部账本和图片一次带过去',
+                        onTap: () => context.push(AppRoutes.settingsMigrate),
+                      ),
+                      SettingsMenuRow(
                         key: const ValueKey('settings-about'),
                         icon: Icons.favorite_outline_rounded,
                         title: '关于橙团记账',

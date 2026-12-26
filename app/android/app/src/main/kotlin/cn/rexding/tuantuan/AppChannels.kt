@@ -186,13 +186,30 @@ class AppChannels(private val app: Application, messenger: BinaryMessenger) {
                     val info = app.packageManager.getPackageInfo(app.packageName, 0)
                     @Suppress("DEPRECATION")
                     val code = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) info.longVersionCode else info.versionCode.toLong()
-                    result.success(mapOf("version" to (info.versionName ?: ""), "build" to code.toString()))
+                    result.success(
+                        mapOf(
+                            "version" to (info.versionName ?: ""),
+                            "build" to code.toString(),
+                            "package" to app.packageName,
+                        ),
+                    )
                 }
                 "getLauncherIcon" -> result.success(LauncherIcon.current(app))
                 "setLauncherIcon" -> result.success(LauncherIcon.set(app, call.arguments as? String ?: ""))
                 "getTrialDevice" -> result.success(trialDevice())
                 "canInstall" -> result.success(PackageUpdate.allowed(app))
                 "installPackage" -> result.success(PackageUpdate.install(app, File(call.arguments as? String ?: "")))
+                "inspectPackage" -> result.success(
+                    PackageUpdate.inspect(app, File(call.arguments as? String ?: "")),
+                )
+                "isPackageInstalled" -> result.success(PackageUpdate.installed(app, call.arguments as? String ?: ""))
+                "openPackage" -> result.success(PackageUpdate.launch(app, call.arguments as? String ?: ""))
+                "canReceiveMigration" -> result.success(PackageUpdate.canReceive(app, call.arguments as? String))
+                "sendMigration" -> {
+                    val args = call.arguments as? Map<*, *>
+                    val path = args?.get("path") as? String ?: ""
+                    result.success(PackageUpdate.sendMigration(app, File(path), args?.get("package") as? String))
+                }
                 // 网盘备份只在不计流量的网络（Wi-Fi）下传图片。
                 "isUnmeteredNetwork" -> {
                     val cm = app.getSystemService(android.content.Context.CONNECTIVITY_SERVICE) as android.net.ConnectivityManager

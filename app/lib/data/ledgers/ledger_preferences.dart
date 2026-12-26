@@ -15,6 +15,10 @@ class LedgerPreferences implements SharedPreferences {
     return localId == AppDatabase.firstLedgerId ? base : LedgerPreferences._(base, localId);
   }
 
+  /// 整份本机设置，不受当前账本作用域限制；迁移全部账本时用。
+  static SharedPreferences baseOf(SharedPreferences prefs) =>
+      prefs is LedgerPreferences ? prefs._base : prefs;
+
   final SharedPreferences _base;
   final String localId;
 

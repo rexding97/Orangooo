@@ -21,13 +21,26 @@ abstract final class ProjectLinks {
 }
 
 class AppInfo {
-  const AppInfo({this.version = '', this.build = ''});
+  const AppInfo({this.version = '', this.build = '', this.packageName = ''});
 
   final String version;
   final String build;
+  final String packageName;
 
   String get versionLabel => version.isEmpty ? '开发版' : 'v$version';
   String get fullLabel => build.isEmpty ? versionLabel : '$versionLabel（$build）';
+}
+
+class AppPackageInfo {
+  const AppPackageInfo({
+    required this.packageName,
+    this.version = '',
+    this.build = '',
+  });
+
+  final String packageName;
+  final String version;
+  final String build;
 }
 
 class AppRelease {
@@ -102,7 +115,11 @@ class AppInfoService {
   Future<AppInfo> load() async {
     try {
       final info = await _channel.invokeMapMethod<String, String>('getAppInfo');
-      return AppInfo(version: info?['version'] ?? '', build: info?['build'] ?? '');
+      return AppInfo(
+        version: info?['version'] ?? '',
+        build: info?['build'] ?? '',
+        packageName: info?['package'] ?? '',
+      );
     } on MissingPluginException {
       return const AppInfo();
     } on PlatformException {
@@ -170,6 +187,78 @@ class AppInfoService {
   Future<bool> canInstall() async {
     try {
       return await _channel.invokeMethod<bool>('canInstall') ?? false;
+    } on MissingPluginException {
+      return false;
+    } on PlatformException {
+      return false;
+    }
+  }
+
+  /// 看一个安装包文件自己的包名和版本，不安装也不改当前版本。
+  Future<AppPackageInfo?> inspectPackage(String path) async {
+    try {
+      final info = await _channel.invokeMapMethod<String, String>(
+        'inspectPackage',
+        path,
+      );
+      final package = info?['package'] ?? '';
+      if (package.isEmpty) return null;
+      return AppPackageInfo(
+        packageName: package,
+        version: info?['version'] ?? '',
+        build: info?['build'] ?? '',
+      );
+    } on MissingPluginException {
+      return null;
+    } on PlatformException {
+      return null;
+    }
+  }
+
+  Future<bool> isPackageInstalled(String packageName) async {
+    try {
+      return await _channel.invokeMethod<bool>(
+            'isPackageInstalled',
+            packageName,
+          ) ??
+          false;
+    } on MissingPluginException {
+      return false;
+    } on PlatformException {
+      return false;
+    }
+  }
+
+  Future<bool> openPackage(String packageName) async {
+    try {
+      return await _channel.invokeMethod<bool>('openPackage', packageName) ??
+          false;
+    } on MissingPluginException {
+      return false;
+    } on PlatformException {
+      return false;
+    }
+  }
+
+  /// 手机上有没有能接收迁移包的新版；传了 [packageName] 就只看它。
+  Future<bool> canReceiveMigration([String? packageName]) async {
+    try {
+      return await _channel.invokeMethod<bool>('canReceiveMigration', packageName) ?? false;
+    } on MissingPluginException {
+      return false;
+    } on PlatformException {
+      return false;
+    }
+  }
+
+  /// 把迁移包交给新版，不会出现在普通的分享列表里。
+  Future<bool> sendMigration({required String path, String? packageName}) async {
+    try {
+      return await _channel.invokeMethod<bool>('sendMigration', {
+            'path': path,
+            if (packageName != null && packageName.isNotEmpty) 'package': packageName,
+          }) ??
+          false;
     } on MissingPluginException {
       return false;
     } on PlatformException {

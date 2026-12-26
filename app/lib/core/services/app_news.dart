@@ -95,7 +95,14 @@ class AppFeed {
   }
 }
 
-enum UpdateStep { idle, downloading, ready, waitingPermission, failed }
+enum UpdateStep {
+  idle,
+  downloading,
+  ready,
+  waitingPermission,
+  failed,
+  newAppInstalled,
+}
 
 /// 新版本和公告：打开 App 时最多一天取一次，下载、核对、交给系统安装都在这里。
 ///
@@ -126,6 +133,7 @@ class AppNews extends ChangeNotifier {
   static const _skipKey = 'app_news_skipped_v1';
   static const _versionKey = 'app_news_last_version_v1';
   static const _updatedKey = 'app_news_updated_to_v1';
+  static const _nextPackageKey = 'app_news_next_package_v1';
   static const _interval = Duration(hours: 20);
 
   final SharedPreferences prefs;
@@ -138,10 +146,22 @@ class AppNews extends ChangeNotifier {
 
   /// 现在装的版本；开发版是空的。
   String version = '';
+  String _currentPackage = '';
+
+  /// 下载到的更新如果是另一个包名（独立的新版 App），记下来。
+  /// 它不会覆盖旧版，而是和旧版并存；装好后旧版用它打开新版并提示迁移数据。
+  String? nextPackage;
+
+  bool get isCrossPackage => nextPackage != null && nextPackage!.isNotEmpty;
+  bool get newAppInstalled => step == UpdateStep.newAppInstalled;
+
   Future<void>? _loading;
 
   Future<void> load() => _loading ??= () async {
-    version = (await info.load()).version;
+    final loaded = await info.load();
+    version = loaded.version;
+    _currentPackage = loaded.packageName;
+    nextPackage = prefs.getString(_nextPackageKey);
     if (version.isEmpty) return;
     final last = prefs.getString(_versionKey);
     if (last != null && (compareVersions(version, last) ?? 0) > 0) await prefs.setString(_updatedKey, version);
@@ -178,11 +198,32 @@ class AppNews extends ChangeNotifier {
       if (await info.canInstall()) return install();
       _go(UpdateStep.ready);
     }
+    await _refreshNewAppInstalled();
+    // 独立新版本已经装好：首页提醒迁移数据，不再重复提示下载。
+    if (step == UpdateStep.newAppInstalled) return;
     final last = checkedAt;
     if (!auto || version.isEmpty) return;
     // 手机时间被往回拨过的，也算该查了。
     if (last != null && !last.isAfter(_now()) && _now().difference(last) < _interval) return;
     await check(quiet: true);
+  }
+
+  /// 独立新版本装好了没有；装好了就切到「已安装，去迁移」。
+  Future<void> _refreshNewAppInstalled() async {
+    final pkg = nextPackage;
+    if (pkg == null || pkg.isEmpty) return;
+    final installed = await info.isPackageInstalled(pkg);
+    if (installed) {
+      if (step != UpdateStep.newAppInstalled) _go(UpdateStep.newAppInstalled);
+    } else if (step == UpdateStep.newAppInstalled) {
+      _go(UpdateStep.idle);
+    }
+  }
+
+  Future<bool> openNewApp() async {
+    final pkg = nextPackage;
+    if (pkg == null || pkg.isEmpty) return false;
+    return info.openPackage(pkg);
   }
 
   Future<void>? _checking;
@@ -309,6 +350,7 @@ class AppNews extends ChangeNotifier {
   Future<void> download() async {
     final release = newer;
     if (release == null || !release.hasPackage || step == UpdateStep.downloading) return;
+    if (step == UpdateStep.newAppInstalled) return;
     progress = 0;
     _go(UpdateStep.downloading);
     final client = _downloading = HttpClient()..connectionTimeout = const Duration(seconds: 15);
@@ -325,6 +367,7 @@ class AppNews extends ChangeNotifier {
         part.renameSync(file.path);
       }
       _package = file;
+      await _rememberPackage(file);
       _go(UpdateStep.ready);
     } catch (_) {
       if (_downloading != client) return; // 自己取消的。
@@ -335,6 +378,21 @@ class AppNews extends ChangeNotifier {
     }
     // 人不在 App 里时不弹出来打断，回来再点安装。
     if (WidgetsBinding.instance.lifecycleState case null || AppLifecycleState.resumed) await install();
+  }
+
+  /// 记住下载到的 APK 是不是另一个包名（独立新版）。
+  Future<void> _rememberPackage(File file) async {
+    final inspected = await info.inspectPackage(file.path);
+    final pkg = inspected?.packageName ?? '';
+    if (pkg.isEmpty || _currentPackage.isEmpty) return;
+    if (pkg == _currentPackage) {
+      // 这次是普通更新，以前记下的独立新版不再算数。
+      nextPackage = null;
+      await prefs.remove(_nextPackageKey);
+      return;
+    }
+    nextPackage = pkg;
+    await prefs.setString(_nextPackageKey, pkg);
   }
 
   void cancelDownload() {

@@ -1,7 +1,9 @@
 import 'package:flutter/services.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
+import 'package:go_router/go_router.dart';
 import 'package:material_ui/material_ui.dart';
 
+import '../../core/router/app_router.dart';
 import '../../core/services/app_info_service.dart';
 import '../../core/services/app_news.dart';
 import '../../core/theme/app_colors.dart';
@@ -178,13 +180,43 @@ class _UpdatePageState extends ConsumerState<UpdatePage> {
       ],
       UpdateStep.ready || UpdateStep.waitingPermission => [
         NoticeBox(
-          _news.step == UpdateStep.ready
-              ? '下好了。安装时系统会再问一次，账本和设置都留着。'
-              : '请在系统页面里打开「允许来自此来源的应用」，回来会接着安装。',
-          tone: _news.step == UpdateStep.ready ? NoticeTone.success : NoticeTone.warning,
+          _news.step == UpdateStep.waitingPermission
+              ? '请在系统页面里打开「允许来自此来源的应用」，回来会接着安装。'
+              : _news.isCrossPackage
+              ? '下好了。这是独立安装的新版本，会保留旧版，装好后按提示把账本迁过去。'
+              : '下好了。安装时系统会再问一次，账本和设置都留着。',
+          tone: _news.step == UpdateStep.ready
+              ? NoticeTone.success
+              : NoticeTone.warning,
         ),
         const SizedBox(height: 10),
-        PageButton(key: const ValueKey('update-install'), label: '安装', primary: true, onTap: _news.install),
+        PageButton(
+          key: const ValueKey('update-install'),
+          label: _news.isCrossPackage ? '安装新版' : '安装',
+          primary: true,
+          onTap: _news.install,
+        ),
+      ],
+      UpdateStep.newAppInstalled => [
+        const NoticeBox(
+          '新版已经装好了。它是独立的 App，旧版里的账本不会自动过去；点下面把账本和图片一次交给新版，导入成功后就可以卸载旧版。',
+          tone: NoticeTone.success,
+        ),
+        const SizedBox(height: 10),
+        PageButton(
+          key: const ValueKey('update-migrate'),
+          label: '迁移数据到新版',
+          icon: Icons.move_up_rounded,
+          primary: true,
+          onTap: () => context.push(AppRoutes.settingsMigrate),
+        ),
+        const SizedBox(height: 8),
+        PageButton(
+          key: const ValueKey('update-open-new'),
+          label: '打开新版',
+          icon: Icons.open_in_new_rounded,
+          onTap: () => _news.openNewApp(),
+        ),
       ],
       UpdateStep.idle || UpdateStep.failed => [
         if (_news.step == UpdateStep.failed) ...[

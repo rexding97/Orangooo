@@ -393,17 +393,17 @@ open class AutoBillAccessibilityService : AccessibilityService() {
             instance?.onOcrModeChanged()
         }
 
-        /** 读取并清空待处理的截屏文件列表（不存在或已失效的路径会被过滤掉）。 */
-        /** 从其他应用分享进来的图片和悬浮截屏走同一条路；还有没取走的就接在后面。 */
+        /** 从其他应用分享进来的图片和悬浮截屏走同一条路；还有没取走的就另算一组，各记各的。 */
         @Synchronized
         fun addPendingCapture(context: Context, paths: List<String>) {
             val all = JSONArray()
-            for (p in consumePendingCapture(context) + paths) all.put(p)
+            for (group in consumePendingCapture(context) + listOf(paths)) all.put(JSONArray(group))
             File(context.filesDir, PENDING_FILE).writeText(all.toString())
         }
 
+        /** 读取并清空待处理的截屏，每次点对勾、每次分享是一组（文件已经没了的路径过滤掉）。 */
         @Synchronized
-        fun consumePendingCapture(context: Context): List<String> {
+        fun consumePendingCapture(context: Context): List<List<String>> {
             submitted = false
             val file = File(context.filesDir, PENDING_FILE)
             if (!file.exists()) return emptyList()
@@ -417,16 +417,17 @@ open class AutoBillAccessibilityService : AccessibilityService() {
             } catch (_: Exception) {
             }
             if (text.isBlank()) return emptyList()
-            val paths = mutableListOf<String>()
-            try {
+            fun paths(arr: JSONArray) =
+                (0 until arr.length()).map { arr.optString(it, "") }.filter { it.isNotEmpty() && File(it).exists() }
+            return try {
                 val arr = JSONArray(text)
-                for (i in 0 until arr.length()) {
-                    val p = arr.optString(i, "")
-                    if (p.isNotEmpty() && File(p).exists()) paths.add(p)
-                }
+                // 旧版本存的是一层路径，整个算一组。
+                val groups = if (arr.optJSONArray(0) == null) listOf(arr)
+                else (0 until arr.length()).mapNotNull { arr.optJSONArray(it) }
+                groups.map(::paths).filter { it.isNotEmpty() }
             } catch (_: Exception) {
+                emptyList()
             }
-            return paths
         }
 
         private val SUPPORTED_PACKAGES = setOf(

@@ -137,7 +137,7 @@ class _FakeScreenshotCaptureService extends ScreenshotCaptureService {
   }
 
   @override
-  Future<List<String>> consumePendingCapture() async => const [];
+  Future<List<List<String>>> consumePendingCapture() async => const [];
 }
 
 void main() {
@@ -206,9 +206,9 @@ void main() {
         (await service.getCaptureDiagnostics())['lastPackage'],
         'com.eg.android.AlipayGphone',
       );
+      // 旧版本原生侧给的一层路径，整个算一组。
       expect(await service.consumePendingCapture(), [
-        '/cache/a.jpg',
-        '/cache/b.jpg',
+        ['/cache/a.jpg', '/cache/b.jpg'],
       ]);
       expect(calls.map((c) => c.method), [
         'isAccessibilityEnabled',

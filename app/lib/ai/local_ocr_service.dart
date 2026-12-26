@@ -1,5 +1,6 @@
 import 'dart:io';
 
+import 'package:flutter/foundation.dart' show visibleForTesting;
 import 'package:flutter/services.dart';
 
 /// 截图上的一行字，和它在原图里的位置（像素）。
@@ -11,18 +12,23 @@ class OcrRow {
 }
 
 /// 本机中文认字（Android，PP-OCRv6，图片不出手机）。
-/// 其他平台或初始化失败时返回 null，调用方回退到服务端认字 / 提示不可用。
+/// 其他平台返回 null，调用方回退到服务端认字 / 提示不可用。
+/// 认字出错抛 [PlatformException]，不能当成图里没字。
 class LocalOcrService {
   const LocalOcrService._();
 
   static const MethodChannel _channel = MethodChannel('cn.rexding.chengtuan/ocr');
 
+  /// 测试里在电脑上走手机那条路。
+  @visibleForTesting
+  static bool debugAvailable = false;
+
   /// 从上到下一行一个；第 n 个就是发给 AI 时的第 n 行。
   static Future<List<OcrRow>?> recognize(String path) async {
-    if (!Platform.isAndroid) return null;
+    if (!Platform.isAndroid && !debugAvailable) return null;
     try {
       return parseRows(await _channel.invokeListMethod<Object?>('recognizeText', path));
-    } catch (_) {
+    } on MissingPluginException {
       return null;
     }
   }

@@ -104,7 +104,7 @@ class AiJobsStrip extends ConsumerWidget {
       case AiJobStatus.ready:
         return '识别好了，没认出账单，点我查看';
       case AiJobStatus.failed:
-        return '识别失败：${job.errorMessage}';
+        return job.errorCode == AiJobsController.heldCode ? job.errorMessage : '识别失败：${job.errorMessage}';
     }
   }
 

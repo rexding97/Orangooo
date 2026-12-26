@@ -2,6 +2,7 @@ import 'dart:async';
 
 import 'dart:ui' show Rect;
 
+import 'package:flutter/services.dart' show PlatformException;
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 
 import 'package:path/path.dart' as p;
@@ -380,6 +381,9 @@ class AiJob {
 
   String get _key => '${createdAt.microsecondsSinceEpoch}';
 
+  /// 截图另存到本机这一步；识别要等它做完。
+  Future<void> _stashed = Future.value();
+
   /// 每次重试/取消递增，旧的运行结果作废。
   int _generation = 0;
   AiImportApi? _api;
@@ -443,6 +447,13 @@ class AiJobsController extends Notifier<List<AiJob>> {
     if (_disposed) return;
     for (final (:key, :json) in _store!.readAll()) {
       try {
+        if (json['pending'] == true) {
+          final job = _readPending(key, json);
+          if (state.any((j) => j._key == key)) continue;
+          _tracked.add(job);
+          state = [...state, job];
+          continue;
+        }
         if ((json['drafts'] as List).isEmpty) {
           _store!.delete(key);
           continue;
@@ -455,6 +466,42 @@ class AiJobsController extends Notifier<List<AiJob>> {
       } catch (_) {
         // 这一份读不出来，不影响其他的。
       }
+    }
+  }
+
+  static const String heldCode = 'held';
+
+  /// 上次没识别完（失败、没网、进程被杀）的：图还在，等用户点重试。
+  AiJob _readPending(String key, Map<String, dynamic> json) => AiJob(
+    id: _nextId++,
+    imagePaths: [for (final n in json['images'] as List) _store!.imagePath(key, '$n')],
+    mode: AiImportMode.values.asNameMap()['${json['mode']}'] ?? AiImportMode.auto,
+    createdAt: DateTime.fromMicrosecondsSinceEpoch(int.parse(key)),
+    originals: (json['originals'] as List?)?.map(OriginalImage.fromJson).toList(),
+  )
+    ..status = AiJobStatus.failed
+    ..errorCode = heldCode
+    ..errorMessage = '上次没识别完，点这里重试'
+    ..parked = true
+    ..stored = true;
+
+  /// 刚拿到截图就另存一份：原文件在缓存里，识别失败或进程被杀以后就没了。
+  Future<void> _stash(AiJob job) async {
+    try {
+      await restored;
+      final paths = await _store!.keepImages(job._key, job.imagePaths);
+      if (_disposed) return;
+      if (byId(job.id) == null) return _forget(job);
+      job.imagePaths = List.unmodifiable(paths);
+      job.stored = true;
+      _store!.write(job._key, {
+        'pending': true,
+        'mode': job.mode.name,
+        'images': [for (final path in paths) p.basename(path)],
+        'originals': [for (final o in job.originals) o?.toJson()],
+      });
+    } catch (_) {
+      // 存不下（空间不够、图打不开）就只留在内存里，打不开的图识别时会报错。
     }
   }
 
@@ -613,13 +660,21 @@ class AiJobsController extends Notifier<List<AiJob>> {
   void _touch() => state = List<AiJob>.of(state);
 
   /// 新建任务并开始（或排队）识别，返回任务 id。
-  int start(List<String> imagePaths) {
+  /// [hold]：现在还识别不了（没同意、没登录），先把图留住，等用户点重试。
+  int start(List<String> imagePaths, {bool hold = false}) {
     final job = AiJob(
       id: _nextId++,
       imagePaths: List<String>.unmodifiable(imagePaths),
     );
+    if (hold) {
+      job
+        ..status = AiJobStatus.failed
+        ..errorCode = heldCode
+        ..errorMessage = '截图留着了，还没识别，点这里重试';
+    }
     _tracked.add(job);
     state = [...state, job];
+    job._stashed = _stash(job);
     _pump();
     return job.id;
   }
@@ -754,6 +809,8 @@ class AiJobsController extends Notifier<List<AiJob>> {
 
   Future<void> _run(AiJob job, int gen) async {
     try {
+      await job._stashed;
+      if (_stale(job, gen)) return;
       await ref.read(syncServiceProvider).init();
       if (_stale(job, gen)) return;
       final channel = AiChannelSettings.load(ref.read(sharedPreferencesProvider));
@@ -788,7 +845,13 @@ class AiJobsController extends Notifier<List<AiJob>> {
             job.progressText = '正在本地识别文字 ${i + 1} / ${paths.length}';
             job.progressValue = paths.isEmpty ? 0 : (i + 1) / paths.length;
           });
-          final t = await LocalOcrService.recognize(paths[i]);
+          final List<OcrRow>? t;
+          try {
+            t = await LocalOcrService.recognize(paths[i]);
+          } on PlatformException {
+            // 出错和「图里没字」要分开：当成没字就会把没遮挡的原图传给服务器。
+            throw AiImportException('第 ${i + 1} 张图认字出错了，图片没有发出去，请重试', code: 'ocr_failed');
+          }
           if (_stale(job, gen)) return;
           if (t != null) anySuccess = true;
           if (t != null && t.isNotEmpty) anyNonEmpty = true;

@@ -267,6 +267,40 @@ void main() {
     expect(h.container.read(appRouterProvider).canPop(), isTrue);
   });
 
+  testWidgets('记一笔存图失败：账单不会先写进去，再点不会记重', (tester) async {
+    final h = await _pumpApp(tester, preparePickedFiles: true);
+    Future<int> bills() async =>
+        (await tester.runAsync(() => h.db.select(h.db.bills).get()))!.length;
+    final before = await bills();
+    h.container.read(appRouterProvider).push(AppRoutes.billNew);
+    await tester.pumpAndSettle();
+    await tester.ensureVisible(find.text('添加图片'));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('添加图片'));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('从相册多选'));
+    await tester.pumpAndSettle();
+    await tester.tap(find.byKey(const ValueKey('keypad-1')));
+    await tester.pumpAndSettle();
+    // 临时图被系统清掉了。
+    await tester.runAsync(() async {
+      for (var i = 0; i < 10; i++) {
+        await File('${h.tmpDir.path}/picked_$i.png').delete();
+      }
+    });
+
+    await tester.tap(find.text('保存'));
+    for (var i = 0; i < 40; i++) {
+      await tester.runAsync(() => Future<void>.delayed(const Duration(milliseconds: 8)));
+      await tester.pump();
+    }
+    await tester.pumpAndSettle();
+
+    expect(find.byType(AddBillPage), findsOneWidget);
+    expect(find.textContaining('保存失败'), findsOneWidget);
+    expect(await bills(), before);
+  });
+
   testWidgets('记一笔：选 10 张图 + 金额键盘 + 保存，账单出现在主页', (tester) async {
     final h = await _pumpApp(tester, preparePickedFiles: true);
     final router = h.container.read(appRouterProvider);

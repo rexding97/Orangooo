@@ -48,16 +48,18 @@ class BackgroundCapture {
         await service.reportCapture(CaptureProgress.attention, title: blocked);
         return;
       }
-      final paths = [
-        for (final path in await service.consumePendingCapture())
-          if (File(path).existsSync()) path,
+      final ids = [
+        for (final group in await service.consumePendingCapture())
+          if (group.where((p) => File(p).existsSync()).take(AiImportMode.maxImages).toList() case final paths
+              when paths.isNotEmpty)
+            now.container.read(aiJobsProvider.notifier).start(paths),
       ];
-      if (paths.isEmpty) {
+      if (ids.isEmpty) {
         await service.reportCapture(CaptureProgress.attention, title: '截图打不开了，请重新截');
         return;
       }
-      final id = now.container.read(aiJobsProvider.notifier).start(paths.take(AiImportMode.maxImages).toList());
-      unawaited(_follow(service, now.container, id, captureTicket(now.id, id)));
+      // 团子只有一个，跟着最后那一次；前面的在首页的待核对里。
+      unawaited(_follow(service, now.container, ids.last, captureTicket(now.id, ids.last)));
     } finally {
       _busy = false;
     }

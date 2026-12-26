@@ -659,7 +659,7 @@ class _BillReviewPageState extends ConsumerState<BillReviewPage> {
       child: Column(
         children: [
           for (final (i, row) in rows.indexed) ...[
-            if (i > 0) Divider(height: 1, thickness: 1, indent: 48, color: c.border),
+            if (i > 0) Divider(height: 1, thickness: 1, indent: _selecting ? 0 : 48, color: c.border),
             row,
           ],
         ],

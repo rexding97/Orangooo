@@ -579,6 +579,9 @@ class AiJobsController extends Notifier<List<AiJob>> {
     ];
   }
 
+  /// 记完了，截图还留着。
+  bool isFinished(AiJob job) => _finished.contains(job);
+
   void restoreFinished(AiJob job) {
     if (_disposed) return;
     job.parked = true;

@@ -1,3 +1,5 @@
+import 'dart:async';
+
 import 'package:flutter/gestures.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:go_router/go_router.dart';
@@ -19,6 +21,7 @@ import '../../core/utils/money.dart';
 import '../../core/widgets/candy_widgets.dart';
 import '../../data/database/tables.dart' show ReimburseStatus;
 import '../add_bill/add_bill_page.dart';
+import '../ai_import/ai_import_page.dart';
 import '../bill_detail/duplicate_bills.dart';
 import '../ledgers/ledger_writable.dart';
 import '../settings/ai_server_gate.dart';
@@ -83,9 +86,27 @@ class _AssistantPageState extends ConsumerState<AssistantPage> {
     FocusScope.of(context).unfocus();
     if (location == AppRoutes.home) {
       context.go(location);
+    } else if (location == AppRoutes.pending) {
+      unawaited(_openPending());
     } else {
       context.push(location);
     }
+  }
+
+  Future<void> _openPending() async {
+    final saved = await context.push<AiImportSaveResult>(AppRoutes.pending);
+    if (saved == null || saved.count == 0 || !mounted) return;
+    final undo = saved.undo;
+    showAppSnack(
+      context,
+      '记好了 ${saved.count} 笔${saved.held > 0 ? '，还有 ${saved.held} 笔待核对' : ''}',
+      actionLabel: undo == null ? null : '撤销',
+      onAction: undo == null
+          ? null
+          : () => undo().catchError((Object e) {
+              if (mounted) showAppSnack(context, '没撤销成：$e');
+            }),
+    );
   }
 
   /// 选好、还没发出去的账单文件。
@@ -736,6 +757,20 @@ class _AssistantPageState extends ConsumerState<AssistantPage> {
                 label: const Text('逐笔看看，勾选或改分类'),
               ),
             ),
+          if (pending && a.action.arguments['do'] == 'pending.save')
+            Align(
+              alignment: Alignment.centerLeft,
+              child: TextButton.icon(
+                key: ValueKey('$keyBase-review'),
+                style: TextButton.styleFrom(
+                  foregroundColor: c.pInk,
+                  padding: const EdgeInsets.symmetric(horizontal: 4),
+                ),
+                onPressed: _openPending,
+                icon: const Icon(Icons.checklist_rounded, size: 16),
+                label: const Text('逐笔看看，自己改'),
+              ),
+            ),
           if (pending && a.candidates.length > 1)
             Align(
               alignment: Alignment.centerLeft,
@@ -785,7 +820,17 @@ class _AssistantPageState extends ConsumerState<AssistantPage> {
                 FilledButton(
                   key: ValueKey('$keyBase-confirm'),
                   onPressed: () => ref.read(assistantProvider.notifier).confirmAction(m.id, a.action.id),
-                  child: Text(drawn ? '换上' : (a.action.name == 'import.preview' ? '确认导入' : '确认执行')),
+                  child: Text(
+                    drawn
+                        ? '换上'
+                        : a.action.name == 'import.preview'
+                        ? '确认导入'
+                        : switch (a.action.arguments['do']) {
+                            'pending.save' => '记下',
+                            'pending.drop' => '不要了',
+                            _ => '确认执行',
+                          },
+                  ),
                 ),
               ],
               if (a.status == AgentCardStatus.executing)

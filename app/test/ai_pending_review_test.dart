@@ -12,6 +12,9 @@ import 'package:shared_preferences/shared_preferences.dart';
 import 'package:chengtuan_ledger/ai/ai_draft_store.dart';
 import 'package:chengtuan_ledger/ai/ai_import_job.dart';
 import 'package:chengtuan_ledger/ai/ai_preferences.dart';
+import 'package:chengtuan_ledger/ai/ai_server.dart';
+import 'package:chengtuan_ledger/ai/assistant_api.dart';
+import 'package:chengtuan_ledger/ai/assistant_controller.dart';
 import 'package:chengtuan_ledger/ai/brain/amount_check.dart';
 import 'package:chengtuan_ledger/ai/local_ocr_service.dart';
 import 'package:chengtuan_ledger/app.dart';
@@ -105,12 +108,34 @@ Map<String, dynamic> _draft(
   },
 };
 
+class _AnyServer extends Fake implements AiServer {
+  @override
+  bool get onTrial => false;
+  @override
+  Future<({String baseUrl, String token})> open() async => (baseUrl: '', token: '');
+}
+
+/// 按写好的顺序回答，记下每次收到的内容。
+class _Ai implements AssistantApiFactory, AssistantApi, AgentAssistantApi {
+  final turns = <Map<String, dynamic> Function(Map<String, dynamic> body)>[];
+
+  @override
+  AssistantApi create({required String baseUrl, required String token}) => this;
+  @override
+  Future<AgentTurn> agent(Map<String, dynamic> body) async => AgentTurn.fromJson(turns.removeAt(0)(body));
+  @override
+  Future<AssistantReply> chat(Map<String, dynamic> body) => throw UnimplementedError();
+  @override
+  void close() {}
+}
+
 class _App {
   _App(this.db, this.media, this.prefs);
 
   final AppDatabase db;
   final MediaStore media;
   final SharedPreferences prefs;
+  final ai = _Ai();
   late ProviderContainer container;
 
   Directory get drafts => Directory(p.join(media.rootDir.path, 'ai_drafts'));
@@ -124,6 +149,8 @@ class _App {
         sharedPreferencesProvider.overrideWithValue(prefs),
         appDatabaseProvider.overrideWithValue(db),
         mediaStoreProvider.overrideWithValue(media),
+        aiServerProvider.overrideWithValue(_AnyServer()),
+        assistantApiFactoryProvider.overrideWithValue(ai),
       ],
     );
     addTearDown(container.dispose);
@@ -460,6 +487,68 @@ void main() {
     )))!;
     expect(bills.map((b) => b.title), ['鸡蛋三明治', '酸奶']);
     expect(refunds.single.billId, bills.last.id);
+    expect(tester.takeException(), isNull);
+  });
+
+  testWidgets('跟助手说一句就改好、记好；也能从卡片点进清单自己看', (tester) async {
+    final app = await _app(tester, jobs: [
+      [_draft('纸巾', 1290), _draft('洗衣液', 3990)],
+      [_draft('垃圾袋', 990)],
+    ]);
+    List<int> ids(Map<String, dynamic> body) => [
+      for (final b in (((body['observations'] as List).last as Map)['data']['pending'] as Map)['bills'] as List)
+        (b as Map)['id'] as int,
+    ];
+    app.ai.turns.addAll([
+      (body) {
+        expect((body['context'] as Map)['pending'], 3);
+        return {
+          'reply': '',
+          'actions': [
+            {'id': 'r', 'name': 'app.get', 'arguments': {'about': ['pending']}},
+          ],
+        };
+      },
+      (body) => {
+        'reply': '分类都改成日用了，看看对不对，点「记下」就进账本。',
+        'actions': [
+          {'id': 'u', 'name': 'app.run', 'arguments': {'do': 'pending.update', 'ids': ids(body), 'category': '日用'}},
+          {'id': 's', 'name': 'app.run', 'arguments': {'do': 'pending.save'}},
+        ],
+      },
+    ]);
+    await tester.tap(_key('nav-assistant'));
+    await _App.settle(tester);
+    await tester.enterText(_key('assistant-input'), '这几笔都算日用，全记下');
+    await tester.pump();
+    await tester.tap(_key('assistant-send'));
+    await _App.until(tester, () => !assistantBusy(app.container.read(assistantProvider)));
+    final id = app.container.read(assistantProvider).last.id;
+    expect(find.text('修改待核对的 3 笔'), findsOneWidget);
+    expect(find.text('记下 3 笔'), findsOneWidget);
+    expect(find.text('支出 ¥62.70'), findsOneWidget);
+
+    await tester.ensureVisible(_key('assistant-action-$id-s-review'));
+    await tester.pumpAndSettle();
+    await tester.tap(_key('assistant-action-$id-s-review'));
+    await _App.settle(tester);
+    expect(find.byType(AiImportPage), findsOneWidget);
+    expect(find.textContaining('日用'), findsWidgets);
+    await tester.tap(find.byTooltip('返回'));
+    await _App.settle(tester);
+
+    await tester.ensureVisible(_key('assistant-action-$id-s-confirm'));
+    await tester.pumpAndSettle();
+    await tester.tap(_key('assistant-action-$id-s-confirm'));
+    await _App.until(tester, () => app.container.read(aiJobsProvider).isEmpty);
+    expect(find.text('已记下 3 笔'), findsOneWidget);
+    expect(await tester.runAsync(() => app.db.select(app.db.bills).get()), hasLength(3));
+
+    await tester.ensureVisible(_key('assistant-action-$id-s-undo'));
+    await tester.pumpAndSettle();
+    await tester.tap(_key('assistant-action-$id-s-undo'));
+    await _App.until(tester, () => app.container.read(aiJobsProvider).length == 2);
+    expect(find.text('已从账本里去掉，放回待核对'), findsOneWidget);
     expect(tester.takeException(), isNull);
   });
 

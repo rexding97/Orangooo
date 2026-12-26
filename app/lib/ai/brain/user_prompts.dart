@@ -387,8 +387,12 @@ String buildAssistantPrompt(
   PrivacyMask? privacy,
 }) {
   final mask = privacy ?? PrivacyMask.of(context);
+  final waiting = switch (context['pending']) {
+    final int n when n > 0 => '\n待核对：$n 笔。截图认出来、还没记进账本，bill.query 查不到；要看、要改、要记下，先 app.get {"about":["pending"]}，照返回的 how 写。',
+    _ => '',
+  };
   final b = StringBuffer(
-    '${buildContextPrompt(context, mask: mask).trim()}\n\n对话记录（最后一条是用户最新的话）：\n',
+    '${buildContextPrompt(context, mask: mask).trim()}$waiting\n\n对话记录（最后一条是用户最新的话）：\n',
   );
   final msgs = messages.where((m) => _str(m['content']).isNotEmpty).toList();
   for (final m in msgs.skip(msgs.length > 16 ? msgs.length - 16 : 0)) {
@@ -410,7 +414,7 @@ String buildAssistantPrompt(
 }
 
 /// 会被逐字段脱敏的自由文本；编号、金额等结构化字段不动。
-const _freeTextKeys = {'title', 'note', 'merchant', 'summary', 'content', 'text'};
+const _freeTextKeys = {'title', 'note', 'merchant', 'summary', 'content', 'text', 'done', 'result', 'error'};
 
 dynamic _maskJsonValue(PrivacyMask mask, dynamic v) => switch (v) {
   Map() => _maskJson(mask, v),

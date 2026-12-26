@@ -406,6 +406,10 @@ class AssistantController extends Notifier<List<AssistantMessage>> {
         relevantTo: _recentUserText(reply, userText),
         forAssistant: true,
       );
+      context['pending'] = [
+        for (final job in ref.read(aiJobsProvider))
+          if (job.reviewable) ...job.drafts!,
+      ].length;
       final messages = _history(reply);
       if (messages.isEmpty || messages.last['role'] != 'user') {
         messages.add({'role': 'user', 'content': userText});
@@ -669,8 +673,14 @@ class AssistantController extends Notifier<List<AssistantMessage>> {
             // 直接做的没做成时，AI 说的「已经改好」不能给用户看。
             if (lastReply.isNotEmpty && (failures.isEmpty || waiting)) lastReply,
             if (failures.isNotEmpty) '没能做到：${failures.join('；')}',
-            // 挑图标的卡片自己说清了怎么挑。
-            if (waiting && !lastReply.contains('确认') && cards.any((c) => c.action.arguments['do'] != assistantIconTask))
+            // 挑图标、记下待核对的，按钮上自己说清了。
+            if (waiting &&
+                !lastReply.contains('确认') &&
+                cards.any(
+                  (c) =>
+                      c.status == AgentCardStatus.pending &&
+                      !const {assistantIconTask, 'pending.save', 'pending.drop'}.contains(c.action.arguments['do']),
+                ))
               '请确认下面的操作，确认后才会生效。',
             if (reply.more) '确认后我会接着做下一步。',
           ].join('\n'),

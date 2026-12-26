@@ -4,6 +4,7 @@ import 'package:chengtuan_ledger/ai/agent_actions.dart';
 import 'package:chengtuan_ledger/ai/agent_ledger_actions.dart';
 import 'package:chengtuan_ledger/ai/agent_icon_actions.dart';
 import 'package:chengtuan_ledger/ai/agent_look_actions.dart';
+import 'package:chengtuan_ledger/ai/agent_pending_actions.dart';
 import 'package:chengtuan_ledger/ai/assistant_api.dart';
 import 'package:chengtuan_ledger/ai/assistant_app.dart';
 import 'package:chengtuan_ledger/ai/assistant_pages.dart';
@@ -125,13 +126,14 @@ const _byFile = {
     'cloud_backup_page.dart': 'setting:cloud_backup',
   },
   'run': {'cloud_backup_page.dart': 'app.run:cloud_backup', 'ledger_import_page.dart': 'page:并入账本'},
-  'save': {'ai_import_page.dart': '', 'ai_advanced_settings_page.dart': 'setting:ai_channel'},
+  'save': {'bill_review_page.dart': 'app.run:pending.save', 'ai_advanced_settings_page.dart': 'setting:ai_channel'},
 };
 
 /// 最后一步要人来做：助手打开页面，说清点哪里。值是页面名和原因。
 const _byHuman = {
   'install': ('版本更新', '装不装由系统问用户'),
   'addAttachments': ('账单', '图片要人选'),
+  'setImages': ('首页', '图片要人选，从「待核对」里点开那一笔'),
   'importBytes': ('账单', '图片要人选'),
   'importFile': ('备份恢复', '备份文件要人选，恢复会覆盖数据'),
   'exportTo': ('备份恢复', '存到哪里要人选'),
@@ -180,10 +182,10 @@ const _notActions = {
   'restoreAttachment', 'restoreBills',
   // 记完账顺带学的、看过就算的
   'markNoticesRead', 'markUpdateSeen', 'skipNewer',
-  'learnFromSavedBill', 'learnFromSavedBillId', 'record', 'markConflictsSeen',
+  'learnFromSavedBillId', 'record', 'markConflictsSeen',
   // 启动、等待、只是看，或和集合操作同名
   'add', 'bill', 'merge',
-  'init', 'visit', 'cancel', 'close', 'delete', 'push', 'refresh', 'start', 'send', 'watch',
+  'init', 'visit', 'cancel', 'close', 'delete', 'push', 'refresh', 'leave', 'start', 'send', 'watch',
   'ensureOriginal', 'fetchOriginal', 'plan', 'following', 'setState', 'openUrl', 'saveImageToAlbum',
   'complete', 'inspect', 'setInt', 'saveFileFromPath',
 };
@@ -254,7 +256,7 @@ void main() {
     bool exists(String how) => switch (how.split(':')) {
       ['config', final what] => configDos.contains("case '$what':"),
       ['setting', final key] => assistantSettings.any((s) => s.key == key),
-      ['app.run', final what] => assistantTasks.containsKey(what) || assistantSteps.contains(what) || assistantLooks.contains(what) || what == assistantIconTask,
+      ['app.run', final what] => assistantTasks.containsKey(what) || assistantSteps.contains(what) || assistantLooks.contains(what) || assistantPending.contains(what) || what == assistantIconTask,
       ['page', final name] => assistantPages.containsKey(name),
       [final name] => isAllowedAgentAction(name),
       _ => false,
@@ -270,6 +272,10 @@ void main() {
 
   test('改样子的每一种写法，都跟着 app.get 告诉了 AI', () {
     expect([for (final d in assistantLooks) if (!assistantLookHow.contains('"do":"$d"')) d], isEmpty);
+  });
+
+  test('处理待核对的每一种写法，都跟着 app.get 告诉了 AI', () {
+    expect([for (final d in assistantPending) if (!assistantPendingHow.contains('"do":"$d"')) d], isEmpty);
   });
 
   test('config.update 支持的每一种改动，都在提示词或写法说明里告诉了 AI', () async {

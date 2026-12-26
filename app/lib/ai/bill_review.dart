@@ -1,5 +1,6 @@
 import 'dart:io';
 
+import 'package:flutter/foundation.dart' show listEquals;
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:path/path.dart' as p;
 
@@ -67,6 +68,7 @@ class ReviewSaved {
     required this.held,
     required this.originals,
     required this.undo,
+    required this._canUndo,
   });
 
   final List<int> billIds;
@@ -84,6 +86,10 @@ class ReviewSaved {
 
   /// 把这次记的删掉，账单回到待核对。
   final Future<void> Function() undo;
+  final bool Function() _canUndo;
+
+  /// 之后又记过别的，截图已经清掉，就放不回待核对了。
+  bool get canUndo => _canUndo();
 
   int get count => billIds.length + refunds;
 }
@@ -238,6 +244,18 @@ class BillReview {
     for (final e in entries)
       if (!e.draft.skip && !isHeld(e)) e,
   ];
+
+  /// [only] 里现在能记的；退款要退到的那条不一起记，就先不记它。
+  List<ReviewEntry> readyIn(Iterable<ReviewEntry>? only) {
+    if (only == null) return ready;
+    final picked = {for (final e in only) e.draft};
+    return [
+      for (final e in ready)
+        if (picked.contains(e.draft) &&
+            (!e.isRefund || switch (refundTargetOf(e)?.draft) { null => true, final to => picked.contains(to) }))
+          e,
+    ];
+  }
 
   /// 这笔退款最可能退的是哪几笔。
   ({List<ReviewEntry> pending, List<BillListItem> bills}) likelyTargets(ReviewEntry e) {
@@ -468,12 +486,15 @@ class BillReview {
   // ---------------------------------------------------------------------------
 
   /// 把 [ready] 的记下来，不记的丢掉，没处理好的留在待核对。
-  Future<ReviewSaved> save() async {
+  /// 给了 [only] 就只处理这几条，其他的原样留着。
+  Future<ReviewSaved> save({Iterable<ReviewEntry>? only}) async {
     final all = entries;
-    final go = ready;
+    final go = readyIn(only);
+    final going = {for (final e in go) e.draft};
+    final picked = {for (final e in only ?? all) e.draft};
     final held = {
       for (final e in all)
-        if (isHeld(e)) e.draft,
+        if (!picked.contains(e.draft) || (!e.draft.skip && !going.contains(e.draft))) e.draft,
     };
     final targets = {
       for (final e in go)
@@ -561,8 +582,9 @@ class BillReview {
     for (final d in relinked) {
       d.refundBillId = billIds[d.refundTo];
     }
+    final after = <AiJob, List<AiDraftState>>{};
     for (final (job, drafts, _) in before) {
-      final kept = [
+      final kept = after[job] = [
         for (final d in drafts)
           if (held.contains(d)) d,
       ];
@@ -576,13 +598,17 @@ class BillReview {
     }
 
     var undone = false;
+    bool canUndo() => !undone && after.entries.every((e) => e.value.isEmpty
+        ? _jobs.isFinished(e.key)
+        : _jobs.byId(e.key.id) == e.key && listEquals(e.key.drafts, e.value));
     return ReviewSaved._(
       billIds: [...billIds.values],
       billDates: [for (final d in billIds.keys) d.occurredAt ?? now],
       refunds: refundIds.length,
-      skippedDuplicates: all.where((e) => e.draft.skip && (e.draft.duplicate != null || e.draft.twin != null)).length,
+      skippedDuplicates: all.where((e) => picked.contains(e.draft) && e.draft.skip && (e.draft.duplicate != null || e.draft.twin != null)).length,
       held: held.length,
       originals: originals,
+      canUndo: canUndo,
       undo: () async {
         if (undone) return;
         undone = true;

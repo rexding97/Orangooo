@@ -240,6 +240,17 @@ class AppInfoService {
     }
   }
 
+  /// 装好的新版有没有叫我们打开迁移页；取过一次就清掉。
+  Future<bool> takeMigrationRequest() async {
+    try {
+      return await _channel.invokeMethod<bool>('takeMigrationRequest') ?? false;
+    } on MissingPluginException {
+      return false;
+    } on PlatformException {
+      return false;
+    }
+  }
+
   /// 手机上有没有能接收迁移包的新版；传了 [packageName] 就只看它。
   Future<bool> canReceiveMigration([String? packageName]) async {
     try {
@@ -292,6 +303,11 @@ class AppInfoService {
 }
 
 final appInfoServiceProvider = Provider<AppInfoService>((ref) => const AppInfoService());
+
+/// 能接收迁移包的新版装好了没有；每次进「我的」重新看一遍。
+final migrationReadyProvider = FutureProvider.autoDispose<bool>(
+  (ref) => ref.watch(appInfoServiceProvider).canReceiveMigration(),
+);
 
 final appInfoProvider = FutureProvider<AppInfo>((ref) => ref.watch(appInfoServiceProvider).load());
 

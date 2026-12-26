@@ -1,3 +1,4 @@
+import 'package:chengtuan_ledger/core/services/app_info_service.dart';
 import 'package:chengtuan_ledger/core/router/app_router.dart';
 import 'package:chengtuan_ledger/core/theme/theme_controller.dart';
 import 'package:chengtuan_ledger/data/ledgers/ledger_contracts.dart';
@@ -348,6 +349,7 @@ void main() {
       double textScale = 1,
       Size size = const Size(390, 2400),
       String theme = 'cream-strawberry',
+      bool newAppInstalled = false,
     }) async {
       await signIn(tester);
       SharedPreferences.setMockInitialValues({});
@@ -366,9 +368,18 @@ void main() {
           ),
           p2pLedgerServiceProvider.overrideWithValue(p2p),
           serverAccountProvider.overrideWithValue(account),
+          migrationReadyProvider.overrideWith((ref) async => newAppInstalled),
         ],
       );
     }
+
+    testWidgets('「迁移到新版」平时不显示，手机上装了独立新版才出现', (tester) async {
+      await open(tester, testLedger('a', '日常'));
+      expect(key('settings-migrate'), findsNothing);
+      await tester.pumpWidget(const SizedBox());
+      await open(tester, testLedger('a', '日常'), newAppInstalled: true);
+      expect(key('settings-migrate'), findsOneWidget);
+    });
 
     testWidgets('这本账的配置直接摆在页面上，不用点进账本；通用配置另成一块', (tester) async {
       await open(tester, testLedger('a', '日常'));

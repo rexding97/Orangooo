@@ -40,6 +40,16 @@
               android:resource="@style/NormalTheme"
               />
         </activity>
+        <!-- 独立包名的新版从这里把迁移页叫出来；只打开页面，交不交、交给谁都由用户点。 -->
+        <activity-alias
+            android:name=".StartMigration"
+            android:targetActivity=".LedgerActivity"
+            android:exported="true">
+            <intent-filter>
+                <action android:name="cn.rexding.tuantuan.action.START_MIGRATION"/>
+                <category android:name="android.intent.category.DEFAULT"/>
+            </intent-filter>
+        </activity-alias>
         <!-- 桌面图标，同一时间只开一个，见 LauncherIcon.kt。`.MainActivity` 是最早的入口名，不能改：
              改了老用户升级后桌面上的图标会消失。 -->
         <activity-alias

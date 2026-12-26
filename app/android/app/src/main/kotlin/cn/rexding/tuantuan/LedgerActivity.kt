@@ -14,6 +14,9 @@ class LedgerActivity : FlutterActivity() {
 
         /** 从下拉开关来的，但截屏记账还没打开。 */
         const val EXTRA_CAPTURE_OFF = "capture_off"
+
+        /** 独立包名的新版叫旧版打开迁移页。 */
+        const val ACTION_START_MIGRATION = "cn.rexding.tuantuan.action.START_MIGRATION"
     }
 
     private val host: ChengtuanApplication
@@ -28,6 +31,7 @@ class LedgerActivity : FlutterActivity() {
         if (savedInstanceState == null) {
             host.channels.cancelPending()
             host.p2p.cancelPending()
+            noteMigration(intent)
         }
         preferHighestRefreshRate()
     }
@@ -96,5 +100,13 @@ class LedgerActivity : FlutterActivity() {
         super.onNewIntent(intent)
         setIntent(intent)
         if (intent.action == ACTION_SCREENSHOT_CAPTURE) host.channels.notifyCaptureReady()
+        noteMigration(intent)
+    }
+
+    /** 先记下，界面到前台后 Dart 来取。从最近任务里重新打开时，系统会把旧的动作再发一遍，不算。 */
+    private fun noteMigration(intent: Intent) {
+        if (intent.action != ACTION_START_MIGRATION) return
+        if (intent.flags and Intent.FLAG_ACTIVITY_LAUNCHED_FROM_HISTORY != 0) return
+        host.channels.migrationRequested = true
     }
 }

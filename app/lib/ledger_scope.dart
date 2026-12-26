@@ -11,6 +11,7 @@ import 'package:shared_preferences/shared_preferences.dart';
 import 'ai/ai_import_job.dart';
 import 'features/ai_import/background_capture.dart';
 import 'core/router/app_router.dart';
+import 'core/services/app_info_service.dart';
 import 'core/services/app_news.dart';
 import 'core/theme/theme_controller.dart';
 import 'data/ledgers/ledger_contracts.dart';
@@ -222,6 +223,16 @@ class _LedgerScopeState extends State<LedgerScope> with WidgetsBindingObserver {
     );
   }
 
+  /// 装好的独立新版叫过我们，就打开迁移页；平时什么也不做。
+  Future<void> _openMigrationIfAsked() async {
+    if (!await _containers[_currentId]!.read(appInfoServiceProvider).takeMigrationRequest()) return;
+    // 刚启动时等第一屏出来再打开。
+    await WidgetsBinding.instance.endOfFrame;
+    if (!mounted) return;
+    final router = _containers[_currentId]!.read(appRouterProvider);
+    if (router.state.matchedLocation != AppRoutes.settingsMigrate) unawaited(router.push(AppRoutes.settingsMigrate));
+  }
+
   @override
   void didChangeAppLifecycleState(AppLifecycleState state) {
     final manager = widget.manager;
@@ -230,6 +241,7 @@ class _LedgerScopeState extends State<LedgerScope> with WidgetsBindingObserver {
       case AppLifecycleState.resumed:
         widget.node.setForeground(true);
         unawaited(_containers[_activeId]!.read(appNewsProvider).onResumed());
+        unawaited(_openMigrationIfAsked());
         for (final b in backends) {
           if (b is! P2pBackend) b.onForeground();
         }

@@ -40,6 +40,9 @@ class AppChannels(private val app: Application, messenger: BinaryMessenger) {
     private val main = Handler(Looper.getMainLooper())
     private val channel = MethodChannel(messenger, CHANNEL)
     private var activity: Activity? = null
+    /** 新版叫过迁移页、还没打开。 */
+    var migrationRequested = false
+
     private var pendingFileResult: MethodChannel.Result? = null
     private var pendingSaveResult: MethodChannel.Result? = null
     private var pendingSaveSourcePath: String? = null
@@ -204,6 +207,10 @@ class AppChannels(private val app: Application, messenger: BinaryMessenger) {
                 )
                 "isPackageInstalled" -> result.success(PackageUpdate.installed(app, call.arguments as? String ?: ""))
                 "openPackage" -> result.success(PackageUpdate.launch(app, call.arguments as? String ?: ""))
+                "takeMigrationRequest" -> {
+                    result.success(migrationRequested)
+                    migrationRequested = false
+                }
                 "canReceiveMigration" -> result.success(PackageUpdate.canReceive(app, call.arguments as? String))
                 "sendMigration" -> {
                     val args = call.arguments as? Map<*, *>

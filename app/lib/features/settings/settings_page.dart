@@ -103,13 +103,15 @@ class _SettingsPageState extends ConsumerState<SettingsPage> {
                         subtitle: '当前：$themeName · 6 套主题可切换',
                         onTap: () => context.push(AppRoutes.settingsTheme),
                       ),
-                      SettingsMenuRow(
-                        key: const ValueKey('settings-migrate'),
-                        icon: Icons.move_up_rounded,
-                        title: '迁移到新版',
-                        subtitle: '以后换成独立安装的新版本时，把全部账本和图片一次带过去',
-                        onTap: () => context.push(AppRoutes.settingsMigrate),
-                      ),
+                      // 平时不显示，手机上装了独立的新版才出现。
+                      if (ref.watch(migrationReadyProvider).value ?? false)
+                        SettingsMenuRow(
+                          key: const ValueKey('settings-migrate'),
+                          icon: Icons.move_up_rounded,
+                          title: '迁移到新版',
+                          subtitle: '新版已经装好，把全部账本和图片一次带过去',
+                          onTap: () => context.push(AppRoutes.settingsMigrate),
+                        ),
                       SettingsMenuRow(
                         key: const ValueKey('settings-about'),
                         icon: Icons.favorite_outline_rounded,

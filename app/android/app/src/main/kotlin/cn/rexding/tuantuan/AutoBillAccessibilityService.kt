@@ -141,6 +141,7 @@ open class AutoBillAccessibilityService : AccessibilityService() {
 
         /** 截完图多久内记好，才问「这类页面以后要不要弹」。 */
         private const val LEARN_MS = 10 * 60_000L
+        private const val LEAVE_CHECK_MS = 500L
         private const val SYSTEM_UI = "com.android.systemui"
 
         @Volatile
@@ -385,6 +386,7 @@ open class AutoBillAccessibilityService : AccessibilityService() {
                     TriggerRule(id = now, at = now, pkg = s.pkg, activity = s.activity, title = s.title, anchors = s.anchors),
                     s.fullText.split('\n'),
                 )
+                instance?.configure()
             }
             return getTriggerRulesForUi(context)
         }
@@ -617,7 +619,6 @@ open class AutoBillAccessibilityService : AccessibilityService() {
 
     /** 手动截的、本来不会弹的一页，和截图的时间；记好了问一句以后要不要弹。 */
     private var toLearn: Pair<SeenPage, Long>? = null
-    private var leaveRunnable: Runnable? = null
     private var hintView: View? = null
     private val hideHintRunnable = Runnable { hideHint() }
     private val capturedPages = mutableListOf<SeenPage>()
@@ -636,6 +637,8 @@ open class AutoBillAccessibilityService : AccessibilityService() {
     private var ocrScheduleRunnable: Runnable? = null
     private var ocrFirstRun = true
     private var ocrRetryCount = 0
+    private val ocrPace = OcrPace()
+    private var lastEventAt = 0L
     private var ocrCachedActivity = ""
     private var ocrCachedText = ""
     private var ocrCachedAt = 0L
@@ -675,7 +678,7 @@ open class AutoBillAccessibilityService : AccessibilityService() {
     override fun onServiceConnected() {
         super.onServiceConnected()
         instance = this
-        ensureWebAccessibilityInfo()
+        configure()
         cleanupOldCaptures()
         if (isSamplingEnabled(this) && !isOcrOnly(this)) {
             mainHandler.removeCallbacks(samplingPoll)
@@ -687,28 +690,29 @@ open class AutoBillAccessibilityService : AccessibilityService() {
      * 无障碍服务运行时配置：
      * - 文字优先模式（默认）：打开页面节点/窗口文字读取（WebView 拿不到节点时仍由 OCR 兜底）；
      * - 仅 OCR 模式：不请求读取 WebView 节点，只接收窗口变化事件并用本机 OCR。
+     * 只让系统送来要看的应用的消息，别的应用不经过这里，也不多耗它们的电。
+     * 安卓 11 上这份名单只能加、不能清空，所以离开应用不靠别的应用的消息，靠 [watchLeaving]。
      * 两种模式都不请求 FLAG_REQUEST_ENHANCED_WEB_ACCESSIBILITY，避免依赖第三方 App 的 WebView 节点。
      */
-    private fun ensureWebAccessibilityInfo() {
+    private fun configure() {
         try {
             val info = serviceInfo ?: return
             val ocrOnly = isOcrOnly(this)
-            val requiredFlags = if (ocrOnly) {
-                AccessibilityServiceInfo.DEFAULT or
-                    AccessibilityServiceInfo.FLAG_INCLUDE_NOT_IMPORTANT_VIEWS
-            } else {
-                AccessibilityServiceInfo.DEFAULT or
-                    AccessibilityServiceInfo.FLAG_INCLUDE_NOT_IMPORTANT_VIEWS or
-                    AccessibilityServiceInfo.FLAG_RETRIEVE_INTERACTIVE_WINDOWS or
-                    AccessibilityServiceInfo.FLAG_REPORT_VIEW_IDS
-            }
+            // 仅 OCR 模式也要能知道前台是哪个应用（只看是谁，不读它的内容），不然离开了收不起来。
+            val requiredFlags = AccessibilityServiceInfo.DEFAULT or
+                AccessibilityServiceInfo.FLAG_INCLUDE_NOT_IMPORTANT_VIEWS or
+                AccessibilityServiceInfo.FLAG_RETRIEVE_INTERACTIVE_WINDOWS or
+                (if (ocrOnly) 0 else AccessibilityServiceInfo.FLAG_REPORT_VIEW_IDS)
             val requiredEvents = AccessibilityEvent.TYPE_WINDOW_STATE_CHANGED or
                 AccessibilityEvent.TYPE_WINDOW_CONTENT_CHANGED or
                 AccessibilityEvent.TYPE_WINDOWS_CHANGED
-            if (info.flags != requiredFlags ||
+            val packages = (SUPPORTED_PACKAGES + PageRules.packages(this)).sorted().toTypedArray()
+            if (!packages.contentEquals(info.packageNames) ||
+                info.flags != requiredFlags ||
                 info.eventTypes != requiredEvents ||
                 info.notificationTimeout != 100L
             ) {
+                info.packageNames = packages
                 info.flags = requiredFlags
                 info.eventTypes = requiredEvents
                 info.notificationTimeout = 100L
@@ -783,11 +787,12 @@ open class AutoBillAccessibilityService : AccessibilityService() {
         ocrCachedText = ""
         ocrCachedAt = 0L
         ocrRetryCount = 0
+        ocrPace.reset()
         lastOcrRequestAt = 0L
         suppressUntilPageChange = false
         ocrScheduleRunnable?.let { mainHandler.removeCallbacks(it) }
         ocrScheduleRunnable = null
-        ensureWebAccessibilityInfo()
+        configure()
         onSamplingChanged()
         if (isCaptureEnabled(this) && !isAlwaysShow(this) && !busy) {
             hideOverlay()
@@ -830,30 +835,24 @@ open class AutoBillAccessibilityService : AccessibilityService() {
 
     private fun watched(pkg: String) = pkg in SUPPORTED_PACKAGES || PageRules.watches(this, pkg)
 
-    /** 团子还在、却收到别的应用的消息：看看是不是已经离开了，离开了就马上收起来。 */
-    private fun checkLeft(tries: Int = 0) {
-        if (overlayView == null || busy || leaveRunnable != null) return
-        val runnable = Runnable {
-            leaveRunnable = null
-            if (overlayView == null || busy) return@Runnable
+    /** 团子显示着的时候，隔一会儿看看是不是已经离开了那个应用，离开了就收起来。 */
+    private val watchLeaving = object : Runnable {
+        override fun run() {
+            if (overlayView == null || busy) return
             val pkg = activePackage()
-            if (pkg == null) {
-                // 正在切换，等一下再看。
-                if (tries < 2) checkLeft(tries + 1)
-                return@Runnable
+            val always = pkg != null && isAlwaysShow(this@AutoBillAccessibilityService) && pkg in SUPPORTED_PACKAGES
+            // 空的是正在切换；下拉通知栏不算离开；自己的界面由 onAppVisibleChanged 管。
+            val stays = pkg == null || pkg == SYSTEM_UI || pkg == packageName ||
+                pkg == (question?.pkg ?: shownPkg) || (always && question == null)
+            if (stays) {
+                mainHandler.postDelayed(this, LEAVE_CHECK_MS)
+                return
             }
-            // 下拉通知栏不算离开；自己的界面由 onAppVisibleChanged 管。
-            if (pkg == SYSTEM_UI || pkg == packageName) return@Runnable
-            if (pkg == (question?.pkg ?: shownPkg)) return@Runnable
-            val always = isAlwaysShow(this) && pkg in SUPPORTED_PACKAGES
-            if (always && question == null) return@Runnable
             resting.left()
             hideOverlay()
             // 切到了另一个支付应用：那边的消息刚才没理，补看一次。
-            if (!always && watched(pkg)) scheduleEvaluate(pkg)
+            if (!always && watched(pkg!!)) scheduleEvaluate(pkg)
         }
-        leaveRunnable = runnable
-        mainHandler.postDelayed(runnable, 250L)
     }
 
     private fun resetAutoHideFromTouch() {
@@ -875,13 +874,14 @@ open class AutoBillAccessibilityService : AccessibilityService() {
             return
         }
         val pkg = event.packageName?.toString()
-        if (pkg == null || !watched(pkg)) return checkLeft()
+        if (pkg == null || !watched(pkg)) return
 
         // 记录最近一次事件（只记包名/类型/长度，不存屏幕文字）。
         if (pkg != diagLastPackage) {
             suppressUntilPageChange = false
             currentPageActivity = ""
         }
+        lastEventAt = android.os.SystemClock.uptimeMillis()
         diagLastEventAt = System.currentTimeMillis()
         diagLastPackage = pkg
         diagLastEventType = eventTypeName(event.eventType)
@@ -898,6 +898,7 @@ open class AutoBillAccessibilityService : AccessibilityService() {
             ocrCachedText = ""
             ocrCachedAt = 0L
             ocrRetryCount = 0
+            ocrPace.reset()
             lastOcrRequestAt = 0L
             ocrScheduleRunnable?.let { mainHandler.removeCallbacks(it) }
             ocrScheduleRunnable = null
@@ -936,7 +937,6 @@ open class AutoBillAccessibilityService : AccessibilityService() {
         // 悬浮条按「自动收起」或「截屏确认 / 取消」结束后，才重新开始判断。
         if (overlayView != null) {
             diagShown = question == null
-            if (pkg != (question?.pkg ?: shownPkg)) checkLeft()
             return
         }
 
@@ -1057,17 +1057,9 @@ open class AutoBillAccessibilityService : AccessibilityService() {
             val cacheFresh = ocrCachedActivity == activity &&
                 ocrCachedText.isNotEmpty() &&
                 cacheAge < OCR_CACHE_TTL_MS
-            if (cacheFresh) {
-                evaluateText(pkg, activity, ocrCachedText)
-                return
-            }
+            if (cacheFresh && evaluateText(pkg, activity, ocrCachedText)) return
             if (suppressUntilPageChange) return
-            val delay = if (ocrCachedActivity == activity && ocrCachedText.isNotEmpty()) {
-                (OCR_CACHE_TTL_MS - cacheAge).coerceAtLeast(OCR_SETTLE_MS)
-            } else {
-                OCR_SETTLE_MS
-            }
-            scheduleOcr(pkg, activity, "", evalStartedAt, delay)
+            scheduleOcr(pkg, activity, "", evalStartedAt, ocrPace.wait(now).coerceAtLeast(OCR_SETTLE_MS))
             return
         }
 
@@ -1089,10 +1081,17 @@ open class AutoBillAccessibilityService : AccessibilityService() {
             text = mergeTexts(text, ocrCachedText)
         }
         val show = evaluateText(pkg, activity, text)
-        if (!show && text.length < OCR_MAX_TEXT_LENGTH && !suppressUntilPageChange && !cacheFresh) {
-            // 页面节点文字不足时，用本机离线 OCR 兜底识别屏幕文字。
-            scheduleOcr(pkg, activity, text, evalStartedAt, OCR_SETTLE_MS)
+        if (!show && text.length < OCR_MAX_TEXT_LENGTH && !suppressUntilPageChange) {
+            // 页面节点文字不足时，用本机离线 OCR 兜底识别屏幕文字；最后一次变化也要看到，所以没到时间先排着。
+            scheduleOcr(pkg, activity, text, evalStartedAt, ocrPace.wait(evalStartedAt).coerceAtLeast(OCR_SETTLE_MS))
         }
+    }
+
+    /** 这次没认出账单。截图以后页面又动过的，到时间再看一次，不然最后停下来的样子就漏了。 */
+    private fun missedOcr(pkg: String, activity: String, baseText: String, requestAt: Long) {
+        val now = android.os.SystemClock.uptimeMillis()
+        ocrPace.missed(now)
+        if (lastEventAt > requestAt && !suppressUntilPageChange) scheduleOcr(pkg, activity, baseText, now, ocrPace.wait(now))
     }
 
     private fun scheduleOcr(pkg: String, activity: String, baseText: String, evalStartedAt: Long, delayMs: Long) {
@@ -1213,7 +1212,7 @@ open class AutoBillAccessibilityService : AccessibilityService() {
         val settled = trimmedOcr.isNotEmpty() && (matched || trimmedOcr.length >= OCR_UNSETTLED_MIN_LEN)
         if (!settled) {
             val tooShort = trimmedOcr.isNotEmpty() && trimmedOcr.length < OCR_SHORT_TEXT
-            val canRetry = error.isEmpty() && activity == currentPageActivity && ocrRetryCount < OCR_MAX_RETRIES
+            val canRetry = error.isEmpty() && activity == currentPageActivity && ocrPace.fresh && ocrRetryCount < OCR_MAX_RETRIES
             diagOcrCount++
             diagOcrLastError = error.ifEmpty {
                 if (canRetry) "页面未加载完，稍后重试" else if (tooShort) "识别到文字过短" else "未识别到账单信息"
@@ -1236,7 +1235,8 @@ open class AutoBillAccessibilityService : AccessibilityService() {
                 scheduleOcr(pkg, activity, baseText, evalStartedAt, OCR_RETRY_DELAY_MS + (ocrRetryCount - 1) * 150L)
                 return
             }
-            // 重试用完或出错：缓存这个结果，页面不变就不再反复 OCR。
+            // 重试用完或出错：缓存这个结果，隔得越来越久再看。
+            missedOcr(pkg, activity, baseText, requestAt)
             ocrCachedActivity = activity
             ocrCachedText = trimmedOcr
             ocrCachedAt = android.os.SystemClock.uptimeMillis()
@@ -1253,6 +1253,7 @@ open class AutoBillAccessibilityService : AccessibilityService() {
         ocrRetryCount = 0
         val evalStart = android.os.SystemClock.uptimeMillis()
         val show = evaluateText(pkg, activity, merged)
+        if (!show) missedOcr(pkg, activity, baseText, requestAt)
         val evalAt = android.os.SystemClock.uptimeMillis()
         if (settled) {
             diagOcrCount++
@@ -1493,6 +1494,8 @@ open class AutoBillAccessibilityService : AccessibilityService() {
         try {
             windowManager.addView(view, params)
             overlayView = view
+            mainHandler.removeCallbacks(watchLeaving)
+            mainHandler.postDelayed(watchLeaving, LEAVE_CHECK_MS)
             diagLastError = ""
             view.post {
                 val dm = resources.displayMetrics
@@ -1839,6 +1842,7 @@ open class AutoBillAccessibilityService : AccessibilityService() {
         ask(Question(page.pkg, "下次到这类页面自动弹出？", "自动弹", "不用") { yes ->
             if (yes) {
                 PageRules.add(this, TriggerRule.show(System.currentTimeMillis(), page.pkg, page.activity, page.labels), page.rows)
+                configure()
                 toast("好，下次到这类页面会弹出来")
             } else {
                 PageRules.decline(this, page.pkg, page.labels)

@@ -159,27 +159,66 @@ class PageId private constructor(
     }
 }
 
+/**
+ * 读不到文字的页面多久截图认一次字。认字最费电：刚进来时认得勤，一直不是账单就越来越疏，换页后重新来。
+ */
+class OcrPace {
+    private var misses = 0
+    private var next = 0L
+
+    /** 刚换页，多半还没加载完，可以很快再试几次。 */
+    val fresh get() = misses == 0
+
+    fun reset() {
+        misses = 0
+        next = 0L
+    }
+
+    fun missed(now: Long) {
+        next = now + WAITS[minOf(misses, WAITS.size - 1)]
+        misses++
+    }
+
+    /** 还要等多久才认下一次。 */
+    fun wait(now: Long) = (next - now).coerceAtLeast(0L)
+
+    companion object {
+        val WAITS = longArrayOf(2_500, 5_000, 10_000)
+    }
+}
+
 /** 刚收起、刚记过的那几页，先不自己弹出来。 */
 class RestingPages {
-    private class Entry(val page: PageId, val until: Long, var staying: Boolean = true)
+    private class Entry(val page: PageId, val until: Long, var seen: Long, var staying: Boolean = true)
 
     private val entries = ArrayDeque<Entry>()
 
     fun add(page: PageId, ms: Long, now: Long) {
         entries.removeAll { it.page.same(page) && it.until <= now + ms }
-        entries.addFirst(Entry(page, now + ms))
+        entries.addFirst(Entry(page, now + ms, now))
         while (entries.size > 20) entries.removeLast()
     }
 
-    /** 一直停在那一页的，过了时间也不弹；离开以后才按时间算。 */
+    /** 一直停在那一页的，过了时间也不弹；离开以后才按时间算。五分钟没动静也当成离开过。 */
     fun covers(page: PageId, now: Long): Boolean {
-        entries.removeAll { !it.staying && it.until <= now }
+        entries.removeAll { it.until <= now && (!it.staying || now - it.seen > AWAY_MS) }
         var covered = false
-        for (e in entries) if (e.page.same(page)) covered = true else e.staying = false
+        for (e in entries) {
+            if (e.page.same(page)) {
+                covered = true
+                e.seen = now
+            } else {
+                e.staying = false
+            }
+        }
         return covered
     }
 
     fun left() = entries.forEach { it.staying = false }
+
+    companion object {
+        const val AWAY_MS = 5 * 60_000L
+    }
 }
 
 /**

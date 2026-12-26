@@ -116,6 +116,8 @@ object PageRules {
     /** 不在支持名单里、但用户教过的应用也要看。 */
     fun watches(context: Context, pkg: String) = all(context).any { !it.mute && it.pkg == pkg }
 
+    fun packages(context: Context) = all(context).filterNot { it.mute }.map { it.pkg }.toSet()
+
     /**
      * 又拖走了一页。和以前拖走过的是同一类时，返回两次都有的字，可以问用户以后还弹不弹；
      * 第一次拖走、或者用户说过照常弹的，返回空。

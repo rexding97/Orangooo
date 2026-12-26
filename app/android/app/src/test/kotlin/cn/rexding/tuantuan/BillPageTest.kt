@@ -125,13 +125,32 @@ class BillPageTest {
         val other = page("首页/收付款")
         val r = RestingPages()
         r.add(a, 2 * min, 0)
-        assertTrue("一直没走", r.covers(a, 10 * min))
-        assertFalse(r.covers(other, 10 * min))
-        assertFalse("走开过，也过了时间", r.covers(a, 10 * min))
+        assertTrue("一直没走", r.covers(a, 4 * min))
+        assertTrue(r.covers(a, 8 * min))
+        assertFalse(r.covers(other, 9 * min))
+        assertFalse("走开过，也过了时间", r.covers(a, 9 * min))
+        r.add(a, 2 * min, 0)
+        assertFalse("很久没动静，当成离开过", r.covers(a, 60 * min))
         r.add(a, 30 * min, 0)
         r.left()
         assertTrue(r.covers(a, 29 * min))
         assertFalse(r.covers(a, 31 * min))
+    }
+
+    @Test
+    fun `认不出账单就越来越少认字，换页后重新来`() {
+        val pace = OcrPace()
+        assertTrue(pace.fresh)
+        assertEquals(0, pace.wait(1_000))
+        val waits = List(5) {
+            pace.missed(1_000)
+            pace.wait(1_000)
+        }
+        assertEquals(listOf(2_500L, 5_000L, 10_000L, 10_000L, 10_000L), waits)
+        assertEquals(4_000, pace.wait(7_000))
+        assertFalse(pace.fresh)
+        pace.reset()
+        assertEquals(0, pace.wait(1_000))
     }
 
     @Test

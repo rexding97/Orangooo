@@ -149,6 +149,7 @@ void main() {
     expect(captureTitle([d(100)]), '¥1.00');
     expect(captureTitle([d(100), d(200)]), '记好了 2 笔');
     expect(captureTitle(const []), isNull);
+    expect(captureTitle([d(0, merchant: '团子面馆')]), isNull, reason: '没金额要点开填');
     expect(parseCaptureTicket(captureTicket('a#b', 12)), (ledgerId: 'a#b', jobId: 12));
     expect(parseCaptureTicket(''), isNull);
   });
@@ -198,6 +199,17 @@ void main() {
       await until(() => reports.length == 2);
       expect((reports.last['state'], reports.last['title']), ('attention', '这次没认出来'));
       expect(reports.last['ticket'], 'one#1');
+    });
+
+    test('认出来了但没有金额：说清楚要点开填', () async {
+      await run();
+      capture.start();
+      await until(() => reports.isNotEmpty);
+      api.answer.complete(_response([
+        {'type': 'expense', 'amount_cents': 0, 'merchant': '团子面馆', 'image_indexes': [0]},
+      ]));
+      await until(() => reports.length == 2);
+      expect((reports.last['state'], reports.last['title']), ('attention', '没认出金额，点我填'));
     });
 
     test('识别到一半在 App 里丢弃了，团子收起来', () async {

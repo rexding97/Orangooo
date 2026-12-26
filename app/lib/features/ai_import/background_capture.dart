@@ -96,7 +96,7 @@ class BackgroundCapture {
     final title = ready ? captureTitle(job.drafts ?? const []) : null;
     await service.reportCapture(
       title == null ? CaptureProgress.attention : CaptureProgress.ready,
-      title: title ?? (ready ? '没找到账单' : '这次没认出来'),
+      title: title ?? (ready ? (job.drafts?.isEmpty ?? true ? '没找到账单' : '没认出金额，点我填') : '这次没认出来'),
       ticket: ticket,
     );
   }
@@ -114,7 +114,8 @@ String captureTicket(String ledgerId, int jobId) => '$ledgerId#$jobId';
 /// 团子上的一行字；一笔都没有返回 null。
 String? captureTitle(List<AiDraftState> drafts) {
   final bills = [for (final d in drafts) if (d.type != 'refund') d];
-  if (drafts.isEmpty) return null;
+  // 一笔里连金额都没有，要用户点开自己填。
+  if (drafts.every((d) => d.amountCents <= 0)) return null;
   if (bills.length != 1) return '记好了 ${drafts.length} 笔';
   final d = bills.single;
   final name = d.merchant.trim().isNotEmpty ? d.merchant.trim() : d.title.trim();

@@ -382,6 +382,38 @@ void main() {
     expect(app.drafts.listSync(), hasLength(2));
   });
 
+  testWidgets('不像账单的：单笔照样填好，清单里排前面提醒，都能直接记', (tester) async {
+    Map<String, dynamic> doubtful() => {
+      ..._draft('橙子抱枕', 2350),
+      'amount_check': {
+        'issues': [
+          {'level': 'warn', 'code': 'not_bill', 'message': '可能不是账单：商品页，还没付款', 'field': 'bill'},
+        ],
+      },
+    };
+    await _app(tester, jobs: [
+      [doubtful()],
+    ]);
+    await tester.tap(_key('ai-pending'));
+    await _App.settle(tester);
+    expect(find.byType(AddBillPage), findsOneWidget);
+    expect(find.textContaining('可能不是账单：商品页，还没付款'), findsOneWidget);
+    expect(find.textContaining('23.5'), findsWidgets);
+    await tester.pumpWidget(const SizedBox());
+
+    await _app(tester, jobs: [
+      [_draft('三明治', 1500), doubtful()],
+    ]);
+    await tester.tap(_key('ai-pending'));
+    await _App.settle(tester);
+    expect(find.text('先看这 1 笔'), findsOneWidget);
+    expect(find.text('可能不是账单：商品页，还没付款'), findsOneWidget);
+    expect(find.text('记下 2 笔'), findsOneWidget, reason: '只提醒，不拦');
+    await tester.tap(find.text('不记这笔'));
+    await _App.settle(tester);
+    expect(find.text('记下 1 笔'), findsOneWidget);
+  });
+
   testWidgets('同一笔截了两次：后面那条默认不记，照样记也行', (tester) async {
     final app = await _app(tester, jobs: [
       [_draft('手冲咖啡', 1990)],

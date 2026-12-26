@@ -48,7 +48,7 @@ void main() {
     final context = await buildAiImportContext(db);
     final members = (input['members'] as List).cast<String>();
     context
-      ..['mode'] = 'single'
+      ..['mode'] = env['LEDGER_AI_MODE'] ?? 'single'
       ..['members'] = members
       ..['me'] = members.firstOrNull ?? '';
     final out = StringBuffer();
@@ -68,7 +68,7 @@ void main() {
           'raw': model.raw,
           'drafts': [
             for (final d in r.drafts)
-              {'amount': d.amountCents, 'note': d.note, 'member': d.member, 'check': d.amountCheck?.toJson()},
+              {'amount': d.amountCents, 'note': d.note, 'title': d.title, 'merchant': d.merchant, 'member': d.member, 'check': d.amountCheck?.toJson()},
           ],
         });
       } catch (e) {

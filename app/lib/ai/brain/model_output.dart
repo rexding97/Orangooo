@@ -158,14 +158,27 @@ Map<String, dynamic> validateRecognizeOutput(
   final refundOf = <int?>[];
   final newIndex = <int, int>{};
   var zeroAmount = 0;
-  final raw = _list(model['drafts']);
+  final checker = texts.any((t) => t.trim().isNotEmpty) ? AmountChecker(texts) : null;
+  final raw = _list(model['drafts']).whereType<Map>().toList();
+  // 不管像不像账单，都填好让用户自己定，不能一笔都没有。
+  final usable = raw.any((d) => _cents(d['amount_cents']) > 0);
+  if (raw.isEmpty) {
+    if (checker?.onlyAmount case (:final ref, :final cents)?) {
+      raw.add({
+        'type': 'expense',
+        'amount_cents': cents,
+        'amount_lines': ['${ref.image}:${ref.line}'],
+        'image_indexes': [ref.image],
+        'not_bill': 'AI 没认出来，只填了金额',
+      });
+    }
+  }
   for (var i = 0; i < raw.length; i++) {
     final d = raw[i];
-    if (d is! Map) continue;
     final type = _str(d['type']).toLowerCase();
     final amount = _cents(d['amount_cents']);
     if (!const {'expense', 'income', 'refund'}.contains(type)) continue;
-    if (amount <= 0) {
+    if (amount <= 0 && (usable || drafts.isNotEmpty || type == 'refund')) {
       zeroAmount++;
       continue;
     }
@@ -178,6 +191,7 @@ Map<String, dynamic> validateRecognizeOutput(
       discount: discount,
       lines: parseLineRefs(d['amount_lines']),
       doubts: clipRunes(_str(d['amount_doubts']), 60),
+      notBill: clipRunes(_str(d['not_bill']), 30),
     );
     if (original > amount) {
       discount = original - amount;
@@ -238,7 +252,6 @@ Map<String, dynamic> validateRecognizeOutput(
         ..['note'] = clipRunes((d['note'] as String).split(RegExp(r'[\r\n]')).first.trim(), 40);
     }
   }
-  final checker = texts.any((t) => t.trim().isNotEmpty) ? AmountChecker(texts) : null;
   for (final d in out) {
     final reported = d.remove(_reportedKey) as _Reported;
     if (checker == null) continue;
@@ -254,6 +267,7 @@ Map<String, dynamic> validateRecognizeOutput(
           onlyDraft: out.length == 1,
           mergedAmounts: reported.merged,
           doubts: reported.doubts,
+          notBill: reported.notBill,
         )
         .toJson();
   }
@@ -281,6 +295,7 @@ class _Reported {
     required this.discount,
     required this.lines,
     required this.doubts,
+    required this.notBill,
     this.merged = const [],
   });
 
@@ -288,6 +303,7 @@ class _Reported {
   final int discount;
   final List<LineRef> lines;
   final String doubts;
+  final String notBill;
   final List<int> merged;
 
   _Reported withMerged(List<int> amounts) => _Reported(
@@ -295,6 +311,7 @@ class _Reported {
     discount: discount,
     lines: lines,
     doubts: doubts,
+    notBill: notBill,
     merged: amounts,
   );
 }

@@ -51,6 +51,7 @@ class AppChannels(private val app: Application, messenger: BinaryMessenger) {
     private var pendingSaveSourcePath: String? = null
 
     init {
+        AutoBillAccessibilityService.dropPageSamples(app)
         channel.setMethodCallHandler { call, result ->
             when (call.method) {
                 "isAccessibilityEnabled" ->
@@ -115,25 +116,8 @@ class AppChannels(private val app: Application, messenger: BinaryMessenger) {
                 }
                 "getCaptureDiagnostics" ->
                     result.success(AutoBillAccessibilityService.diagnosticsSnapshot(app))
-                "isSamplingEnabled" ->
-                    result.success(AutoBillAccessibilityService.isSamplingEnabled(app))
-                "setSamplingEnabled" -> {
-                    val enabled = call.arguments as? Boolean ?: false
-                    AutoBillAccessibilityService.setSamplingEnabled(app, enabled)
-                    result.success(AutoBillAccessibilityService.isSamplingEnabled(app))
-                }
-                "getPageSamples" ->
-                    result.success(AutoBillAccessibilityService.getPageSamplesForUi(app))
-                "clearPageSamples" -> {
-                    AutoBillAccessibilityService.clearPageSamples(app)
-                    result.success(null)
-                }
                 "getTriggerRules" ->
                     result.success(AutoBillAccessibilityService.getTriggerRulesForUi(app))
-                "addTriggerRuleFromSample" -> {
-                    val id = (call.arguments as? Number)?.toLong() ?: 0L
-                    result.success(AutoBillAccessibilityService.addTriggerRuleFromSample(app, id))
-                }
                 "removeTriggerRule" -> {
                     val id = (call.arguments as? Number)?.toLong() ?: 0L
                     result.success(AutoBillAccessibilityService.removeTriggerRule(app, id))

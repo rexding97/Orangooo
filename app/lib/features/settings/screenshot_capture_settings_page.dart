@@ -60,9 +60,6 @@ class _ScreenshotCaptureSettingsPageState
   SilentTrash _silentTrash = SilentTrash.none;
   late bool _trashShots = TrashOriginals.shotsByDefault(ref.read(sharedPreferencesProvider));
   int _autoHideSeconds = 15;
-  bool _samplingEnabled = false;
-  bool _samplingBusy = false;
-  List<Map<String, dynamic>> _pageSamples = const <Map<String, dynamic>>[];
   List<Map<String, dynamic>> _triggerRules = const <Map<String, dynamic>>[];
   bool _tileAdded = false;
   ShotWatch _shots = const ShotWatch();
@@ -109,8 +106,6 @@ class _ScreenshotCaptureSettingsPageState
       service.isAlwaysShow(),
       service.getAutoHideSeconds(),
       service.getCaptureDiagnostics(),
-      service.isSamplingEnabled(),
-      service.getPageSamples(),
       service.getTriggerRules(),
       service.isCaptureTileAdded(),
       service.getShotWatch(),
@@ -131,12 +126,10 @@ class _ScreenshotCaptureSettingsPageState
       _alwaysShow = results[3] as bool;
       _autoHideSeconds = results[4] as int;
       _diag = (results[5] as Map).cast<String, dynamic>();
-      _samplingEnabled = results[6] as bool;
-      _pageSamples = (results[7] as List).cast<Map<String, dynamic>>();
-      _triggerRules = (results[8] as List).cast<Map<String, dynamic>>();
-      _tileAdded = results[9] as bool;
-      _shots = results[10] as ShotWatch;
-      _manualPages = (results[11] as List).cast<Map<String, dynamic>>();
+      _triggerRules = (results[6] as List).cast<Map<String, dynamic>>();
+      _tileAdded = results[7] as bool;
+      _shots = results[8] as ShotWatch;
+      _manualPages = (results[9] as List).cast<Map<String, dynamic>>();
     });
   }
 
@@ -239,50 +232,6 @@ class _ScreenshotCaptureSettingsPageState
     }
   }
 
-  Future<void> _toggleSampling(bool value) async {
-    if (_samplingBusy) return;
-    setState(() {
-      _samplingBusy = true;
-      _samplingEnabled = value;
-    });
-    final applied = await ref
-        .read(screenshotCaptureServiceProvider)
-        .setSamplingEnabled(value);
-    if (!mounted) return;
-    setState(() {
-      _samplingBusy = false;
-      _samplingEnabled = applied;
-    });
-    if (applied != value) {
-      showAppSnack(context, '设置失败，请重试');
-      return;
-    }
-    showAppSnack(
-      context,
-      value
-          ? '采样已开启：去要触发的页面各停留一下，然后回来点「刷新」'
-          : '采样已关闭，记录保留在这里，可随时清空',
-    );
-    await _refresh();
-  }
-
-  Future<void> _clearPageSamples() async {
-    await ref.read(screenshotCaptureServiceProvider).clearPageSamples();
-    if (!mounted) return;
-    showAppSnack(context, '已清空采样记录');
-    await _refresh();
-  }
-
-  Future<void> _addTriggerRuleFromSample(int sampleId) async {
-    final rules = await ref
-        .read(screenshotCaptureServiceProvider)
-        .addTriggerRuleFromSample(sampleId);
-    if (!mounted) return;
-    setState(() => _triggerRules = rules);
-    showAppSnack(context, '已设为触发页，以后到这个页面会自动弹出悬浮球');
-    await _refresh();
-  }
-
   Future<void> _toggleShots(bool value) async {
     if (_busy) return;
     setState(() => _busy = true);
@@ -342,7 +291,7 @@ class _ScreenshotCaptureSettingsPageState
         .removeTriggerRule(ruleId);
     if (!mounted) return;
     setState(() => _triggerRules = rules);
-    showAppSnack(context, mute ? '好，这类页面又会弹了' : '已删除这个触发页');
+    showAppSnack(context, mute ? '好，这类页面又会弹了' : '好，这类页面不再自动弹');
     await _refresh();
   }
 
@@ -359,7 +308,7 @@ class _ScreenshotCaptureSettingsPageState
     return const <String>[];
   }
 
-  /// 团子没自己弹出来时怎么办：系统截图、下拉开关，和截过的页面。
+  /// 团子没自己弹出来时怎么办：系统截图、下拉开关；截过的页面，和用户定下弹或不弹的页面。
   Widget _byHandCard(AppColors c) {
     final title = TextStyle(fontSize: 12.5, fontWeight: FontWeight.w800, color: c.text);
     final small = TextStyle(fontSize: 11, fontWeight: FontWeight.w600, color: c.text2, height: 1.5);
@@ -459,8 +408,15 @@ class _ScreenshotCaptureSettingsPageState
           ),
           if (_manualPages.isEmpty)
             Text('还没有。用上面两种方式记过账，这里会记下是哪种页面，可以设成以后自动弹。', style: small)
-          else
-            for (final p in _manualPages) _manualRow(c, p, title, small),
+          else ...[
+            if (_manualPages.every((p) => p['listed'] == true)) Text('都设过了，在下面的名单里。', style: small),
+            for (final p in _manualPages)
+              if (p['listed'] != true) _manualRow(c, p, title, small),
+          ],
+          ..._ruleList(c, '会自动弹的页面', mute: false),
+          ..._ruleList(c, '不弹的页面', mute: true),
+          const SizedBox(height: 8),
+          Text('不想弹的页面：在那类页面上把悬浮球拖到底部两次，会问你以后还弹不弹。', style: small),
         ],
       ),
     );
@@ -495,10 +451,7 @@ class _ScreenshotCaptureSettingsPageState
             _ => TextButton(
               key: ValueKey('manual-auto-$id'),
               onPressed: () => _autoShowManual(id),
-              child: Text(
-                state == 'never' ? '改成自动弹' : '以后自动弹',
-                style: const TextStyle(fontSize: 12, fontWeight: FontWeight.w800),
-              ),
+              child: const Text('以后自动弹', style: TextStyle(fontSize: 12, fontWeight: FontWeight.w800)),
             ),
           },
         ],
@@ -506,413 +459,9 @@ class _ScreenshotCaptureSettingsPageState
     );
   }
 
-  Widget _triggerPagesCard(AppColors c) {
-    return _card(
-      c,
-      child: Column(
-        crossAxisAlignment: CrossAxisAlignment.start,
-        children: [
-          Row(
-            children: [
-              Icon(Icons.ads_click_rounded, size: 16, color: c.pInk),
-              const SizedBox(width: 6),
-              Expanded(
-                child: Text(
-                  '触发页面（协同设置）',
-                  style: TextStyle(
-                    fontSize: 13,
-                    fontWeight: FontWeight.w800,
-                    color: c.text,
-                  ),
-                ),
-              ),
-              TextButton(
-                key: const ValueKey('screenshot-refresh-pages'),
-                onPressed: _refresh,
-                style: TextButton.styleFrom(
-                  minimumSize: const Size(0, 32),
-                  padding: const EdgeInsets.symmetric(horizontal: 8),
-                ),
-                child: const Text(
-                  '刷新',
-                  style: TextStyle(fontSize: 11, fontWeight: FontWeight.w800),
-                ),
-              ),
-            ],
-          ),
-          const SizedBox(height: 2),
-          Text(
-            '自己截过的页面，在上面就能设成自动弹。没截过的也可以在这里挑：打开下面的「记录最近页面」，去你希望弹悬浮球的页面各停留一下（约 1 秒），'
-            '回来点刷新，再点「设为触发页」。之后到这些页面就会自动弹出悬浮球。\n'
-            '采样会记录页面标题和全部页面文字（最多 6000 字），点开任意一条记录可以查看 / 复制完整内容；'
-            '像微信账单这种读不到文字的 WebView 页面，可以在详情里查看读取到的情况，并按页面类（Activity）设为触发页。'
-            '只保存在本机（最多 30 条），不会上传，随时可以清空。',
-            style: TextStyle(
-              fontSize: 10.5,
-              fontWeight: FontWeight.w600,
-              color: c.text2,
-              height: 1.5,
-            ),
-          ),
-          const SizedBox(height: 8),
-          Container(
-            padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 4),
-            decoration: BoxDecoration(
-              color: c.surface2,
-              borderRadius: BorderRadius.circular(12),
-            ),
-            child: Row(
-              children: [
-                Expanded(
-                  child: Text(
-                    '记录最近页面（采样模式）',
-                    style: TextStyle(
-                      fontSize: 12,
-                      fontWeight: FontWeight.w800,
-                      color: c.text,
-                    ),
-                  ),
-                ),
-                Switch(
-                  key: const ValueKey('screenshot-sampling-switch'),
-                  value: _samplingEnabled,
-                  onChanged: _samplingBusy ? null : _toggleSampling,
-                ),
-              ],
-            ),
-          ),
-          const SizedBox(height: 10),
-          Row(
-            children: [
-              Expanded(
-                child: Text(
-                  '最近记录的页面',
-                  style: TextStyle(
-                    fontSize: 11.5,
-                    fontWeight: FontWeight.w800,
-                    color: c.text,
-                  ),
-                ),
-              ),
-              if (_pageSamples.isNotEmpty)
-                GestureDetector(
-                  key: const ValueKey('screenshot-clear-samples'),
-                  behavior: HitTestBehavior.opaque,
-                  onTap: _clearPageSamples,
-                  child: Padding(
-                    padding: const EdgeInsets.symmetric(
-                      horizontal: 4,
-                      vertical: 4,
-                    ),
-                    child: Text(
-                      '清空记录',
-                      style: TextStyle(
-                        fontSize: 10.5,
-                        fontWeight: FontWeight.w800,
-                        color: c.dangerInk,
-                      ),
-                    ),
-                  ),
-                ),
-            ],
-          ),
-          const SizedBox(height: 4),
-          if (_pageSamples.isEmpty)
-            Text(
-              _samplingEnabled
-                  ? '还没有记录到页面：去支付宝 / 微信 / 淘宝等 App 里把要触发的页面各打开一次，再回来点刷新。'
-                  : '还没有记录到页面。打开上面的采样开关去支持的 App 里打开要触发的页面。',
-              style: TextStyle(
-                fontSize: 10.5,
-                fontWeight: FontWeight.w600,
-                color: c.text2,
-                height: 1.5,
-              ),
-            )
-          else
-            for (final sample in _pageSamples)
-              _buildSampleRow(c, sample),
-          ..._ruleList(c, '会自动弹的页面', '还没有。把上面想弹出的页面点「设为触发页」就会加到这里。', mute: false),
-          ..._ruleList(c, '不弹的页面', '还没有。同一类页面上把悬浮球拖走两次，会问你以后还弹不弹。', mute: true),
-        ],
-      ),
-    );
-  }
-
-  Future<void> _showSampleDetail(
-    BuildContext context,
-    Map<String, dynamic> sample,
-  ) async {
-    final id = (sample['id'] as num?)?.toInt() ?? 0;
-    final pkg = sample['pkg']?.toString() ?? '';
-    final activity = sample['activity']?.toString() ?? '';
-    final at = (sample['at'] as num?)?.toInt() ?? 0;
-    final fullText = sample['fullText']?.toString() ?? '';
-    final meta = sample['meta']?.toString() ?? '';
-    final anchors = _sampleAnchors(sample);
-    final inRules = sample['inRules'] == true;
-    final canAdd = anchors.isNotEmpty || activity.isNotEmpty;
-    final activityOnly = anchors.isEmpty && activity.isNotEmpty;
-    await showDialog<void>(
-      context: context,
-      builder: (ctx) {
-        final c = ctx.colors;
-        return AlertDialog(
-          backgroundColor: c.surface,
-          shape: RoundedRectangleBorder(
-            borderRadius: BorderRadius.circular(20),
-          ),
-          title: Text(
-            '采集到的页面内容',
-            style: TextStyle(
-              fontSize: 15,
-              fontWeight: FontWeight.w800,
-              color: c.text,
-            ),
-          ),
-          content: SizedBox(
-            width: double.maxFinite,
-            child: SingleChildScrollView(
-              child: Column(
-                crossAxisAlignment: CrossAxisAlignment.start,
-                children: [
-                  Text(
-                    '${captureAppName(pkg)} · ${_sampleTime(at)} · 文字 ${fullText.length} 字',
-                    style: TextStyle(
-                      fontSize: 10.5,
-                      fontWeight: FontWeight.w700,
-                      color: c.text2,
-                    ),
-                  ),
-                  if (activity.isNotEmpty) ...[
-                    const SizedBox(height: 2),
-                    Text(
-                      'Activity：$activity',
-                      style: TextStyle(
-                        fontSize: 9.5,
-                        fontWeight: FontWeight.w600,
-                        color: c.text2,
-                      ),
-                    ),
-                  ],
-                  const SizedBox(height: 2),
-                  Text(
-                    '触发词：${anchors.isEmpty ? '无' : anchors.join('、')}',
-                    style: TextStyle(
-                      fontSize: 9.5,
-                      fontWeight: FontWeight.w600,
-                      color: c.text2,
-                    ),
-                  ),
-                  if (meta.isNotEmpty) ...[
-                    const SizedBox(height: 2),
-                    Text(
-                      '读取情况：$meta',
-                      style: TextStyle(
-                        fontSize: 9.5,
-                        fontWeight: FontWeight.w600,
-                        color: c.text2,
-                      ),
-                    ),
-                  ],
-                  if (activityOnly) ...[
-                    const SizedBox(height: 6),
-                    Text(
-                      '这个页面没读到文字：设为触发页后会按页面类（Activity）匹配，'
-                      '同一个 App 里所有这个页面类都会弹出悬浮球。',
-                      style: TextStyle(
-                        fontSize: 10,
-                        fontWeight: FontWeight.w700,
-                        color: c.warningInk,
-                        height: 1.45,
-                      ),
-                    ),
-                  ],
-                  const SizedBox(height: 8),
-                  Container(
-                    width: double.infinity,
-                    padding: const EdgeInsets.all(10),
-                    decoration: BoxDecoration(
-                      color: c.surface2,
-                      borderRadius: BorderRadius.circular(12),
-                    ),
-                    child: SelectableText(
-                      fullText.isEmpty
-                          ? '这个页面没有采集到任何文字。可能是该页面（WebView / 自绘界面）不允许无障碍读取文字；可以多停留一会儿再回设置页点刷新，或把页面截图发给开发者。'
-                          : fullText,
-                      key: const ValueKey('screenshot-sample-fulltext'),
-                      style: TextStyle(
-                        fontSize: 11.5,
-                        fontWeight: FontWeight.w600,
-                        color: c.text,
-                        height: 1.5,
-                      ),
-                    ),
-                  ),
-                ],
-              ),
-            ),
-          ),
-          actions: [
-            if (fullText.isNotEmpty)
-              TextButton(
-                key: const ValueKey('screenshot-sample-detail-copy'),
-                onPressed: () {
-                  Clipboard.setData(ClipboardData(text: fullText));
-                  if (mounted) showAppSnack(context, '已复制页面文字');
-                },
-                child: const Text('复制全文'),
-              ),
-            if (!inRules && canAdd)
-              TextButton(
-                key: const ValueKey('screenshot-sample-detail-add'),
-                onPressed: () {
-                  Navigator.of(ctx).pop();
-                  _addTriggerRuleFromSample(id);
-                },
-                child: Text(activityOnly ? '按页面类设为触发页' : '设为触发页'),
-              ),
-            TextButton(
-              key: const ValueKey('screenshot-sample-detail-close'),
-              onPressed: () => Navigator.of(ctx).pop(),
-              child: const Text('关闭'),
-            ),
-          ],
-        );
-      },
-    );
-  }
-
-  Widget _buildSampleRow(AppColors c, Map<String, dynamic> sample) {
-    final id = (sample['id'] as num?)?.toInt() ?? 0;
-    final pkg = sample['pkg']?.toString() ?? '';
-    final activity = sample['activity']?.toString() ?? '';
-    final title = sample['title']?.toString() ?? '未命名页面';
-    final preview = sample['preview']?.toString() ?? '';
-    final fullText = sample['fullText']?.toString() ?? '';
-    final at = (sample['at'] as num?)?.toInt() ?? 0;
-    final inRules = sample['inRules'] == true;
-    final anchors = _sampleAnchors(sample);
-    final canAdd = anchors.isNotEmpty || activity.isNotEmpty;
-    return GestureDetector(
-      behavior: HitTestBehavior.opaque,
-      onTap: () => _showSampleDetail(context, sample),
-      child: Container(
-        key: ValueKey('screenshot-sample-$id'),
-        margin: const EdgeInsets.only(bottom: 6),
-        padding: const EdgeInsets.fromLTRB(9, 7, 6, 7),
-        decoration: BoxDecoration(
-          color: c.surface2,
-          borderRadius: BorderRadius.circular(12),
-        ),
-        child: Column(
-          crossAxisAlignment: CrossAxisAlignment.start,
-          children: [
-            Row(
-              crossAxisAlignment: CrossAxisAlignment.start,
-              children: [
-                Expanded(
-                  child: Column(
-                    crossAxisAlignment: CrossAxisAlignment.start,
-                    children: [
-                      Row(
-                        children: [
-                          Flexible(
-                            child: Text(
-                              title,
-                              maxLines: 1,
-                              overflow: TextOverflow.ellipsis,
-                              style: TextStyle(
-                                fontSize: 11.5,
-                                fontWeight: FontWeight.w800,
-                                color: c.text,
-                              ),
-                            ),
-                          ),
-                          const SizedBox(width: 5),
-                          Text(
-                            '${captureAppName(pkg)} · ${_sampleTime(at)}',
-                            style: TextStyle(
-                              fontSize: 9,
-                              fontWeight: FontWeight.w600,
-                              color: c.text2,
-                            ),
-                          ),
-                        ],
-                      ),
-                      const SizedBox(height: 2),
-                      Text(
-                        preview.isEmpty
-                            ? '（没有采集到文字，点开查看详情）'
-                            : preview,
-                        maxLines: 2,
-                        overflow: TextOverflow.ellipsis,
-                        style: TextStyle(
-                          fontSize: 9.5,
-                          fontWeight: FontWeight.w600,
-                          color: c.text2,
-                          height: 1.4,
-                        ),
-                      ),
-                      const SizedBox(height: 2),
-                      Text(
-                        '点开查看全部 ${fullText.length} 字',
-                        style: TextStyle(
-                          fontSize: 9,
-                          fontWeight: FontWeight.w700,
-                          color: c.pInk,
-                        ),
-                      ),
-                    ],
-                  ),
-                ),
-                const SizedBox(width: 4),
-                inRules
-                    ? Padding(
-                        padding: const EdgeInsets.symmetric(
-                          horizontal: 6,
-                          vertical: 5,
-                        ),
-                        child: Text(
-                          '已设为触发页',
-                          style: TextStyle(
-                            fontSize: 10,
-                            fontWeight: FontWeight.w800,
-                            color: c.successInk,
-                          ),
-                        ),
-                      )
-                    : TextButton(
-                        key: ValueKey('screenshot-sample-add-$id'),
-                        onPressed: canAdd
-                            ? () => _addTriggerRuleFromSample(id)
-                            : null,
-                        style: TextButton.styleFrom(
-                          minimumSize: const Size(0, 32),
-                          padding: const EdgeInsets.symmetric(horizontal: 7),
-                          tapTargetSize: MaterialTapTargetSize.shrinkWrap,
-                        ),
-                        child: Text(
-                          anchors.isNotEmpty
-                              ? '设为触发页'
-                              : (canAdd ? '按页面类' : '无触发词'),
-                          style: TextStyle(
-                            fontSize: 10.5,
-                            fontWeight: FontWeight.w800,
-                            color: canAdd ? c.pInk : c.text2,
-                          ),
-                        ),
-                      ),
-              ],
-            ),
-          ],
-        ),
-      ),
-    );
-  }
-
-  List<Widget> _ruleList(AppColors c, String title, String empty, {required bool mute}) {
+  List<Widget> _ruleList(AppColors c, String title, {required bool mute}) {
     final rules = [for (final r in _triggerRules) if ((r['mute'] == true) == mute) r];
+    if (rules.isEmpty) return const [];
     return [
       const SizedBox(height: 10),
       Text(
@@ -920,20 +469,14 @@ class _ScreenshotCaptureSettingsPageState
         style: TextStyle(fontSize: 11.5, fontWeight: FontWeight.w800, color: c.text),
       ),
       const SizedBox(height: 4),
-      if (rules.isEmpty)
-        Text(
-          empty,
-          style: TextStyle(fontSize: 10.5, fontWeight: FontWeight.w600, color: c.text2, height: 1.5),
-        )
-      else
-        for (final rule in rules) _buildRuleRow(c, rule),
+      for (final rule in rules) _buildRuleRow(c, rule),
     ];
   }
 
   Widget _buildRuleRow(AppColors c, Map<String, dynamic> rule) {
     final id = (rule['id'] as num?)?.toInt() ?? 0;
     final mute = rule['mute'] == true;
-    final title = rule['title']?.toString() ?? '触发页';
+    final title = rule['title']?.toString() ?? '页面';
     final at = (rule['at'] as num?)?.toInt() ?? 0;
     final anchors = _sampleAnchors(rule);
     return Container(
@@ -1028,7 +571,7 @@ class _ScreenshotCaptureSettingsPageState
           ),
           IconButton(
             key: ValueKey('screenshot-rule-delete-$id'),
-            tooltip: mute ? '改回来，照常弹' : '删除触发页',
+            tooltip: mute ? '改回来，照常弹' : '不再自动弹',
             onPressed: () => _removeTriggerRule(id, mute: mute),
             iconSize: 16,
             visualDensity: VisualDensity.compact,
@@ -1651,10 +1194,6 @@ class _ScreenshotCaptureSettingsPageState
 
       // 识别状态（诊断）
       _diagnosticsCard(c),
-      const SizedBox(height: 14),
-
-      // 触发页面（协同设置）
-      _triggerPagesCard(c),
       const SizedBox(height: 14),
 
       // 使用步骤

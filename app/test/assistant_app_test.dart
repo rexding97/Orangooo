@@ -62,20 +62,12 @@ class _Node extends FakeNode {
 }
 
 class _Capture extends ScreenshotCaptureService {
-  List<Map<String, dynamic>> samples = [];
   List<Map<String, dynamic>> rules = [];
-  @override
-  Future<List<Map<String, dynamic>>> getPageSamples() async => samples;
   @override
   Future<List<Map<String, dynamic>>> getTriggerRules() async => rules;
   @override
-  Future<List<Map<String, dynamic>>> addTriggerRuleFromSample(int id) async =>
-      rules = [...rules, {...samples.singleWhere((s) => s['id'] == id), 'id': 90 + id}];
-  @override
   Future<List<Map<String, dynamic>>> removeTriggerRule(int id) async =>
       rules = [for (final r in rules) if (r['id'] != id) r];
-  @override
-  Future<void> clearPageSamples() async => samples = [];
 
   ShotWatch shots = const ShotWatch();
   PhotoAccess grants = PhotoAccess.all;
@@ -112,7 +104,7 @@ class _Capture extends ScreenshotCaptureService {
   @override
   Future<BubbleLook?> setBubbleLook(BubbleLook look) async => bubble = look;
 
-  bool enabled = false, ocrOnly = false, always = false, sampling = false, allowed = false, refuses = false;
+  bool enabled = false, ocrOnly = false, always = false, allowed = false, refuses = false;
   int hide = 15;
 
   @override
@@ -131,10 +123,6 @@ class _Capture extends ScreenshotCaptureService {
   Future<bool> isAlwaysShow() async => always;
   @override
   Future<bool> setAlwaysShow(bool v) async => always = v;
-  @override
-  Future<bool> isSamplingEnabled() async => sampling;
-  @override
-  Future<bool> setSamplingEnabled(bool v) async => sampling = v;
   @override
   Future<int> getAutoHideSeconds() async => hide;
   @override
@@ -601,28 +589,6 @@ void main() {
     await expectLater(step({'do': 'conflict.restore', 'id': 9}), fails('没有 9 这条'));
   });
 
-  test('截屏触发页：屏幕上的文字只给用户看，不给 AI', () async {
-    capture.samples = [
-      {'id': 1, 'pkg': 'com.tencent.mm', 'activity': 'x', 'title': '和张三的聊天', 'anchors': ['张三'], 'preview': '张三：在吗', 'at': 0},
-      {'id': 2, 'pkg': 'com.tencent.mm', 'activity': '', 'title': '空白', 'anchors': <String>[], 'at': 0},
-    ];
-    Future<String> seen() async => jsonEncode((await executor.runRead(action('app.get', {'about': ['capture']}))).data);
-    expect(await seen(), contains('微信'));
-    expect(await seen(), isNot(contains('张三')));
-    final add = await step({'do': 'trigger.add', 'sample_id': 1});
-    expect(add.summary, '添加触发页', reason: '标题会进对话记录，不能带屏幕文字');
-    expect(add.diff.single.after, contains('和张三的聊天'));
-    await executor.execute(add);
-    expect(capture.rules, hasLength(1));
-    expect(await seen(), isNot(contains('张三')));
-    await expectLater(step({'do': 'trigger.add', 'sample_id': 2}), fails('没有能认出来的特征'));
-    await executor.execute(await step({'do': 'trigger.remove', 'rule_id': 91}));
-    expect(capture.rules, isEmpty);
-    await executor.execute(await step({'do': 'samples.clear'}));
-    expect(capture.samples, isEmpty);
-    await expectLater(step({'do': 'samples.clear'}), fails('没有记录'));
-  });
-
   test('用户说过不弹的页面，助手能看到也能改回来', () async {
     capture.rules = [
       {'id': 7, 'pkg': 'com.tencent.mm', 'title': '领奖中心', 'anchors': ['领奖中心'], 'mute': true, 'at': 0},
@@ -650,6 +616,7 @@ void main() {
     expect(jsonEncode(seen), isNot(contains('橙子停车场')));
     final add = await step({'do': 'trigger.add', 'page_id': 5});
     expect(add.diff.single.after, contains('橙子停车场'));
+    expect(add.summary, '添加触发页', reason: '标题会进对话记录，不能带屏幕文字');
     await executor.execute(add);
     expect((await first())['state'], '会自动弹');
     await expectLater(step({'do': 'trigger.add', 'page_id': 5}), fails('本来就会'));

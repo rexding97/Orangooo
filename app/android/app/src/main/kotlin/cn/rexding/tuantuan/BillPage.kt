@@ -231,7 +231,7 @@ class RestingPages {
 /**
  * 用户定下的「这类页面要弹」或「不弹」。
  *
- * [need] 大于 0 是学来的：[anchors] 里至少这么多个要整行出现；0 是从采样记录里手动选的，沿用原来的认法。
+ * [need] 大于 0 是学来的：[anchors] 里至少这么多个要整行出现；0 是以前从采样记录里选的，沿用原来的认法。
  */
 class TriggerRule(
     val id: Long,

@@ -211,14 +211,6 @@ final List<AssistantSetting> assistantSettings = [
     },
   ),
   AssistantSetting(
-    'capture_sampling',
-    '记录最近打开的页面',
-    note: '用来挑选悬浮球的触发页，会把支持的应用里打开过的页面文字存在本机',
-    unavailable: _needCapture,
-    read: (ref) => ref.read(screenshotCaptureServiceProvider).isSamplingEnabled(),
-    write: (ref, v) => _capture(ref.read(screenshotCaptureServiceProvider).setSamplingEnabled(v as bool), v),
-  ),
-  AssistantSetting(
     'auto_check_update',
     '自动检查更新和公告',
     direct: true,
@@ -464,7 +456,7 @@ class AssistantApp {
     };
   }
 
-  /// 截屏记账里弹和不弹的页面，和采样记下的页面。标题和特征词都是屏幕上的文字，不给 AI，只说是哪个应用、什么时候。
+  /// 截屏记账里弹和不弹的页面，和用户自己截过的页面。标题和特征词都是屏幕上的文字，不给 AI，只说是哪个应用、什么时候。
   Future<Map<String, dynamic>> capture() async {
     final service = ref.read(screenshotCaptureServiceProvider);
     if (!service.isSupported) throw const AgentActionException('截屏记账只有安卓手机能用');
@@ -493,15 +485,6 @@ class AssistantApp {
               'thin' => '文字太少，认不出',
               _ => '不会自动弹',
             },
-          },
-      ],
-      'recent_pages': [
-        for (final s in await service.getPageSamples())
-          {
-            'sample_id': s['id'],
-            'app': captureAppName('${s['pkg'] ?? ''}'),
-            'at': at(s),
-            if (s['inRules'] == true) 'already_trigger': true,
           },
       ],
       'how': assistantStepHow['capture'],

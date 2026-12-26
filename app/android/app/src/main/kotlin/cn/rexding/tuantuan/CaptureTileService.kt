@@ -72,8 +72,10 @@ class CaptureTileService : TileService() {
     private fun capture() {
         val service = AutoBillAccessibilityService.instance
         if (service != null && AutoBillAccessibilityService.isCaptureEnabled(this)) return service.captureFromTile()
+        // 开关还开着、服务却没了，多半是系统在后台把它关掉了。
+        val stopped = service == null && AutoBillAccessibilityService.isCaptureEnabled(this)
         val open = Intent(this, LedgerActivity::class.java)
-            .putExtra(LedgerActivity.EXTRA_CAPTURE_OFF, true)
+            .putExtra(if (stopped) LedgerActivity.EXTRA_CAPTURE_STOPPED else LedgerActivity.EXTRA_CAPTURE_OFF, true)
             .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_SINGLE_TOP or Intent.FLAG_ACTIVITY_CLEAR_TOP)
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE) {
             startActivityAndCollapse(PendingIntent.getActivity(this, 0, open, PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT))

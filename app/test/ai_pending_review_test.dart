@@ -382,6 +382,38 @@ void main() {
     expect(app.drafts.listSync(), hasLength(2));
   });
 
+  testWidgets('不像账单的：单笔照样填好，清单里排前面提醒，都能直接记', (tester) async {
+    Map<String, dynamic> doubtful() => {
+      ..._draft('橙子抱枕', 2350),
+      'amount_check': {
+        'issues': [
+          {'level': 'warn', 'code': 'not_bill', 'message': '可能不是账单：商品页，还没付款', 'field': 'bill'},
+        ],
+      },
+    };
+    await _app(tester, jobs: [
+      [doubtful()],
+    ]);
+    await tester.tap(_key('ai-pending'));
+    await _App.settle(tester);
+    expect(find.byType(AddBillPage), findsOneWidget);
+    expect(find.textContaining('可能不是账单：商品页，还没付款'), findsOneWidget);
+    expect(find.textContaining('23.5'), findsWidgets);
+    await tester.pumpWidget(const SizedBox());
+
+    await _app(tester, jobs: [
+      [_draft('三明治', 1500), doubtful()],
+    ]);
+    await tester.tap(_key('ai-pending'));
+    await _App.settle(tester);
+    expect(find.text('先看这 1 笔'), findsOneWidget);
+    expect(find.text('可能不是账单：商品页，还没付款'), findsOneWidget);
+    expect(find.text('记下 2 笔'), findsOneWidget, reason: '只提醒，不拦');
+    await tester.tap(find.text('不记这笔'));
+    await _App.settle(tester);
+    expect(find.text('记下 1 笔'), findsOneWidget);
+  });
+
   testWidgets('同一笔截了两次：后面那条默认不记，照样记也行', (tester) async {
     final app = await _app(tester, jobs: [
       [_draft('手冲咖啡', 1990)],
@@ -424,14 +456,14 @@ void main() {
     await tester.pumpAndSettle();
     expect(find.text('合成一笔，金额用哪个？'), findsOneWidget);
     await tester.tap(_key('review-merge-sum'));
-    await _App.settle(tester);
-    expect(find.text('已合成一笔「三明治」'), findsOneWidget);
+    // 合并要真的搬图片文件，机器忙时会慢。
+    await _App.until(tester, () => find.text('已合成一笔「三明治」').evaluate().isNotEmpty);
     expect(find.text('-¥23.00'), findsOneWidget);
     var jobs = app.container.read(aiJobsProvider);
     expect(jobs[0].drafts!.single.imageIndexes, [0, 1]);
     expect(jobs[1].drafts!.map((d) => d.title), ['没分类的']);
     await tester.tap(find.text('撤销'));
-    await _App.settle(tester);
+    await _App.until(tester, () => app.container.read(aiJobsProvider)[1].drafts!.length == 2);
     jobs = app.container.read(aiJobsProvider);
     expect(jobs[0].drafts!.single.amountCents, 1500);
     expect(jobs[0].drafts!.single.imageIndexes, [0]);

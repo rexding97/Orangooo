@@ -43,6 +43,10 @@ class AmountCheck {
   /// 几个数算出来的金额，例如「50.00 + 50.00 = 100.00」；直接读到的为空。
   final String formula;
 
+  /// AI 觉得这不像账单；照样填好了，只提醒。
+  AmountIssue? get notBill => issues.where((i) => i.code == notBillCode).firstOrNull;
+  static const notBillCode = 'not_bill';
+
   AmountCheckLevel get level =>
       issues.fold(AmountCheckLevel.ok, (l, i) => i.level.index > l.index ? i.level : l);
 
@@ -124,6 +128,18 @@ class AmountChecker {
   final List<List<String>> _lines;
   final _hits = <_Hit>[];
 
+  /// 整批图里明确写成金额的（带 ¥、「元」或两位小数）只有一个数时，就是它。
+  ({LineRef ref, int cents})? get onlyAmount {
+    final found = <int, LineRef>{};
+    final yuan = RegExp(r'[¥￥] ?[\d,.]+|[\d,.]+ ?元|\d\.\d\d(?!\d)');
+    for (final h in _hits) {
+      if (h.money && h.cents > 0 && yuan.hasMatch(_line(h.ref)!.replaceAll(_dateTimeRe, ' '))) {
+        found.putIfAbsent(h.cents, () => h.ref);
+      }
+    }
+    return found.length == 1 ? (ref: found.values.single, cents: found.keys.single) : null;
+  }
+
   String? _line(LineRef r) =>
       r.image < _lines.length && r.line >= 1 && r.line <= _lines[r.image].length
       ? _lines[r.image][r.line - 1]
@@ -175,8 +191,13 @@ class AmountChecker {
     bool onlyDraft = false,
     List<int> mergedAmounts = const [],
     String doubts = '',
+    String notBill = '',
   }) {
-    final issues = <AmountIssue>[];
+    final issues = <AmountIssue>[
+      if (notBill.isNotEmpty)
+        AmountIssue(AmountCheckLevel.warn, AmountCheck.notBillCode, '可能不是账单：$notBill', field: 'bill'),
+    ];
+    if (amount <= 0) return AmountCheck(issues: issues);
     final scope = [
       for (final h in _hits)
         if (images.isEmpty || images.contains(h.ref.image)) h,

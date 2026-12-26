@@ -239,7 +239,10 @@ class BillReview {
 
   /// 要放到前面让用户先看的。
   bool needsLook(ReviewEntry e) =>
-      (e.draft.duplicate?.strong ?? false) || e.draft.twin != null || issueOf(e) != null;
+      (e.draft.duplicate?.strong ?? false) ||
+      e.draft.twin != null ||
+      issueOf(e) != null ||
+      (!e.draft.amountConfirmed && e.draft.amountCheck?.notBill != null);
 
   List<ReviewEntry> get ready => [
     for (final e in entries)

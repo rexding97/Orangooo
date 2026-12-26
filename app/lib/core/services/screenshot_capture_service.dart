@@ -295,18 +295,25 @@ class ScreenshotCaptureService {
     }
   }
 
-  /// 读取并清空原生侧提交的截屏文件路径列表（没有则返回空列表）。
-  Future<List<String>> consumePendingCapture() async {
+  /// 读取并清空原生侧提交的截屏（没有则返回空列表）。每次点对勾、每次分享是一组。
+  Future<List<List<String>>> consumePendingCapture() async {
     try {
       final result = await _channel.invokeMethod<List<Object?>>(
         'consumePendingCapture',
       );
-      if (result == null) return const <String>[];
-      return result.whereType<String>().where((p) => p.isNotEmpty).toList();
+      if (result == null) return const [];
+      List<String> paths(Iterable<Object?> raw) => [
+        for (final p in raw.whereType<String>())
+          if (p.isNotEmpty) p,
+      ];
+      return [
+        for (final group in [paths(result), for (final g in result.whereType<List<Object?>>()) paths(g)])
+          if (group.isNotEmpty) group,
+      ];
     } on MissingPluginException {
-      return const <String>[];
+      return const [];
     } on PlatformException {
-      return const <String>[];
+      return const [];
     }
   }
 

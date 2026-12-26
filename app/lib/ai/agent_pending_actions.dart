@@ -111,6 +111,7 @@ extension AssistantPending on AgentActionExecutor {
                 ].join('；')
               else if (d.duplicate case final dup?)
                 'maybe_recorded': dup.reason,
+              if (!d.skip && !d.amountConfirmed) 'not_bill': ?d.amountCheck?.notBill?.message,
             },
       ],
       'how': assistantPendingHow,

@@ -1563,6 +1563,8 @@ class _AddBillPageState extends ConsumerState<AddBillPage> {
         }
       }
       final mediaStore = ref.read(mediaStoreProvider);
+      // 图先存好再写账，账和图记录一起提交：中途出错什么都不留，再点保存不会记重。
+      final db = ref.read(appDatabaseProvider);
       final ledger = await ref.read(ledgerRepositoryProvider).getDefaultLedger();
 
       if (_isRefund) {
@@ -1573,25 +1575,27 @@ class _AddBillPageState extends ConsumerState<AddBillPage> {
         if (cents > remaining) {
           throw _ValidationError('退款金额不能超过可退金额 ${formatCents(remaining, withSymbol: true)}');
         }
-        final refundId = await ref.read(refundRepositoryProvider).addRefund(
-              billId: target.bill.id,
-              amountCents: cents,
-              occurredAt: _occurredAt,
-              reason: _noteCtrl.text.trim(),
-            );
         final items = await importPickedImages(
           mediaStore,
           _images,
           kind: 'refund',
           reuseExisting: true,
         );
-        if (items.isNotEmpty) {
-          await ref.read(attachmentRepositoryProvider).addAttachments(
-                ownerType: AttachmentOwnerType.refund,
-                ownerId: refundId,
-                items: items,
+        await db.transaction(() async {
+          final refundId = await ref.read(refundRepositoryProvider).addRefund(
+                billId: target.bill.id,
+                amountCents: cents,
+                occurredAt: _occurredAt,
+                reason: _noteCtrl.text.trim(),
               );
-        }
+          if (items.isNotEmpty) {
+            await ref.read(attachmentRepositoryProvider).addAttachments(
+                  ownerType: AttachmentOwnerType.refund,
+                  ownerId: refundId,
+                  items: items,
+                );
+          }
+        });
         if (!mounted) return;
         _closeSaved();
         return;
@@ -1617,92 +1621,95 @@ class _AddBillPageState extends ConsumerState<AddBillPage> {
         int? recurringRuleId;
         String? recurringOccurrence;
         var occurredAt = _occurredAt;
-        if (_recurringEnabled) {
-          final end = _recurringEndDate;
-          if (end != null && end.isBefore(_recurringStartDate)) {
-            throw _ValidationError('周期结束日期不能早于开始日期');
-          }
-          final startKey = occurrenceDateKey(_recurringStartDate);
-          final rule = await ref.read(recurringRepositoryProvider).createRule(
-                ledgerId: ledger.id,
-                frequency: _recurringFrequency,
-                everyN: _recurringEveryN,
-                startDate: _recurringStartDate,
-                endDate: end,
-                type: billType,
-                amountCents: cents,
-                categoryId: categoryId,
-                account: accountName,
-                accountId: accountId,
-                note: note,
-                title: title,
-                memberId: effectiveMember?.id,
-                tagIds: tagIds,
-              );
-          recurringRuleId = rule.id;
-          recurringOccurrence = startKey;
-          billUuid = recurringBillUuid(rule.uuid, startKey);
-          // 当前这笔账就是规则的第一期，保留原选择的时间。
-          occurredAt = DateTime(
-            _recurringStartDate.year,
-            _recurringStartDate.month,
-            _recurringStartDate.day,
-            _occurredAt.hour,
-            _occurredAt.minute,
-            _occurredAt.second,
-          );
-        }
-        final billId = await ref.read(billRepositoryProvider).createBill(
-              ledgerId: ledger.id,
-              type: billType,
-              amountCents: cents,
-              categoryId: categoryId,
-              account: accountName,
-              accountId: accountId,
-              occurredAt: occurredAt,
-              note: note,
-              title: title,
-              merchant: widget.prefill?.merchant ?? _copiedMerchant,
-              memberId: effectiveMember?.id,
-              tagIds: tagIds,
-              uuid: billUuid,
-              recurringRuleId: recurringRuleId,
-              recurringOccurrence: recurringOccurrence,
-              originalAmountCents: _discountCents > 0 ? _originalCents : 0,
-              discountAmountCents: _discountCents,
-            );
-        if (_reimburseStatus != ReimburseStatus.none) {
-          final done = _reimburseStatus == ReimburseStatus.done;
-          await ref.read(billRepositoryProvider).updateReimbursement(
-                billId: billId,
-                status: _reimburseStatus,
-                reimbursedCents:
-                    done ? (_reimburseCents > 0 ? _reimburseCents : cents - refundedSoFar) : null,
-                reimbursedAt: done ? _reimburseAt : null,
-                reimburseNote: done ? _reimburseNote : '',
-              );
-        }
-        if (refundedSoFar > 0) {
-          await ref.read(refundRepositoryProvider).addRefund(
-                billId: billId,
-                amountCents: refundedSoFar,
-                occurredAt: _refundedAt ?? DateTime.now(),
-                reason: '记账时已退款',
-              );
-        }
         final items = await importPickedImages(
           mediaStore,
           _images,
           kind: 'bill',
           reuseExisting: true,
         );
-        if (items.isNotEmpty) {
-          await ref.read(attachmentRepositoryProvider).addAttachments(
-                ownerType: AttachmentOwnerType.bill,
-                ownerId: billId,
-                items: items,
+        final billId = await db.transaction(() async {
+          if (_recurringEnabled) {
+            final end = _recurringEndDate;
+            if (end != null && end.isBefore(_recurringStartDate)) {
+              throw _ValidationError('周期结束日期不能早于开始日期');
+            }
+            final startKey = occurrenceDateKey(_recurringStartDate);
+            final rule = await ref.read(recurringRepositoryProvider).createRule(
+                  ledgerId: ledger.id,
+                  frequency: _recurringFrequency,
+                  everyN: _recurringEveryN,
+                  startDate: _recurringStartDate,
+                  endDate: end,
+                  type: billType,
+                  amountCents: cents,
+                  categoryId: categoryId,
+                  account: accountName,
+                  accountId: accountId,
+                  note: note,
+                  title: title,
+                  memberId: effectiveMember?.id,
+                  tagIds: tagIds,
+                );
+            recurringRuleId = rule.id;
+            recurringOccurrence = startKey;
+            billUuid = recurringBillUuid(rule.uuid, startKey);
+            // 当前这笔账就是规则的第一期，保留原选择的时间。
+            occurredAt = DateTime(
+              _recurringStartDate.year,
+              _recurringStartDate.month,
+              _recurringStartDate.day,
+              _occurredAt.hour,
+              _occurredAt.minute,
+              _occurredAt.second,
+            );
+          }
+          final id = await ref.read(billRepositoryProvider).createBill(
+                ledgerId: ledger.id,
+                type: billType,
+                amountCents: cents,
+                categoryId: categoryId,
+                account: accountName,
+                accountId: accountId,
+                occurredAt: occurredAt,
+                note: note,
+                title: title,
+                merchant: widget.prefill?.merchant ?? _copiedMerchant,
+                memberId: effectiveMember?.id,
+                tagIds: tagIds,
+                uuid: billUuid,
+                recurringRuleId: recurringRuleId,
+                recurringOccurrence: recurringOccurrence,
+                originalAmountCents: _discountCents > 0 ? _originalCents : 0,
+                discountAmountCents: _discountCents,
               );
-        }
+          if (_reimburseStatus != ReimburseStatus.none) {
+            final done = _reimburseStatus == ReimburseStatus.done;
+            await ref.read(billRepositoryProvider).updateReimbursement(
+                  billId: id,
+                  status: _reimburseStatus,
+                  reimbursedCents:
+                      done ? (_reimburseCents > 0 ? _reimburseCents : cents - refundedSoFar) : null,
+                  reimbursedAt: done ? _reimburseAt : null,
+                  reimburseNote: done ? _reimburseNote : '',
+                );
+          }
+          if (refundedSoFar > 0) {
+            await ref.read(refundRepositoryProvider).addRefund(
+                  billId: id,
+                  amountCents: refundedSoFar,
+                  occurredAt: _refundedAt ?? DateTime.now(),
+                  reason: '记账时已退款',
+                );
+          }
+          if (items.isNotEmpty) {
+            await ref.read(attachmentRepositoryProvider).addAttachments(
+                  ownerType: AttachmentOwnerType.bill,
+                  ownerId: id,
+                  items: items,
+                );
+          }
+          return id;
+        });
         if (_remember && _memoryOn) {
           try {
             await AiPreferencesRepository(
@@ -1734,51 +1741,55 @@ class _AddBillPageState extends ConsumerState<AddBillPage> {
       final billId = widget.editBillId!;
       final billRepo = ref.read(billRepositoryProvider);
       final attachRepo = ref.read(attachmentRepositoryProvider);
-      await billRepo.updateBill(
-        id: billId,
-        type: billType,
-        amountCents: cents,
-        categoryId: categoryId,
-        account: accountName,
-        accountId: accountId,
-        occurredAt: _occurredAt,
-        note: note,
-        merchant: _editingDetail?.bill.merchant ?? '',
-        title: title,
-        memberId: effectiveMember?.id,
-        tagIds: tagIds,
-        originalAmountCents: _discountCents > 0 ? _originalCents : 0,
-        discountAmountCents: _discountCents,
-      );
-      final originalBill = _editingDetail?.bill;
-      final done = _reimburseStatus == ReimburseStatus.done;
-      final nextReimbCents = done ? (_reimburseCents > 0 ? _reimburseCents : cents) : 0;
-      final nextNote = done ? _reimburseNote.trim() : '';
-      final nextAt = done ? _reimburseAt : null;
-      final reimbChanged = originalBill == null ||
-          originalBill.reimburseStatus != _reimburseStatus ||
-          (done &&
-              (originalBill.reimbursedAmount != nextReimbCents ||
-                  originalBill.reimburseNote != nextNote ||
-                  originalBill.reimbursedAt != nextAt));
-      if (reimbChanged) {
-        await billRepo.updateReimbursement(
-          billId: billId,
-          status: _reimburseStatus,
-          reimbursedCents: done ? nextReimbCents : null,
-          reimbursedAt: nextAt,
-          reimburseNote: nextNote,
+      final newImages = await importPickedImages(mediaStore, _images, kind: 'bill');
+      await db.transaction(() async {
+        await billRepo.updateBill(
+          id: billId,
+          type: billType,
+          amountCents: cents,
+          categoryId: categoryId,
+          account: accountName,
+          accountId: accountId,
+          occurredAt: _occurredAt,
+          note: note,
+          merchant: _editingDetail?.bill.merchant ?? '',
+          title: title,
+          memberId: effectiveMember?.id,
+          tagIds: tagIds,
+          originalAmountCents: _discountCents > 0 ? _originalCents : 0,
+          discountAmountCents: _discountCents,
         );
-      }
-      await saveEditedImages(
-        attachments: attachRepo,
-        mediaStore: mediaStore,
-        ownerType: AttachmentOwnerType.bill,
-        ownerId: billId,
-        originals: _originalAttachments,
-        images: _images,
-        kind: 'bill',
-      );
+        final originalBill = _editingDetail?.bill;
+        final done = _reimburseStatus == ReimburseStatus.done;
+        final nextReimbCents = done ? (_reimburseCents > 0 ? _reimburseCents : cents) : 0;
+        final nextNote = done ? _reimburseNote.trim() : '';
+        final nextAt = done ? _reimburseAt : null;
+        final reimbChanged = originalBill == null ||
+            originalBill.reimburseStatus != _reimburseStatus ||
+            (done &&
+                (originalBill.reimbursedAmount != nextReimbCents ||
+                    originalBill.reimburseNote != nextNote ||
+                    originalBill.reimbursedAt != nextAt));
+        if (reimbChanged) {
+          await billRepo.updateReimbursement(
+            billId: billId,
+            status: _reimburseStatus,
+            reimbursedCents: done ? nextReimbCents : null,
+            reimbursedAt: nextAt,
+            reimburseNote: nextNote,
+          );
+        }
+        await saveEditedImages(
+          attachments: attachRepo,
+          mediaStore: mediaStore,
+          ownerType: AttachmentOwnerType.bill,
+          ownerId: billId,
+          originals: _originalAttachments,
+          images: _images,
+          kind: 'bill',
+          imported: newImages,
+        );
+      });
       if (!mounted) return;
       Navigator.of(context).pop(true);
     } on _ValidationError catch (e) {

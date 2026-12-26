@@ -15,6 +15,9 @@ class LedgerActivity : FlutterActivity() {
         /** 从下拉开关来的，但截屏记账还没打开。 */
         const val EXTRA_CAPTURE_OFF = "capture_off"
 
+        /** 从下拉开关来的，开着截屏记账但无障碍服务没在运行。 */
+        const val EXTRA_CAPTURE_STOPPED = "capture_stopped"
+
         /** 独立包名的新版叫旧版打开迁移页。 */
         const val ACTION_START_MIGRATION = "cn.rexding.tuantuan.action.START_MIGRATION"
     }
@@ -44,9 +47,15 @@ class LedgerActivity : FlutterActivity() {
     /** 界面到了前台再提示：没给通知权限时，后台弹的会被系统拦掉。 */
     override fun onWindowFocusChanged(hasFocus: Boolean) {
         super.onWindowFocusChanged(hasFocus)
-        if (!hasFocus || !intent.getBooleanExtra(EXTRA_CAPTURE_OFF, false)) return
+        if (!hasFocus) return
+        val message = when {
+            intent.getBooleanExtra(EXTRA_CAPTURE_STOPPED, false) -> "截屏记账被系统关掉了，到「我的 › 截屏记账」里重新打开无障碍"
+            intent.getBooleanExtra(EXTRA_CAPTURE_OFF, false) -> "先在「我的 › 截屏记账」里打开"
+            else -> return
+        }
+        intent.removeExtra(EXTRA_CAPTURE_STOPPED)
         intent.removeExtra(EXTRA_CAPTURE_OFF)
-        Toast.makeText(this, "先在「我的 › 截屏记账」里打开", Toast.LENGTH_LONG).show()
+        Toast.makeText(this, message, Toast.LENGTH_LONG).show()
     }
 
     override fun onStop() {

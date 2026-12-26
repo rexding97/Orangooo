@@ -833,6 +833,9 @@ class _BillReviewPageState extends ConsumerState<BillReviewPage> {
       if (!d.skip) ...[
         if (issue == null && d.amountConfirmed && d.amountCheck?.level == AmountCheckLevel.block)
           _line(c, Icons.check_circle_rounded, '金额核对过了', c.successInk),
+        if (issue == null && !d.amountConfirmed)
+          if (d.amountCheck?.notBill case final doubt?)
+            _line(c, Icons.info_outline_rounded, doubt.message, c.warningInk, _skipLink(c, e)),
         ?switch (issue) {
           ReviewIssue.amount => _amountIssue(c, e, order),
           ReviewIssue.category => _categoryIssue(c, e),
@@ -861,7 +864,7 @@ class _BillReviewPageState extends ConsumerState<BillReviewPage> {
             child: Column(
               crossAxisAlignment: CrossAxisAlignment.stretch,
               children: [
-                _content(c, e, note: open ? null : _note(e)),
+                _content(c, e, note: open || (!d.skip && d.amountCheck?.notBill != null) ? null : _note(e)),
                 for (final b in blocks) Padding(padding: const EdgeInsets.only(top: 10), child: b),
               ],
             ),

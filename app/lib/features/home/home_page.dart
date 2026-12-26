@@ -225,9 +225,9 @@ class _HomePageState extends ConsumerState<HomePage>
 
   /// 截屏记账：原生侧点「确定」后拉起 App 时的待处理截图路径。
   StreamSubscription<CaptureSignal>? _captureSignals;
-  List<String>? _pendingCapturePaths;
   bool _checkingCapture = false;
-  bool _captureFlowBusy = false;
+  /// 截屏记账开着，系统里的无障碍却关了（不少手机会在后台关掉）。
+  bool _captureStopped = false;
 
   @override
   void initState() {
@@ -243,6 +243,7 @@ class _HomePageState extends ConsumerState<HomePage>
       if (s == CaptureSignal.opened) unawaited(_checkPendingScreenshotCapture());
     });
     WidgetsBinding.instance.addPostFrameCallback((_) {
+      unawaited(_checkCaptureStopped());
       unawaited(_checkPendingScreenshotCapture());
     });
   }
@@ -321,8 +322,15 @@ class _HomePageState extends ConsumerState<HomePage>
   @override
   void didChangeAppLifecycleState(AppLifecycleState state) {
     if (state == AppLifecycleState.resumed) {
+      unawaited(_checkCaptureStopped());
       unawaited(_checkPendingScreenshotCapture());
     }
+  }
+
+  Future<void> _checkCaptureStopped() async {
+    final service = ref.read(screenshotCaptureServiceProvider);
+    final stopped = await service.isCaptureEnabled() && !await service.isAccessibilityEnabled();
+    if (mounted && stopped != _captureStopped) setState(() => _captureStopped = stopped);
   }
 
   /// 检查悬浮截屏和从其他应用分享进来的图片；AI 可用时自动开始识别。
@@ -340,13 +348,9 @@ class _HomePageState extends ConsumerState<HomePage>
     if (ref.read(ledgerReadOnlyReasonProvider) != null) return;
     _checkingCapture = true;
     try {
-      if (_pendingCapturePaths == null) {
-        final paths = await service.consumePendingCapture();
-        if (paths.isEmpty || !mounted) return;
-        _pendingCapturePaths = paths;
-      }
-      if (!mounted) return;
-      await _resumePendingScreenshotCapture(goBack: ticket != null);
+      final groups = await service.consumePendingCapture();
+      if (groups.isEmpty || !mounted) return;
+      await _recognizeCaptures(groups, goBack: ticket != null);
     } finally {
       _checkingCapture = false;
     }
@@ -365,25 +369,21 @@ class _HomePageState extends ConsumerState<HomePage>
     await _openAiJob(jobId, goBack: true);
   }
 
-  Future<void> _resumePendingScreenshotCapture({required bool goBack}) async {
-    if (_captureFlowBusy) return;
-    final paths = _pendingCapturePaths;
-    if (paths == null || paths.isEmpty) return;
-    _captureFlowBusy = true;
-    try {
-      final ok = await _ensureAiReady();
-      if (!mounted) return;
-      if (!ok) {
-        _pendingCapturePaths = null;
-        showAppSnack(context, '这次没有识别，图片没有发出去');
-        return;
-      }
-      if (!identical(_pendingCapturePaths, paths)) return;
-      _pendingCapturePaths = null;
-      await _launchAiImport(paths, goBack: goBack);
-    } finally {
-      _captureFlowBusy = false;
-    }
+  /// 取出来的截图先记到本机，再去问同意、登录：中途取消或进程被杀都不丢。
+  Future<void> _recognizeCaptures(List<List<String>> groups, {required bool goBack}) async {
+    final jobs = ref.read(aiJobsProvider.notifier);
+    final ids = [
+      for (final group in groups)
+        if (group.where((p) => File(p).existsSync()).take(AiImportMode.maxImages).toList() case final paths
+            when paths.isNotEmpty)
+          jobs.start(paths, hold: true),
+    ];
+    if (ids.isEmpty) return showAppSnack(context, '图片打不开了，请重新选');
+    final ok = await _ensureAiReady();
+    if (!mounted) return;
+    if (!ok) return showAppSnack(context, '这次没有识别，图片没有发出去；截图留在首页，随时能重试');
+    ids.forEach(jobs.retry);
+    await _openAiJob(ids.last, goBack: goBack);
   }
 
   /// 后台识别完成：如果草稿页没开着，弹个提示，点「去确认」直接打开。
@@ -503,6 +503,35 @@ class _HomePageState extends ConsumerState<HomePage>
                           ),
                         ),
                       ),
+                    if (_captureStopped)
+                      SliverToBoxAdapter(
+                        child: Padding(
+                          padding: const EdgeInsets.fromLTRB(16, 4, 16, 8),
+                          child: Column(
+                            crossAxisAlignment: CrossAxisAlignment.end,
+                            children: [
+                              GestureDetector(
+                                key: const ValueKey('home-capture-stopped'),
+                                onTap: () => ref.read(screenshotCaptureServiceProvider).openAccessibilitySettings(),
+                                child: const NoticeBox('截屏记账被系统关掉了，点这里重新打开无障碍', tone: NoticeTone.warning),
+                              ),
+                              TextButton(
+                                key: const ValueKey('home-capture-stopped-off'),
+                                style: TextButton.styleFrom(
+                                  padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 4),
+                                  minimumSize: Size.zero,
+                                  tapTargetSize: MaterialTapTargetSize.shrinkWrap,
+                                ),
+                                onPressed: () async {
+                                  await ref.read(screenshotCaptureServiceProvider).setCaptureEnabled(false);
+                                  await _checkCaptureStopped();
+                                },
+                                child: const Text('不用截屏记账了', style: TextStyle(fontSize: 11.5)),
+                              ),
+                            ],
+                          ),
+                        ),
+                      ),
                     const SliverToBoxAdapter(child: NewsStrip()),
                     SliverToBoxAdapter(child: AiJobsStrip(onOpen: _openAiJob, onReview: _openPending)),
                     // 多选时概览和筛选照常显示（「已选 N 笔」条放到底部操作栏上），
@@ -559,7 +588,8 @@ class _HomePageState extends ConsumerState<HomePage>
                 onAdd: readOnly == null ? _startAiImport : null,
                 onStats: () => context.push(AppRoutes.stats),
                 onAssistant: () => context.push(AppRoutes.assistant),
-                onMe: () => context.push(AppRoutes.settings),
+                // 可能在设置里开关了截屏记账，回来重新看一眼。
+                onMe: () => context.push(AppRoutes.settings).then((_) => _checkCaptureStopped()),
               ),
       ),
     );

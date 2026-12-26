@@ -48,16 +48,18 @@ class BackgroundCapture {
         await service.reportCapture(CaptureProgress.attention, title: blocked);
         return;
       }
-      final paths = [
-        for (final path in await service.consumePendingCapture())
-          if (File(path).existsSync()) path,
+      final ids = [
+        for (final group in await service.consumePendingCapture())
+          if (group.where((p) => File(p).existsSync()).take(AiImportMode.maxImages).toList() case final paths
+              when paths.isNotEmpty)
+            now.container.read(aiJobsProvider.notifier).start(paths),
       ];
-      if (paths.isEmpty) {
+      if (ids.isEmpty) {
         await service.reportCapture(CaptureProgress.attention, title: '截图打不开了，请重新截');
         return;
       }
-      final id = now.container.read(aiJobsProvider.notifier).start(paths.take(AiImportMode.maxImages).toList());
-      unawaited(_follow(service, now.container, id, captureTicket(now.id, id)));
+      // 团子只有一个，跟着最后那一次；前面的在首页的待核对里。
+      unawaited(_follow(service, now.container, ids.last, captureTicket(now.id, ids.last)));
     } finally {
       _busy = false;
     }
@@ -96,7 +98,7 @@ class BackgroundCapture {
     final title = ready ? captureTitle(job.drafts ?? const []) : null;
     await service.reportCapture(
       title == null ? CaptureProgress.attention : CaptureProgress.ready,
-      title: title ?? (ready ? '没找到账单' : '这次没认出来'),
+      title: title ?? (ready ? (job.drafts?.isEmpty ?? true ? '没找到账单' : '没认出金额，点我填') : '这次没认出来'),
       ticket: ticket,
     );
   }
@@ -114,7 +116,8 @@ String captureTicket(String ledgerId, int jobId) => '$ledgerId#$jobId';
 /// 团子上的一行字；一笔都没有返回 null。
 String? captureTitle(List<AiDraftState> drafts) {
   final bills = [for (final d in drafts) if (d.type != 'refund') d];
-  if (drafts.isEmpty) return null;
+  // 一笔里连金额都没有，要用户点开自己填。
+  if (drafts.every((d) => d.amountCents <= 0)) return null;
   if (bills.length != 1) return '记好了 ${drafts.length} 笔';
   final d = bills.single;
   final name = d.merchant.trim().isNotEmpty ? d.merchant.trim() : d.title.trim();

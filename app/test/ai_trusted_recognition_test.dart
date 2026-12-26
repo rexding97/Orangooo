@@ -110,6 +110,33 @@ void main() {
     expect(r.zeroAmountDrafts, 1);
   });
 
+  test('不像账单也照常填，带上告警，不拦保存', () async {
+    final r = await _run([
+      _draft(6990, lines: ['0:2'], more: {'not_bill': '商品页，还没付款'}),
+    ], ['团子抱枕\n¥69.90\n加入购物车']);
+    final d = r.drafts.single;
+    expect(d.amountCents, 6990);
+    expect(d.amountCheck!.level, AmountCheckLevel.warn);
+    expect(d.amountCheck!.notBill!.message, '可能不是账单：商品页，还没付款');
+  });
+
+  test('一笔金额都没有：留一条让用户自己填金额', () async {
+    final r = await _run([_draft(0, more: {'not_bill': '聊天记录'}), _draft(0)], ['周末吃火锅吗']);
+    expect(r.drafts.single.amountCents, 0);
+    expect(r.drafts.single.amountCheck!.issues.single.code, AmountCheck.notBillCode);
+    expect(r.zeroAmountDrafts, 1);
+  });
+
+  test('AI 一笔都没给：图上只有一个金额就先填上，有几个金额不猜', () async {
+    const blocked = '9:41 11.0\n微信 现在\n1个联系人发来1条消息\n橙子零食店(*橙)\n¥23.50\n2\n摇一摇，有优惠\n完成';
+    final r = await _run([], [blocked]);
+    expect(r.drafts.single.amountCents, 2350);
+    expect(r.drafts.single.imageIndexes, [0]);
+    expect(r.drafts.single.amountCheck!.notBill, isNotNull);
+    expect((await _run([], ['抱枕 ¥69.90\n杯子 ¥19.90'])).drafts, isEmpty);
+    expect((await _run([], ['周末吃火锅吗'])).drafts, isEmpty);
+  });
+
   test('自己退款的那笔合并后仍带核对结果', () async {
     final r = await _run([
       _draft(5000, lines: ['0:9']),

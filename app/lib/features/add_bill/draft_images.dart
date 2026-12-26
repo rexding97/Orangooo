@@ -55,6 +55,7 @@ Future<List<NewAttachment>> importPickedImages(
 }
 
 /// 编辑后保存图片：删掉去掉的、存入新加的，再按 [images] 的顺序排好。
+/// [imported]：新加的图已经先存进图库时传进来（这样调用方能把记录放进一个事务）。
 Future<void> saveEditedImages({
   required AttachmentRepository attachments,
   required MediaStore mediaStore,
@@ -63,12 +64,13 @@ Future<void> saveEditedImages({
   required List<Attachment> originals,
   required List<DraftImage> images,
   required String kind,
+  List<NewAttachment>? imported,
 }) async {
   final keepIds = {for (final d in images) if (d.isExisting) d.existing!.id};
   for (final old in originals) {
     if (!keepIds.contains(old.id)) await attachments.removeAttachment(old.id);
   }
-  final newItems = await importPickedImages(mediaStore, images, kind: kind);
+  final newItems = imported ?? await importPickedImages(mediaStore, images, kind: kind);
   final newIds = newItems.isEmpty
       ? const <int>[]
       : await attachments.addAttachments(ownerType: ownerType, ownerId: ownerId, items: newItems);

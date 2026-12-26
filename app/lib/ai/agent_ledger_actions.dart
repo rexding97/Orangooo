@@ -25,8 +25,9 @@ const Map<String, String> assistantStepHow = {
   'sync': '都用 app.run，用户确认后才做：{"do":"ledger.create","name":"装修"} 新建只在这台手机上的账本并切过去'
       '（要和家人一起用的，打开「新建账本」）；{"do":"ledger.rename","ledger":"旧名","name":"新名"}；{"do":"ledger.switch","ledger":"…"}；'
       '{"do":"conflict.restore","id":1} 换回被盖掉的那一版',
-  'capture': '都用 app.run，用户确认后才做：{"do":"trigger.add","sample_id":1} 以后到这个页面就弹出悬浮球；{"do":"trigger.remove","rule_id":1}；'
-      '{"do":"samples.clear"} 清空最近打开的页面。页面只有应用名和时间，拿不准是哪个就问用户，或打开「截屏记账」让用户自己挑。没有想要的页面时，先打开设置 capture_sampling，让用户去那个页面停一下再回来',
+  'capture': '都用 app.run，用户确认后才做：{"do":"trigger.add","sample_id":1} 以后到这个页面就弹出悬浮球；{"do":"trigger.remove","rule_id":1} 删掉一条，trigger_pages（会弹）和 never_pages（用户说过不弹）里的都行；'
+      '{"do":"samples.clear"} 清空最近打开的页面。不用确认：{"do":"capture_tile"} 把「截屏记账」放进下拉快捷开关，没弹出来的页面也能马上截。'
+      '想让某类页面不弹：在那类页面把悬浮球拖到屏幕底部两次，会问要不要以后都不弹。页面只有应用名和时间，拿不准是哪个就问用户，或打开「截屏记账」让用户自己挑。没有想要的页面时，先打开设置 capture_sampling，让用户去那个页面停一下再回来',
 };
 
 /// 切换账本前留一会儿，让这张卡先存成「已完成」。
@@ -65,7 +66,7 @@ String captureSampleName(Map<String, dynamic> sample) {
   final title = '${sample['title'] ?? ''}'.trim();
   final words = [for (final a in sample['anchors'] is List ? sample['anchors'] as List : const []) '$a'];
   return [
-    captureAppName('${sample['pkg'] ?? ''}'),
+    captureRuleApp(sample),
     if (title.isNotEmpty) title,
     if (words.isNotEmpty) words.take(3).join('、'),
   ].join(' · ');
@@ -161,9 +162,9 @@ extension AssistantSteps on AssistantApp {
         final id = _number(args['rule_id'], 'rule_id');
         final rule = (await capture.getTriggerRules()).where((r) => r['id'] == id).firstOrNull;
         if (rule == null) throw const AgentActionException('没有这个触发页，先用 app.get 看 capture');
-        return card('删除触发页', '以后到这个页面不再弹出悬浮球。', diff: [
-          AgentDiffLine('页面', captureSampleName(rule), '删除'),
-        ], data: {'id': id}, warning: '删除后不能撤销，要重新采样再添加。');
+        final diff = [AgentDiffLine('页面', captureSampleName(rule), '删除')];
+        if (rule['mute'] == true) return card('这类页面恢复弹出', '以后到这类页面又会弹出悬浮球。', diff: diff, data: {'id': id});
+        return card('删除触发页', '以后到这个页面不再弹出悬浮球。', diff: diff, data: {'id': id}, warning: '删除后不能撤销，要重新采样再添加。');
       default:
         final n = (await capture.getPageSamples()).length;
         if (n == 0) throw const AgentActionException('没有记录，不用清空');
@@ -199,14 +200,16 @@ extension AssistantSteps on AssistantApp {
         await p2p!.restoreConflict(entry.id);
         return done(entry.keptDeleted ? '已恢复' : '已换回那一版');
       case 'trigger.add':
-        final before = (await capture.getTriggerRules()).length;
-        if ((await capture.addTriggerRuleFromSample(v['id'] as int)).length <= before) {
+        // 说过「不弹」的同一类页面会被换掉，所以只数会弹的。
+        int count(List<Map<String, dynamic>> rules) => rules.where((r) => r['mute'] != true).length;
+        final before = count(await capture.getTriggerRules());
+        if (count(await capture.addTriggerRuleFromSample(v['id'] as int)) <= before) {
           throw const AgentActionException('没有加成功，请到「截屏记账」里试试');
         }
         return done('已设为触发页');
       case 'trigger.remove':
         await capture.removeTriggerRule(v['id'] as int);
-        return done('已删除这个触发页');
+        return done('已删除');
       default:
         await capture.clearPageSamples();
         return done('已清空');

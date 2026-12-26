@@ -3,6 +3,7 @@ package cn.rexding.tuantuan
 import android.content.Context
 import android.content.Intent
 import android.os.Bundle
+import android.widget.Toast
 import io.flutter.embedding.android.FlutterActivity
 import io.flutter.embedding.engine.FlutterEngine
 
@@ -10,6 +11,9 @@ import io.flutter.embedding.engine.FlutterEngine
 class LedgerActivity : FlutterActivity() {
     companion object {
         const val ACTION_SCREENSHOT_CAPTURE = "cn.rexding.chengtuan.ACTION_SCREENSHOT_CAPTURE"
+
+        /** 从下拉开关来的，但截屏记账还没打开。 */
+        const val EXTRA_CAPTURE_OFF = "capture_off"
     }
 
     private val host: ChengtuanApplication
@@ -31,6 +35,14 @@ class LedgerActivity : FlutterActivity() {
     override fun onStart() {
         super.onStart()
         AutoBillAccessibilityService.setAppVisible(true)
+    }
+
+    /** 界面到了前台再提示：没给通知权限时，后台弹的会被系统拦掉。 */
+    override fun onWindowFocusChanged(hasFocus: Boolean) {
+        super.onWindowFocusChanged(hasFocus)
+        if (!hasFocus || !intent.getBooleanExtra(EXTRA_CAPTURE_OFF, false)) return
+        intent.removeExtra(EXTRA_CAPTURE_OFF)
+        Toast.makeText(this, "先在「我的 › 截屏记账」里打开", Toast.LENGTH_LONG).show()
     }
 
     override fun onStop() {

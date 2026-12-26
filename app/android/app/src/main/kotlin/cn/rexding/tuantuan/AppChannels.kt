@@ -146,11 +146,14 @@ class AppChannels(private val app: Application, messenger: BinaryMessenger) {
                 }
                 "takeOpenCapture" -> result.success(AutoBillAccessibilityService.takeOpenTicket())
                 "returnToPreviousApp" -> {
-                    (call.arguments as? String)?.let {
-                        android.widget.Toast.makeText(app, it, android.widget.Toast.LENGTH_SHORT).show()
-                    }
-                    result.success(activity?.moveTaskToBack(true) ?: false)
+                    val saved = call.arguments as? String
+                    if (saved != null) android.widget.Toast.makeText(app, saved, android.widget.Toast.LENGTH_SHORT).show()
+                    val back = activity?.moveTaskToBack(true) ?: false
+                    if (back && saved != null) AutoBillAccessibilityService.instance?.onSavedAndReturned()
+                    result.success(back)
                 }
+                "isCaptureTileAdded" -> result.success(CaptureTileService.isAdded(app))
+                "addCaptureTile" -> CaptureTileService.requestAdd(app, activity) { result.success(it) }
                 "isScreenshotSupported" ->
                     result.success(Build.VERSION.SDK_INT >= Build.VERSION_CODES.R)
                 else -> result.notImplemented()

@@ -97,6 +97,7 @@ const _byAssistant = {
   'addTriggerRuleFromSample': 'app.run:trigger.add',
   'removeTriggerRule': 'app.run:trigger.remove',
   'clearPageSamples': 'app.run:samples.clear',
+  'addCaptureTile': 'app.run:capture_tile',
   // 同步和账本
   'syncNow': 'app.run:sync',
   'check': 'app.run:check_update',

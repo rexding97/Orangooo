@@ -77,6 +77,16 @@ class _Capture extends ScreenshotCaptureService {
   @override
   Future<void> clearPageSamples() async => samples = [];
 
+  bool tile = false;
+  CaptureTileResult tileAnswer = CaptureTileResult.added;
+  @override
+  Future<bool> isCaptureTileAdded() async => tile;
+  @override
+  Future<CaptureTileResult> addCaptureTile() async {
+    tile = tileAnswer == CaptureTileResult.added;
+    return tileAnswer;
+  }
+
   BubbleLook? bubble = const BubbleLook();
   @override
   Future<BubbleLook?> getBubbleLook() async => bubble;
@@ -591,6 +601,30 @@ void main() {
     await executor.execute(await step({'do': 'samples.clear'}));
     expect(capture.samples, isEmpty);
     await expectLater(step({'do': 'samples.clear'}), fails('没有记录'));
+  });
+
+  test('用户说过不弹的页面，助手能看到也能改回来', () async {
+    capture.rules = [
+      {'id': 7, 'pkg': 'com.tencent.mm', 'title': '领奖中心', 'anchors': ['领奖中心'], 'mute': true, 'at': 0},
+      {'id': 8, 'pkg': 'test.parking', 'app': '停车', 'title': '停车缴费', 'anchors': ['停车缴费'], 'at': 0},
+    ];
+    final data = (await executor.runRead(action('app.get', {'about': ['capture']}))).data['capture'] as Map;
+    expect((data['never_pages'] as List).single['rule_id'], 7);
+    expect((data['trigger_pages'] as List).single['app'], '停车');
+    expect(jsonEncode(data), isNot(contains('领奖中心')));
+    final back = await step({'do': 'trigger.remove', 'rule_id': 7});
+    expect(back.summary, '这类页面恢复弹出');
+    await executor.execute(back);
+    expect(capture.rules.single['id'], 8);
+  });
+
+  test('把截屏记账放进下拉快捷开关', () async {
+    final app = container.read(_appProvider);
+    capture.tileAnswer = CaptureTileResult.manual;
+    expect(await app.run('capture_tile'), contains('编辑'));
+    capture.tileAnswer = CaptureTileResult.added;
+    expect(await app.run('capture_tile'), contains('好了'));
+    expect(await app.run('capture_tile'), contains('已经有'));
   });
 
   group('打开页面', () {

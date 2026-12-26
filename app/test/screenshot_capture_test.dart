@@ -140,6 +140,17 @@ class _FakeScreenshotCaptureService extends ScreenshotCaptureService {
     return List<Map<String, dynamic>>.of(rules);
   }
 
+  bool tileAdded = false;
+
+  @override
+  Future<bool> isCaptureTileAdded() async => tileAdded;
+
+  @override
+  Future<CaptureTileResult> addCaptureTile() async {
+    tileAdded = true;
+    return CaptureTileResult.added;
+  }
+
   @override
   Future<void> openAccessibilitySettings() async {
     openSettingsCalls++;
@@ -513,6 +524,46 @@ void main() {
       await tester.tap(find.byKey(const ValueKey('screenshot-rule-delete-9001')));
       await tester.pumpAndSettle();
       expect(fake.rules, isEmpty);
+    });
+
+    testWidgets('说过不弹的页面能改回来，下拉开关能添加', (tester) async {
+      final fake = _FakeScreenshotCaptureService()
+        ..rules = [
+          {'id': 1, 'at': 0, 'pkg': 'com.tencent.mm', 'title': '停车缴费', 'anchors': ['停车缴费'], 'mute': false},
+          {'id': 2, 'at': 0, 'pkg': 'com.tencent.mm', 'title': '领奖中心', 'anchors': ['领奖中心'], 'mute': true},
+        ];
+      SharedPreferences.setMockInitialValues({});
+      final prefs = await SharedPreferences.getInstance();
+      await tester.pumpWidget(
+        ProviderScope(
+          overrides: [
+            screenshotCaptureServiceProvider.overrideWithValue(fake),
+            sharedPreferencesProvider.overrideWithValue(prefs),
+          ],
+          child: MaterialApp(
+            theme: buildAppTheme(themeSpecById('cream-strawberry')),
+            home: const ScreenshotCaptureSettingsPage(),
+          ),
+        ),
+      );
+      await tester.pumpAndSettle();
+      final list = find.byType(Scrollable).first;
+      final tile = find.byKey(const ValueKey('screenshot-add-tile'));
+      await tester.scrollUntilVisible(tile, 100, scrollable: list);
+      await tester.pumpAndSettle();
+      await tester.tap(tile);
+      await tester.pumpAndSettle();
+      expect(find.text('已添加'), findsOneWidget);
+
+      final back = find.byKey(const ValueKey('screenshot-rule-delete-2'));
+      await tester.scrollUntilVisible(back, 150, scrollable: list);
+      await tester.pumpAndSettle();
+      expect(find.text('会自动弹的页面（1）'), findsOneWidget);
+      expect(find.text('不弹的页面（1）'), findsOneWidget);
+      await tester.tap(back);
+      await tester.pumpAndSettle();
+      expect(fake.rules.single['id'], 1);
+      expect(find.text('好，这类页面又会弹了'), findsOneWidget);
     });
   });
 }

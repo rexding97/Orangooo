@@ -277,7 +277,17 @@ class ScreenshotCaptureService {
     }
   }
 
-  /// 用户选定的自定义触发页规则。
+  /// 下拉快捷开关里有没有放「截屏记账」。
+  Future<bool> isCaptureTileAdded() async => await _quiet<bool>('isCaptureTileAdded') ?? false;
+
+  /// 请系统问用户要不要把「截屏记账」放进下拉快捷开关。
+  Future<CaptureTileResult> addCaptureTile() async => switch (await _quiet<String>('addCaptureTile')) {
+    'added' => CaptureTileResult.added,
+    'refused' => CaptureTileResult.refused,
+    _ => CaptureTileResult.manual,
+  };
+
+  /// 用户定下的页面：到了会自动弹的，和 `mute` 为 true、不弹的。
   Future<List<Map<String, dynamic>>> getTriggerRules() async {
     try {
       final result = await _channel.invokeMethod<List<Object?>>('getTriggerRules');
@@ -382,6 +392,11 @@ class ScreenshotCaptureService {
   }
 }
 
+const captureTileByHand = '下拉通知栏，点编辑（铅笔图标），把「截屏记账」拖进去就行';
+
+/// [manual] 是这台手机不能代为添加，要用户自己去编辑快捷开关。
+enum CaptureTileResult { added, refused, manual }
+
 enum CaptureSignal {
   /// App 被拉到前台，有截图要处理或有一笔要确认。
   opened('onCaptureReady'),
@@ -417,6 +432,13 @@ const Map<String, String> _captureApps = {
 
 /// 截屏记账支持的应用叫什么；不认识的直接写包名。
 String captureAppName(String pkg) => _captureApps[pkg] ?? (pkg.isEmpty ? '—' : pkg);
+
+/// 用户教过的页面在哪个应用里；不在支持名单里的，用系统给的应用名。
+String captureRuleApp(Map<String, dynamic> rule) {
+  final pkg = '${rule['pkg'] ?? ''}';
+  final label = '${rule['app'] ?? ''}';
+  return _captureApps[pkg] ?? (label.isEmpty ? captureAppName(pkg) : label);
+}
 
 final screenshotCaptureServiceProvider = Provider<ScreenshotCaptureService>(
   (ref) => ScreenshotCaptureService(),

@@ -356,6 +356,7 @@ const Map<String, String> assistantTasks = {
   'check_update': '检查更新',
   'update_app': '下载新版本',
   'reflect': '总结我的修改',
+  'capture_tile': '把截屏记账放进下拉快捷开关',
 };
 
 /// 助手和 App 本身打交道的地方：设置、状态、立即执行的事。
@@ -439,17 +440,21 @@ class AssistantApp {
     };
   }
 
-  /// 截屏记账的触发页，和采样记下的页面。标题和特征词都是屏幕上的文字，不给 AI，只说是哪个应用、什么时候。
+  /// 截屏记账里弹和不弹的页面，和采样记下的页面。标题和特征词都是屏幕上的文字，不给 AI，只说是哪个应用、什么时候。
   Future<Map<String, dynamic>> capture() async {
     final service = ref.read(screenshotCaptureServiceProvider);
     if (!service.isSupported) throw const AgentActionException('截屏记账只有安卓手机能用');
     String at(Map<String, dynamic> m) => _time(DateTime.fromMillisecondsSinceEpoch((m['at'] as num?)?.toInt() ?? 0));
+    final rules = await service.getTriggerRules();
+    List<Map<String, dynamic>> pages({required bool mute}) => [
+      for (final r in rules)
+        if ((r['mute'] == true) == mute) {'rule_id': r['id'], 'app': captureRuleApp(r), 'added_at': at(r)},
+    ];
     return {
       'permission': await service.isAccessibilityEnabled(),
-      'trigger_pages': [
-        for (final r in await service.getTriggerRules())
-          {'rule_id': r['id'], 'app': captureAppName('${r['pkg'] ?? ''}'), 'added_at': at(r)},
-      ],
+      'quick_tile_added': await service.isCaptureTileAdded(),
+      'trigger_pages': pages(mute: false),
+      'never_pages': pages(mute: true),
       'recent_pages': [
         for (final s in await service.getPageSamples())
           {
@@ -574,6 +579,15 @@ class AssistantApp {
         } on AiImportException catch (e) {
           throw AgentActionException(e.message);
         }
+      case 'capture_tile':
+        final service = ref.read(screenshotCaptureServiceProvider);
+        if (!service.isSupported) throw const AgentActionException('截屏记账只有安卓手机能用');
+        if (await service.isCaptureTileAdded()) return '下拉快捷开关里已经有「截屏记账」了';
+        return switch (await service.addCaptureTile()) {
+          CaptureTileResult.added => '好了，下拉就能点「截屏记账」',
+          CaptureTileResult.refused => '没有添加',
+          CaptureTileResult.manual => captureTileByHand,
+        };
       default:
         throw AgentActionException('没有「$task」这件事，只能是 ${assistantTasks.keys.join('、')}');
     }

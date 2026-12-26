@@ -30,14 +30,15 @@ object LocalOcr {
 
     private val ahead = HashMap<String, Ahead>()
 
-    /** 估计马上要认的图先认好，[recognizeFile] 来取时不用再等；不要了用 [forget]。在主线程调用。 */
-    fun prepare(context: Context, path: String) {
+    /** 估计马上要认的图先认好，[recognizeFile] 来取时不用再等；不要了用 [forget]。在主线程调用，[ready] 也是。 */
+    fun prepare(context: Context, path: String, ready: (List<OcrBox>) -> Unit = {}) {
         if (path in ahead) return
         val a = Ahead()
         ahead[path] = a
         submit(context, { r ->
             a.result = r
             a.waiting?.invoke(r)
+            r.onSuccess(ready)
         }) { if (a.dropped) error("不用认了") else decode(path) }
     }
 

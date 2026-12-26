@@ -62,6 +62,7 @@ class _ScreenshotCaptureSettingsPageState
   bool _samplingBusy = false;
   List<Map<String, dynamic>> _pageSamples = const <Map<String, dynamic>>[];
   List<Map<String, dynamic>> _triggerRules = const <Map<String, dynamic>>[];
+  bool _tileAdded = false;
   bool _busy = false;
   Map<String, dynamic> _diag = const <String, dynamic>{};
 
@@ -107,6 +108,7 @@ class _ScreenshotCaptureSettingsPageState
       service.isSamplingEnabled(),
       service.getPageSamples(),
       service.getTriggerRules(),
+      service.isCaptureTileAdded(),
     ]);
     final ocrOnly = await service.isOcrOnly();
     if (!mounted) return;
@@ -123,6 +125,7 @@ class _ScreenshotCaptureSettingsPageState
       _samplingEnabled = results[6] as bool;
       _pageSamples = (results[7] as List).cast<Map<String, dynamic>>();
       _triggerRules = (results[8] as List).cast<Map<String, dynamic>>();
+      _tileAdded = results[9] as bool;
     });
   }
 
@@ -269,13 +272,23 @@ class _ScreenshotCaptureSettingsPageState
     await _refresh();
   }
 
-  Future<void> _removeTriggerRule(int ruleId) async {
+  Future<void> _addTile() async {
+    final result = await ref.read(screenshotCaptureServiceProvider).addCaptureTile();
+    if (!mounted) return;
+    if (result == CaptureTileResult.manual) {
+      showAppSnack(context, captureTileByHand);
+    } else {
+      setState(() => _tileAdded = result == CaptureTileResult.added);
+    }
+  }
+
+  Future<void> _removeTriggerRule(int ruleId, {bool mute = false}) async {
     final rules = await ref
         .read(screenshotCaptureServiceProvider)
         .removeTriggerRule(ruleId);
     if (!mounted) return;
     setState(() => _triggerRules = rules);
-    showAppSnack(context, '已删除这个触发页');
+    showAppSnack(context, mute ? '好，这类页面又会弹了' : '已删除这个触发页');
     await _refresh();
   }
 
@@ -328,7 +341,8 @@ class _ScreenshotCaptureSettingsPageState
           ),
           const SizedBox(height: 2),
           Text(
-            '自动关键词认不全时：打开下面的「记录最近页面」，去你希望弹悬浮球的页面各停留一下（约 1 秒），'
+            '该弹没弹时，下拉点「截屏记账」截下来记好，会问你下次要不要自动弹。'
+            '也可以自己挑：打开下面的「记录最近页面」，去你希望弹悬浮球的页面各停留一下（约 1 秒），'
             '回来点刷新，再点「设为触发页」。之后到这些页面就会自动弹出悬浮球。\n'
             '采样会记录页面标题和全部页面文字（最多 6000 字），点开任意一条记录可以查看 / 复制完整内容；'
             '像微信账单这种读不到文字的 WebView 页面，可以在详情里查看读取到的情况，并按页面类（Activity）设为触发页。'
@@ -418,28 +432,8 @@ class _ScreenshotCaptureSettingsPageState
           else
             for (final sample in _pageSamples)
               _buildSampleRow(c, sample),
-          const SizedBox(height: 10),
-          Text(
-            '我的触发页（${_triggerRules.length}）',
-            style: TextStyle(
-              fontSize: 11.5,
-              fontWeight: FontWeight.w800,
-              color: c.text,
-            ),
-          ),
-          const SizedBox(height: 4),
-          if (_triggerRules.isEmpty)
-            Text(
-              '还没有自定义触发页。把上面想弹出的页面点「设为触发页」就会加到这里。',
-              style: TextStyle(
-                fontSize: 10.5,
-                fontWeight: FontWeight.w600,
-                color: c.text2,
-                height: 1.5,
-              ),
-            )
-          else
-            for (final rule in _triggerRules) _buildRuleRow(c, rule),
+          ..._ruleList(c, '会自动弹的页面', '还没有。把上面想弹出的页面点「设为触发页」就会加到这里。', mute: false),
+          ..._ruleList(c, '不弹的页面', '还没有。同一类页面上把悬浮球拖走两次，会问你以后还弹不弹。', mute: true),
         ],
       ),
     );
@@ -717,9 +711,28 @@ class _ScreenshotCaptureSettingsPageState
     );
   }
 
+  List<Widget> _ruleList(AppColors c, String title, String empty, {required bool mute}) {
+    final rules = [for (final r in _triggerRules) if ((r['mute'] == true) == mute) r];
+    return [
+      const SizedBox(height: 10),
+      Text(
+        '$title（${rules.length}）',
+        style: TextStyle(fontSize: 11.5, fontWeight: FontWeight.w800, color: c.text),
+      ),
+      const SizedBox(height: 4),
+      if (rules.isEmpty)
+        Text(
+          empty,
+          style: TextStyle(fontSize: 10.5, fontWeight: FontWeight.w600, color: c.text2, height: 1.5),
+        )
+      else
+        for (final rule in rules) _buildRuleRow(c, rule),
+    ];
+  }
+
   Widget _buildRuleRow(AppColors c, Map<String, dynamic> rule) {
     final id = (rule['id'] as num?)?.toInt() ?? 0;
-    final pkg = rule['pkg']?.toString() ?? '';
+    final mute = rule['mute'] == true;
     final title = rule['title']?.toString() ?? '触发页';
     final at = (rule['at'] as num?)?.toInt() ?? 0;
     final anchors = _sampleAnchors(rule);
@@ -755,7 +768,7 @@ class _ScreenshotCaptureSettingsPageState
                     ),
                     const SizedBox(width: 5),
                     Text(
-                      '${captureAppName(pkg)} · ${_sampleTime(at)}',
+                      '${captureRuleApp(rule)} · ${_sampleTime(at)}',
                       style: TextStyle(
                         fontSize: 9,
                         fontWeight: FontWeight.w600,
@@ -815,11 +828,11 @@ class _ScreenshotCaptureSettingsPageState
           ),
           IconButton(
             key: ValueKey('screenshot-rule-delete-$id'),
-            tooltip: '删除触发页',
-            onPressed: () => _removeTriggerRule(id),
+            tooltip: mute ? '改回来，照常弹' : '删除触发页',
+            onPressed: () => _removeTriggerRule(id, mute: mute),
             iconSize: 16,
             visualDensity: VisualDensity.compact,
-            icon: Icon(Icons.delete_outline_rounded, color: c.dangerInk),
+            icon: Icon(mute ? Icons.undo_rounded : Icons.delete_outline_rounded, color: mute ? c.pInk : c.dangerInk),
           ),
         ],
       ),
@@ -970,11 +983,11 @@ class _ScreenshotCaptureSettingsPageState
         : '${_clock(lastAt)} · ${captureAppName(lastPkg)} · $lastType（累计 $eventCount 次）';
     final detectText = _alwaysShow
         ? '始终显示模式（不读取页面文字）'
-        : '文字 $textLength 字 · 关键词「${keyword.isEmpty ? '无' : keyword}」· ${shown ? '已命中' : '未命中'}';
+        : '文字 $textLength 字 · 认出「${keyword.isEmpty ? '无' : keyword}」· ${shown ? '已命中' : '未命中'}';
     final ocrText = ocrCount == 0
         ? '未触发（页面文字足够时不走 OCR）'
         : '最近：截图 ${ocrShot}ms · 缩放 ${ocrPrep}ms · 识别 ${ocrRecognize}ms · 总 ${ocrTotal}ms · $ocrTextLength 字'
-            '${ocrKeyword.isEmpty ? ' · 未命中关键词' : ' · 关键词「$ocrKeyword」'}${ocrMoney ? ' · 含金额' : ''}'
+            '${ocrKeyword.isEmpty ? ' · 不像账单' : ' · 认出「$ocrKeyword」'}${ocrMoney ? ' · 含金额' : ''}'
             '${ocrError.isEmpty ? '' : ' · $ocrError'}';
 
     return _card(
@@ -1266,7 +1279,7 @@ class _ScreenshotCaptureSettingsPageState
                 _alwaysShow
                     ? '进入微信、支付宝等支持的应用就会显示「图记」团子悬浮球，不依赖识别页面文字。'
                     : '只在识别到「支付成功 / 账单详情 / 订单详情 / 转账详情」等账单页面时出现；'
-                          '出现后换页面不会立刻消失，到自动隐藏时间才收起。',
+                          '同一个应用里换页面不会立刻消失，到自动隐藏时间才收起；离开这个应用就收起。',
                 style: TextStyle(
                   fontSize: 10,
                   fontWeight: FontWeight.w600,
@@ -1335,7 +1348,7 @@ class _ScreenshotCaptureSettingsPageState
             Padding(
               padding: const EdgeInsets.only(left: 4),
               child: Text(
-                '按住悬浮球可以拖动位置；拖到屏幕底部松手可手动隐藏。'
+                '按住悬浮球可以拖动位置；拖到屏幕底部松手就收起，记过、收起过的那一笔不会马上再弹。'
                 '调整后的位置会自动记住，下次出现还在你放的地方。',
                 style: TextStyle(
                   fontSize: 10,
@@ -1343,6 +1356,38 @@ class _ScreenshotCaptureSettingsPageState
                   color: c.text2,
                   height: 1.5,
                 ),
+              ),
+            ),
+            const SizedBox(height: 8),
+            Container(
+              padding: const EdgeInsets.fromLTRB(12, 8, 8, 8),
+              decoration: BoxDecoration(color: c.surface2, borderRadius: BorderRadius.circular(12)),
+              child: Row(
+                children: [
+                  Expanded(
+                    child: Column(
+                      crossAxisAlignment: CrossAxisAlignment.start,
+                      children: [
+                        Text(
+                          '下拉就能截',
+                          style: TextStyle(fontSize: 12, fontWeight: FontWeight.w800, color: c.text),
+                        ),
+                        Text(
+                          '悬浮球没出来时，下拉点「截屏记账」，在哪个应用里都能记',
+                          style: TextStyle(fontSize: 9.5, fontWeight: FontWeight.w600, color: c.text2),
+                        ),
+                      ],
+                    ),
+                  ),
+                  TextButton(
+                    key: const ValueKey('screenshot-add-tile'),
+                    onPressed: _tileAdded || !_osSupported ? null : _addTile,
+                    child: Text(
+                      _tileAdded ? '已添加' : '添加',
+                      style: const TextStyle(fontSize: 12, fontWeight: FontWeight.w800),
+                    ),
+                  ),
+                ],
               ),
             ),
             const SizedBox(height: 10),
@@ -1457,7 +1502,7 @@ class _ScreenshotCaptureSettingsPageState
             ),
             const SizedBox(height: 10),
             _StepRow(c: c, index: 1, text: '在支持的 App 里完成支付，或打开账单详情 / 订单详情页'),
-            _StepRow(c: c, index: 2, text: '页面出现「图记」团子悬浮球时，点一下截下当前页；可以拖动位置，拖到屏幕底部松手可隐藏'),
+            _StepRow(c: c, index: 2, text: '页面出现「图记」团子悬浮球时，点一下截下当前页；没出现就下拉点「截屏记账」'),
             _StepRow(
               c: c,
               index: 3,
@@ -1466,7 +1511,7 @@ class _ScreenshotCaptureSettingsPageState
             _StepRow(
               c: c,
               index: 4,
-              text: '点「确定」上传 AI 识别，自动进入和「图记」一样的确认页面，确认后才保存',
+              text: '点对勾，人不用离开，团子在后台记；记好了点开核对，确认后才保存',
             ),
           ],
         ),
@@ -1489,7 +1534,7 @@ class _ScreenshotCaptureSettingsPageState
             ),
             const SizedBox(height: 4),
             Text(
-              '只在下面这些应用里监听账单页面，其他应用完全不读取。',
+              '只在下面这些应用，和你教过要自动弹出的应用里判断页面，其他应用不读取。',
               style: TextStyle(
                 fontSize: 10,
                 fontWeight: FontWeight.w600,
@@ -1539,10 +1584,10 @@ class _ScreenshotCaptureSettingsPageState
             const SizedBox(width: 8),
             Expanded(
               child: Text(
-                '无障碍服务只在本机判断页面关键词，不会上传屏幕文字；页面读不到文字时会先用本机离线中文 OCR 兜底（不上传、不联网）。\n'
-                '只有你点「确定」后，截下的截图才会像「图记」一样上传到识别服务器；图片保留在缓存里，24 小时后自动清理。\n'
-                '支付密码页等系统禁止截屏的页面会提示截不了，请换到账单页面再截。\n'
-                '使用前需要先在「服务器同步」登录账号。',
+                '是不是账单页面，只在本机判断，屏幕文字不会上传；页面读不到文字时用本机离线认字兜底，不联网。\n'
+                '你教过弹或不弹的页面、拖走过悬浮球的页面，会在本机记下页面上的短文字（不含数字），用来认出同一类页面。\n'
+                '只有你点对勾后，截图才会像「图记」一样去识别；图片保留在缓存里，24 小时后自动清理。\n'
+                '支付密码页等系统禁止截屏的页面会提示截不了，请换到账单页面再截。',
                 style: TextStyle(
                   fontSize: 10.5,
                   height: 1.6,

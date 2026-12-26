@@ -31,6 +31,7 @@ import android.widget.LinearLayout
 import android.widget.TextView
 import android.widget.Toast
 import cn.rexding.tuantuan.ocr.LocalOcr
+import cn.rexding.tuantuan.ocr.OcrBox
 import org.json.JSONArray
 import org.json.JSONObject
 import java.io.File
@@ -41,12 +42,13 @@ import kotlin.math.roundToInt
 /**
  * 截屏记账：
  * - 只在无障碍配置里列出的应用（微信 / 支付宝等）中监听窗口变化；
- * - 页面文字命中「支付成功 / 账单详情」等关键词时，显示一个悬浮的「📸 截屏记账」按钮；
+ * - 页面像一笔账单时（[BillPage]），或者用户教过「这类页面要弹」时（[PageRules]），显示悬浮团子；
+ *   没弹出来的页面可以下拉快捷开关里点「截屏记账」（[CaptureTileService]）；
  * - 用户点击按钮才调用 takeScreenshot（Android 11+），可以连续截多张，点对勾后
  *   把图片路径交给 Flutter 在后台识别，不离开正在用的应用；悬浮团子显示进度（[CaptureJob]），
  *   记好了点开才打开 App 确认。
  *
- * 无障碍服务本身不解析、不上传任何屏幕文字，只在本机做关键词匹配。
+ * 屏幕文字只在本机判断，不上传。
  */
 private data class PageSample(
     val id: Long,
@@ -60,14 +62,26 @@ private data class PageSample(
     val anchors: List<String>,
 )
 
-private data class TriggerRule(
-    val id: Long,
-    val at: Long,
+/** 看过的一页，只在内存里。[expected] 是这一页本来就会自己弹，或者用户说过不弹。 */
+private class SeenPage(
     val pkg: String,
     val activity: String,
-    val title: String,
-    val anchors: List<String>,
-)
+    val rows: List<String>,
+    kind: BillPage.Kind,
+    val expected: Boolean,
+    private val windowTitle: String,
+) {
+    val id = PageId.of(pkg, activity, rows, kind)
+
+    /** 窗口标题多半是应用名，每一页都有，不能用来认页面。 */
+    val labels by lazy { BillPage.labels(rows - BillPage.clean(listOf(windowTitle)).toSet()) }
+
+    /** 换了一笔，但还是同一种页面。 */
+    fun alike(o: SeenPage) = pkg == o.pkg && (id.same(o.id) || BillPage.shared(labels, o.labels).isNotEmpty())
+}
+
+/** 在别的应用上面问一句，不答就自己收起来。 */
+private class Question(val pkg: String, val title: String, val yes: String, val no: String, val answer: (Boolean) -> Unit)
 
 open class AutoBillAccessibilityService : AccessibilityService() {
 
@@ -106,9 +120,7 @@ open class AutoBillAccessibilityService : AccessibilityService() {
         const val OCR_MAX_WIDTH = 900
         const val PENDING_FILE = "pending_screenshot_capture.json"
         const val SAMPLES_FILE = "page_samples.json"
-        const val RULES_FILE = "trigger_rules.json"
         const val MAX_SAMPLES = 30
-        const val MAX_RULES = 50
         const val MAX_CAPTURES = 30
         const val CACHE_DIR = "screenshot_bills"
 
@@ -117,6 +129,19 @@ open class AutoBillAccessibilityService : AccessibilityService() {
 
         /** 这么久没消息，就当 App 那边出了问题，让用户点开看。 */
         const val JOB_TIMEOUT_MS = 180_000L
+
+        /** 没理它自己收起来的，过一会儿再打开还会弹。 */
+        private const val REST_MS = 2 * 60_000L
+
+        /** 拖走了、记过了的那一笔，这么久不再弹。 */
+        private const val DONE_MS = 30 * 60_000L
+
+        /** 问一句以后等多久。 */
+        private const val QUESTION_MS = 12_000L
+
+        /** 截完图多久内记好，才问「这类页面以后要不要弹」。 */
+        private const val LEARN_MS = 10 * 60_000L
+        private const val SYSTEM_UI = "com.android.systemui"
 
         @Volatile
         var instance: AutoBillAccessibilityService? = null
@@ -270,14 +295,6 @@ open class AutoBillAccessibilityService : AccessibilityService() {
             instance?.onSamplingChanged()
         }
 
-        private val GENERIC_ANCHOR_WORDS = setOf(
-            "确定", "取消", "返回", "完成", "更多", "查看", "复制", "分享", "保存", "关闭", "删除",
-            "编辑", "下一步", "上一步", "首页", "我的", "设置", "搜索", "客服", "消息", "发现",
-            "刷新", "提交", "确认", "好的", "帮助", "详情", "账单", "订单", "商品", "服务",
-            "支付", "付款", "收款", "转账", "备注", "标签", "分类", "记录", "全部", "筛选",
-            "管理", "添加", "选择", "请输入", "加载中", "已发货", "待付款", "加入购物车",
-        )
-
         private fun extractAnchors(text: String): List<String> {
             val white = Regex("\\s+")
             val hasDigits = Regex("[0-9¥￥%]")
@@ -286,7 +303,7 @@ open class AutoBillAccessibilityService : AccessibilityService() {
                 val line = raw.replace(white, "")
                 if (line.length !in 2..12) continue
                 if (hasDigits.containsMatchIn(line)) continue
-                if (line in GENERIC_ANCHOR_WORDS) continue
+                if (line in BillPage.generic) continue
                 out.add(line)
             }
             // 短词被更长的词包含时只保留更长的，避免「详情」和「账单详情」重复计数。
@@ -307,33 +324,6 @@ open class AutoBillAccessibilityService : AccessibilityService() {
             return if (joined.length > 240) joined.take(240) else joined
         }
 
-        private fun readJsonArray(context: Context, name: String): JSONArray {
-            val file = File(context.filesDir, name)
-            if (!file.exists()) return JSONArray()
-            return try {
-                JSONArray(file.readText())
-            } catch (_: Exception) {
-                JSONArray()
-            }
-        }
-
-        private fun writeJsonArray(context: Context, name: String, arr: JSONArray) {
-            try {
-                File(context.filesDir, name).writeText(arr.toString())
-            } catch (_: Exception) {
-            }
-        }
-
-        private fun anchorsFromJson(obj: JSONObject): List<String> {
-            val arr = obj.optJSONArray("anchors") ?: return emptyList()
-            val out = mutableListOf<String>()
-            for (i in 0 until arr.length()) {
-                val v = arr.optString(i, "")
-                if (v.isNotEmpty()) out.add(v)
-            }
-            return out
-        }
-
         private fun loadSamples(context: Context): List<PageSample> {
             val arr = readJsonArray(context, SAMPLES_FILE)
             val out = mutableListOf<PageSample>()
@@ -349,48 +339,11 @@ open class AutoBillAccessibilityService : AccessibilityService() {
                         preview = o.optString("preview"),
                         fullText = o.optString("full_text"),
                         meta = o.optString("meta"),
-                        anchors = anchorsFromJson(o),
+                        anchors = o.strings("anchors"),
                     ),
                 )
             }
             return out
-        }
-
-        private fun loadRules(context: Context): List<TriggerRule> {
-            val arr = readJsonArray(context, RULES_FILE)
-            val out = mutableListOf<TriggerRule>()
-            for (i in 0 until arr.length()) {
-                val o = arr.optJSONObject(i) ?: continue
-                out.add(
-                    TriggerRule(
-                        id = o.optLong("id"),
-                        at = o.optLong("at", o.optLong("id")),
-                        pkg = o.optString("pkg"),
-                        activity = o.optString("activity"),
-                        title = o.optString("title", "触发页"),
-                        anchors = anchorsFromJson(o),
-                    ),
-                )
-            }
-            return out
-        }
-
-        private fun saveRules(context: Context, rules: List<TriggerRule>) {
-            val arr = JSONArray()
-            for (r in rules.take(MAX_RULES)) {
-                val anchors = JSONArray()
-                for (a in r.anchors) anchors.put(a)
-                arr.put(
-                    JSONObject()
-                        .put("id", r.id)
-                        .put("at", r.at)
-                        .put("pkg", r.pkg)
-                        .put("activity", r.activity)
-                        .put("title", r.title)
-                        .put("anchors", anchors),
-                )
-            }
-            writeJsonArray(context, RULES_FILE, arr)
         }
 
         private fun signature(pkg: String, activity: String, anchors: List<String>): String {
@@ -398,8 +351,6 @@ open class AutoBillAccessibilityService : AccessibilityService() {
         }
 
         fun getPageSamplesForUi(context: Context): List<Map<String, Any>> {
-            val rules = loadRules(context)
-            val ruleSigs = rules.map { signature(it.pkg, it.activity, it.anchors) }.toSet()
             return loadSamples(context).map { s ->
                 mapOf(
                     "id" to s.id,
@@ -411,7 +362,7 @@ open class AutoBillAccessibilityService : AccessibilityService() {
                     "fullText" to s.fullText,
                     "meta" to s.meta,
                     "anchors" to s.anchors,
-                    "inRules" to ruleSigs.contains(signature(s.pkg, s.activity, s.anchors)),
+                    "inRules" to PageRules.has(context, s.pkg, s.activity, s.anchors),
                 )
             }
         }
@@ -423,71 +374,24 @@ open class AutoBillAccessibilityService : AccessibilityService() {
             }
         }
 
-        fun getTriggerRulesForUi(context: Context): List<Map<String, Any>> {
-            return loadRules(context).map { r ->
-                mapOf(
-                    "id" to r.id,
-                    "at" to r.at,
-                    "pkg" to r.pkg,
-                    "title" to r.title,
-                    "anchors" to r.anchors,
-                )
-            }
-        }
+        fun getTriggerRulesForUi(context: Context): List<Map<String, Any>> = PageRules.forUi(context)
 
         fun addTriggerRuleFromSample(context: Context, sampleId: Long): List<Map<String, Any>> {
-            val sample = loadSamples(context).firstOrNull { it.id == sampleId }
-                ?: return getTriggerRulesForUi(context)
-            val rules = loadRules(context).toMutableList()
-            val sig = signature(sample.pkg, sample.activity, sample.anchors)
-            if (rules.none { signature(it.pkg, it.activity, it.anchors) == sig }) {
+            val s = loadSamples(context).firstOrNull { it.id == sampleId }
+            if (s != null && !PageRules.has(context, s.pkg, s.activity, s.anchors)) {
                 val now = System.currentTimeMillis()
-                rules.add(
-                    0,
-                    TriggerRule(
-                        id = now,
-                        at = now,
-                        pkg = sample.pkg,
-                        activity = sample.activity,
-                        title = sample.title,
-                        anchors = sample.anchors,
-                    ),
+                PageRules.add(
+                    context,
+                    TriggerRule(id = now, at = now, pkg = s.pkg, activity = s.activity, title = s.title, anchors = s.anchors),
+                    s.fullText.split('\n'),
                 )
-                saveRules(context, rules)
             }
             return getTriggerRulesForUi(context)
         }
 
         fun removeTriggerRule(context: Context, ruleId: Long): List<Map<String, Any>> {
-            val rules = loadRules(context).filter { it.id != ruleId }
-            saveRules(context, rules)
+            PageRules.remove(context, ruleId)
             return getTriggerRulesForUi(context)
-        }
-
-        private fun matchCustomTrigger(
-            context: Context,
-            pkg: String,
-            activity: String,
-            compact: String,
-        ): String? {
-            val rules = loadRules(context)
-            for (rule in rules) {
-                if (rule.pkg != pkg) continue
-                val anchors = rule.anchors
-                    .map { it.replace(Regex("\\s+"), "") }
-                    .filter { it.isNotEmpty() }
-                if (anchors.isNotEmpty()) {
-                    val need = minOf(2, anchors.size)
-                    var hit = 0
-                    for (a in anchors) {
-                        if (compact.contains(a)) hit++
-                    }
-                    if (hit >= need) return rule.title
-                } else if (rule.activity.isNotEmpty() && rule.activity == activity) {
-                    return rule.title
-                }
-            }
-            return null
         }
 
         private fun recordPageSample(
@@ -675,20 +579,6 @@ open class AutoBillAccessibilityService : AccessibilityService() {
             "com.chinamworld.bocmbci", // 中国银行
             "com.bankcomm.Bankcomm", // 交通银行
         )
-
-        private val BILL_KEYWORDS = listOf(
-            "支付成功", "付款成功", "交易成功", "付款完成", "支付完成", "扣款成功", "扣费成功",
-            "支付凭证", "付款凭证", "账单详情", "交易详情", "付款详情", "支付详情", "订单详情", "退款详情",
-            "退款成功", "收款成功", "交易单号", "商户单号", "商家订单号", "支付结果", "付款结果",
-            "订单编号", "实付金额", "已支付", "向商家付款", "实付款", "实付", "订单金额", "商品总价",
-            "账单", "交易记录", "收支明细", "消费记录", "付款码", "收银台", "待付款",
-            "订单信息", "确认收货", "查看物流", "原账单", "账单分类",
-            "转账单号", "转账说明", "转账时间", "收款时间", "转账详情", "微信转账",
-            "已存入零钱", "已收款", "待收款", "收款到账",
-            "付款金额", "支付方式", "支付时间", "红包详情", "微信红包", "已领取",
-        )
-
-        private val AMOUNT_REGEX = Regex("[¥￥]|\\d+\\.\\d{2}|金额|元|合计")
     }
 
     private val mainHandler = Handler(Looper.getMainLooper())
@@ -711,7 +601,26 @@ open class AutoBillAccessibilityService : AccessibilityService() {
     private var overlayShowsPanel = false
     private var idleOverlayX: Int? = null
     private var idleOverlayY: Int? = null
+
+    /** 切换窗口之前不再弹、也不再截图认字。「始终显示」和认字的页面用；读得到文字的页面看 [resting]。 */
     private var suppressUntilPageChange = false
+    private val resting = RestingPages()
+
+    /** 最近判断过的一页，和团子是在哪一页弹出来的。 */
+    private var lastPage: SeenPage? = null
+    private var shownPage: SeenPage? = null
+    private var shownPkg = ""
+    private var question: Question? = null
+
+    /** 从下拉开关里截的：叉掉以后不留团子。 */
+    private var byTile = false
+
+    /** 手动截的、本来不会弹的一页，和截图的时间；记好了问一句以后要不要弹。 */
+    private var toLearn: Pair<SeenPage, Long>? = null
+    private var leaveRunnable: Runnable? = null
+    private var hintView: View? = null
+    private val hideHintRunnable = Runnable { hideHint() }
+    private val capturedPages = mutableListOf<SeenPage>()
     private var currentPageActivity = ""
     private var sampleRunnable: Runnable? = null
     private var pendingSamplePkg = ""
@@ -818,6 +727,7 @@ open class AutoBillAccessibilityService : AccessibilityService() {
         ocrScheduleRunnable = null
         ocrInFlight = false
         hideOverlay()
+        hideHint()
         instance = null
         super.onDestroy()
     }
@@ -848,7 +758,7 @@ open class AutoBillAccessibilityService : AccessibilityService() {
 
     /** 正显示着就马上换成新的样子；正在截图确认时不打断。 */
     fun onBubbleLookChanged() {
-        if (overlayView == null || busy) return
+        if (overlayView == null || busy || question != null) return
         hideOverlay()
         showOverlay()
     }
@@ -893,17 +803,57 @@ open class AutoBillAccessibilityService : AccessibilityService() {
     private fun scheduleAutoHide() {
         cancelAutoHide()
         if (busy || overlayView == null) return
-        val seconds = getAutoHideSeconds(this)
-        if (seconds <= 0) return
+        val after = if (question != null) QUESTION_MS else getAutoHideSeconds(this) * 1000L
+        if (after <= 0) return
         val runnable = Runnable {
             autoHideRunnable = null
-            if (!busy && overlayView != null && isCaptureEnabled(this)) {
-                suppressUntilPageChange = true
+            if (!busy && overlayView != null) {
+                if (question == null) rest(listOfNotNull(shownPage), REST_MS)
                 hideOverlay()
             }
         }
         autoHideRunnable = runnable
-        mainHandler.postDelayed(runnable, seconds * 1000L)
+        mainHandler.postDelayed(runnable, after)
+    }
+
+    /** 这几页先不自己弹了。没有单号、分不清是不是同一笔的，只歇一小会儿。 */
+    private fun rest(pages: List<SeenPage>, ms: Long) {
+        suppressUntilPageChange = true
+        for (p in pages) resting.add(p.id, if (p.id.exact) ms else REST_MS, System.currentTimeMillis())
+    }
+
+    private fun activePackage(): String? = try {
+        rootInActiveWindow?.packageName?.toString()
+    } catch (_: Exception) {
+        null
+    }
+
+    private fun watched(pkg: String) = pkg in SUPPORTED_PACKAGES || PageRules.watches(this, pkg)
+
+    /** 团子还在、却收到别的应用的消息：看看是不是已经离开了，离开了就马上收起来。 */
+    private fun checkLeft(tries: Int = 0) {
+        if (overlayView == null || busy || leaveRunnable != null) return
+        val runnable = Runnable {
+            leaveRunnable = null
+            if (overlayView == null || busy) return@Runnable
+            val pkg = activePackage()
+            if (pkg == null) {
+                // 正在切换，等一下再看。
+                if (tries < 2) checkLeft(tries + 1)
+                return@Runnable
+            }
+            // 下拉通知栏不算离开；自己的界面由 onAppVisibleChanged 管。
+            if (pkg == SYSTEM_UI || pkg == packageName) return@Runnable
+            if (pkg == (question?.pkg ?: shownPkg)) return@Runnable
+            val always = isAlwaysShow(this) && pkg in SUPPORTED_PACKAGES
+            if (always && question == null) return@Runnable
+            resting.left()
+            hideOverlay()
+            // 切到了另一个支付应用：那边的消息刚才没理，补看一次。
+            if (!always && watched(pkg)) scheduleEvaluate(pkg)
+        }
+        leaveRunnable = runnable
+        mainHandler.postDelayed(runnable, 250L)
     }
 
     private fun resetAutoHideFromTouch() {
@@ -924,8 +874,8 @@ open class AutoBillAccessibilityService : AccessibilityService() {
             if (overlayView != null) hideOverlay()
             return
         }
-        val pkg = event.packageName?.toString() ?: return
-        if (pkg !in SUPPORTED_PACKAGES) return
+        val pkg = event.packageName?.toString()
+        if (pkg == null || !watched(pkg)) return checkLeft()
 
         // 记录最近一次事件（只记包名/类型/长度，不存屏幕文字）。
         if (pkg != diagLastPackage) {
@@ -954,10 +904,10 @@ open class AutoBillAccessibilityService : AccessibilityService() {
         }
 
         // 采样模式：在支持的 App 里悄悄记录最近打开的页面（只存本机），供用户挑选触发页。
-        if (isSamplingEnabled(this)) {
+        if (isSamplingEnabled(this) && pkg in SUPPORTED_PACKAGES) {
             val eventText = try {
                 val parts = mutableListOf<String>()
-                event.text?.forEach { t -> if (t.toString().isNotBlank()) parts.add(t.toString()) }
+                event.text.forEach { t -> if (t.toString().isNotBlank()) parts.add(t.toString()) }
                 event.contentDescription?.toString()?.takeIf { it.isNotBlank() }?.let { parts.add(it) }
                 parts.joinToString("\n")
             } catch (_: Exception) {
@@ -967,13 +917,17 @@ open class AutoBillAccessibilityService : AccessibilityService() {
         }
 
         // 「始终显示」模式不读页面文字，进入支持的应用就显示悬浮按钮（默认关闭，可在设置里打开）。
-        if (isAlwaysShow(this)) {
+        if (isAlwaysShow(this) && pkg in SUPPORTED_PACKAGES) {
             diagRootNull = false
             diagTextLength = 0
             diagMatchedKeyword = "（始终显示）"
             diagHasMoney = false
-            if (suppressUntilPageChange) return
+            if (suppressUntilPageChange || overlayView != null) return
+            // 已经切走的应用还会发来几条消息，别又弹出来。
+            if (activePackage()?.let { it != pkg } == true) return
             diagShown = true
+            shownPage = null
+            shownPkg = pkg
             showOverlay()
             return
         }
@@ -981,7 +935,8 @@ open class AutoBillAccessibilityService : AccessibilityService() {
         // 悬浮条已经在屏幕上：不用再重复读页面、跑 OCR 了。
         // 悬浮条按「自动收起」或「截屏确认 / 取消」结束后，才重新开始判断。
         if (overlayView != null) {
-            diagShown = true
+            diagShown = question == null
+            if (pkg != (question?.pkg ?: shownPkg)) checkLeft()
             return
         }
 
@@ -989,6 +944,8 @@ open class AutoBillAccessibilityService : AccessibilityService() {
             AccessibilityEvent.TYPE_WINDOW_STATE_CHANGED -> {
                 lastEvaluateAt = System.currentTimeMillis()
                 evaluatePage(pkg)
+                // 切换动画里读到的可能还是上一页；内容不变的页面之后不会再有消息，所以稳定下来再看一次。
+                if (overlayView == null && !isOcrOnly(this)) scheduleEvaluate(pkg)
             }
             AccessibilityEvent.TYPE_WINDOW_CONTENT_CHANGED,
             AccessibilityEvent.TYPE_WINDOWS_CHANGED,
@@ -1248,15 +1205,10 @@ open class AutoBillAccessibilityService : AccessibilityService() {
         val isFirst = ocrFirstRun
         ocrFirstRun = false
         val trimmedOcr = ocrText.trim()
-        val ocrCompact = trimmedOcr.replace(Regex("\\s+"), "")
-        val ocrKeyword = BILL_KEYWORDS.firstOrNull { ocrCompact.contains(it) } ?: ""
-        val ocrHasMoney = AMOUNT_REGEX.containsMatchIn(ocrCompact)
         val merged = mergeTexts(baseText, trimmedOcr)
-        val mergedCompact = merged.replace(Regex("\\s+"), "")
-        val mergedKeyword = BILL_KEYWORDS.firstOrNull { mergedCompact.contains(it) } ?: ""
-        val mergedHasMoney = AMOUNT_REGEX.containsMatchIn(mergedCompact)
-        val matched = mergedKeyword.isNotEmpty() && mergedHasMoney
-        // 页面刚切换时截图可能只拍到过场/加载画面（文字很少且不含关键词+金额），
+        val verdict = BillPage.judge(merged)
+        val matched = verdict.isBill || PageRules.find(this, pkg, activity, BillPage.clean(merged.split('\n'))) != null
+        // 页面刚切换时截图可能只拍到过场/加载画面（文字很少，也不像账单），
         // 这种结果不算数，隔一小段再拍；内容较多但不匹配账单的页面直接缓存，避免反复 OCR。
         val settled = trimmedOcr.isNotEmpty() && (matched || trimmedOcr.length >= OCR_UNSETTLED_MIN_LEN)
         if (!settled) {
@@ -1266,8 +1218,8 @@ open class AutoBillAccessibilityService : AccessibilityService() {
             diagOcrLastError = error.ifEmpty {
                 if (canRetry) "页面未加载完，稍后重试" else if (tooShort) "识别到文字过短" else "未识别到账单信息"
             }
-            diagOcrLastMatched = ocrKeyword
-            diagOcrLastHasMoney = ocrHasMoney
+            diagOcrLastMatched = verdict.reason
+            diagOcrLastHasMoney = verdict.hasAmount
             diagOcrLastTextLength = trimmedOcr.length
             diagOcrLastDelayMs = shotAt - requestAt
             diagOcrLastShotMs = shotAt - requestAt
@@ -1305,8 +1257,8 @@ open class AutoBillAccessibilityService : AccessibilityService() {
         if (settled) {
             diagOcrCount++
             diagOcrLastError = ""
-            diagOcrLastMatched = ocrKeyword
-            diagOcrLastHasMoney = ocrHasMoney
+            diagOcrLastMatched = verdict.reason
+            diagOcrLastHasMoney = verdict.hasAmount
             diagOcrLastDelayMs = shotAt - requestAt
             diagOcrLastShotMs = shotAt - requestAt
             diagOcrLastPrepMs = prepAt - shotAt
@@ -1322,23 +1274,42 @@ open class AutoBillAccessibilityService : AccessibilityService() {
         return
     }
 
+    private fun look(pkg: String, activity: String, text: String): Triple<SeenPage, TriggerRule?, BillPage.Verdict> {
+        val rows = BillPage.clean(text.split('\n'))
+        val rule = PageRules.find(this, pkg, activity, rows)
+        val verdict = BillPage.judge(rows)
+        val expected = rule != null || (pkg in SUPPORTED_PACKAGES && (verdict.isBill || isAlwaysShow(this)))
+        return Triple(SeenPage(pkg, activity, rows, verdict.kind, expected, lastWindowTitles), rule, verdict)
+    }
+
+    /** 现在屏幕上是哪一页。读不到文字的页面，窗口没换过就还是刚才认过的那页。 */
+    private fun currentPage(): SeenPage? {
+        val pkg = activePackage() ?: diagLastPackage
+        if (!isOcrOnly(this)) {
+            val text = readPageText(pkg)
+            if (text.length >= OCR_MAX_TEXT_LENGTH) return look(pkg, currentPageActivity, text).first
+        }
+        return lastPage?.takeIf { it.pkg == pkg && it.activity == currentPageActivity }
+    }
+
     private fun evaluateText(pkg: String, activity: String, text: String): Boolean {
         diagTextLength = maxOf(diagTextLength, text.length)
-        val compact = text.replace(Regex("\\s+"), "")
-        val customTitle = matchCustomTrigger(this, pkg, activity, compact)
-        val keyword = when {
-            customTitle != null -> "自定义：$customTitle"
-            else -> BILL_KEYWORDS.firstOrNull { compact.contains(it) } ?: ""
+        val (page, rule, verdict) = look(pkg, activity, text)
+        lastPage = page
+        diagMatchedKeyword = when {
+            rule == null -> verdict.reason
+            rule.mute -> "不弹：${rule.title}"
+            else -> "自定义：${rule.title}"
         }
-        val hasMoney = AMOUNT_REGEX.containsMatchIn(compact)
-        diagMatchedKeyword = keyword
-        diagHasMoney = hasMoney
-        val show = customTitle != null || (keyword.isNotEmpty() && hasMoney)
-        diagShown = show && !suppressUntilPageChange
-        if (show) {
-            // 自动隐藏后停留在同一页面内容刷新时不再反复弹出，换页/换应用后恢复。
-            if (!suppressUntilPageChange) showOverlay()
-        } else {
+        diagHasMoney = verdict.hasAmount
+        val show = if (rule != null) !rule.mute else page.expected
+        val rests = resting.covers(page.id, System.currentTimeMillis())
+        diagShown = show && !rests
+        if (show && !rests) {
+            shownPage = page
+            shownPkg = pkg
+            showOverlay()
+        } else if (!show && text.length >= OCR_MAX_TEXT_LENGTH) {
             // 已经显示出来的悬浮条换页面不消失，只在自动隐藏/截屏确认后收起。
             suppressUntilPageChange = false
         }
@@ -1398,6 +1369,13 @@ open class AutoBillAccessibilityService : AccessibilityService() {
         maxChars: Int = 7000,
     ): String {
         val sb = StringBuilder()
+        // 滚出屏幕的、藏在别的标签页里的不算；有的页面不标是否可见，看得见的太少时就全都要。
+        val visible = StringBuilder()
+        fun add(text: CharSequence?, shown: Boolean) {
+            if (text.isNullOrBlank()) return
+            sb.append(text).append('\n')
+            if (shown) visible.append(text).append('\n')
+        }
         // 用深度优先并放宽节点/深度上限，WebView 的 DOM 树很深，BFS 容易在浅层就达到节点上限。
         val stack = ArrayDeque<Pair<AccessibilityNodeInfo, Int>>()
         stack.addLast(root to 0)
@@ -1407,11 +1385,12 @@ open class AutoBillAccessibilityService : AccessibilityService() {
             visited++
             if (depth > lastCollectMaxDepth) lastCollectMaxDepth = depth
             try {
-                node.text?.toString()?.takeIf { it.isNotBlank() }?.let { sb.append(it).append('\n') }
-                node.contentDescription?.toString()?.takeIf { it.isNotBlank() }?.let { sb.append(it).append('\n') }
+                val shown = node.isVisibleToUser
+                add(node.text, shown)
+                add(node.contentDescription, shown)
                 if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
                     try {
-                        node.hintText?.toString()?.takeIf { it.isNotBlank() }?.let { sb.append(it).append('\n') }
+                        add(node.hintText, shown)
                     } catch (_: Exception) {
                     }
                 }
@@ -1430,7 +1409,7 @@ open class AutoBillAccessibilityService : AccessibilityService() {
             }
         }
         lastCollectNodes += visited
-        return sb.toString()
+        return (if (visible.length >= OCR_MAX_TEXT_LENGTH) visible else sb).toString()
     }
 
     // ---------------------------------------------------------------------------
@@ -1583,6 +1562,7 @@ open class AutoBillAccessibilityService : AccessibilityService() {
 
     private fun hideOverlay() {
         cancelAutoHide()
+        question = null
         overlayDragged = false
         overlayShowsPanel = false
         idleOverlayX = null
@@ -1605,13 +1585,13 @@ open class AutoBillAccessibilityService : AccessibilityService() {
 
     /** 现在显示的是一长条，不是团子；只有团子的位置才记下来。 */
     private val showsPanel: Boolean
-        get() = captures.isNotEmpty() || job?.expanded == true
+        get() = captures.isNotEmpty() || job?.expanded == true || (job == null && question != null)
 
     private fun buildOverlayView(): View {
         val current = job
         return when {
             captures.isNotEmpty() -> buildCapturePanel()
-            current == null -> buildIdlePill()
+            current == null -> question?.let(::buildQuestion) ?: buildIdlePill()
             current.expanded -> buildJobPill(current)
             else -> buildJobBubble(current)
         }
@@ -1699,6 +1679,58 @@ open class AutoBillAccessibilityService : AccessibilityService() {
         return pill
     }
 
+    private fun ask(q: Question) {
+        question = q
+        showOrRender()
+    }
+
+    private fun buildQuestion(q: Question): View {
+        val card = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            setPadding(dp(12), dp(10), dp(12), dp(12))
+            background = pillBackground(Color.WHITE, 20, THEME_BORDER)
+            elevation = dp(6).toFloat()
+        }
+        val head = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+        }
+        head.addView(dumpling(32), LinearLayout.LayoutParams(dp(32), dp(32)))
+        head.addView(TextView(this).apply {
+            text = q.title
+            textSize = 14f
+            setPadding(dp(8), 0, dp(4), 0)
+            setTextColor(THEME_TEXT)
+            typeface = android.graphics.Typeface.DEFAULT_BOLD
+        })
+        attachDrag(head, clickable = false, onClick = null)
+        card.addView(head)
+        val buttons = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL }
+        fun button(label: String, yes: Boolean) = TextView(this).apply {
+            text = label
+            textSize = 13.5f
+            gravity = Gravity.CENTER
+            minHeight = dp(40)
+            minWidth = dp(96)
+            setPadding(dp(16), 0, dp(16), 0)
+            setTextColor(THEME_ON_PRIMARY)
+            background = pillBackground(if (yes) THEME_PRIMARY else THEME_SURFACE2)
+            setOnClickListener {
+                hideOverlay()
+                q.answer(yes)
+            }
+        }
+        val each = { LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f) }
+        buttons.addView(button(q.no, false), each())
+        buttons.addView(button(q.yes, true), each().apply { marginStart = dp(8) })
+        card.addView(buttons, LinearLayout.LayoutParams(
+            LinearLayout.LayoutParams.MATCH_PARENT,
+            LinearLayout.LayoutParams.WRAP_CONTENT,
+        ).apply { topMargin = dp(10) })
+        popIn(card)
+        return card
+    }
+
     private fun popIn(view: View) {
         view.scaleX = 0.6f
         view.scaleY = 0.6f
@@ -1724,8 +1756,10 @@ open class AutoBillAccessibilityService : AccessibilityService() {
         mainHandler.postDelayed(runnable, after)
     }
 
+    private fun showOrRender() = if (overlayView == null) showOverlay() else renderOverlay()
+
     private fun showJob() {
-        if (appVisible) hideOverlay() else if (overlayView == null) showOverlay() else renderOverlay()
+        if (appVisible) hideOverlay() else showOrRender()
     }
 
     /** App 那边告诉悬浮团子识别到哪一步了；空的是这次不用管了。 */
@@ -1767,9 +1801,49 @@ open class AutoBillAccessibilityService : AccessibilityService() {
 
     private fun dismissJob() {
         setJob(null)
-        suppressUntilPageChange = true
         hideOverlay()
         toast("先留着了，在橙团记账首页可以接着确认")
+    }
+
+    /** 用户把团子拖走了：这一笔先不弹；同一类页面第二次拖走，就问以后还弹不弹。 */
+    private fun dismissIdle() {
+        val shown = shownPage
+        val now = currentPage()
+        rest(listOfNotNull(shown, now), DONE_MS)
+        hideOverlay()
+        if (shown == null) return toast("已隐藏悬浮球，换页后会重新出现")
+        // 已经翻到别的页面才拖走的，说明不了刚才那类页面该不该弹。
+        val labels = if (now != null && now.alike(shown)) PageRules.dismissed(this, shown.pkg, shown.labels) else emptySet()
+        if (labels.isEmpty()) return toast("这一页先不弹了")
+        ask(Question(shown.pkg, "这类页面以后不弹了？", "不弹了", "照常弹") { yes ->
+            PageRules.answered(this, shown.pkg, labels, keep = !yes)
+            if (yes) {
+                PageRules.add(this, TriggerRule.mute(System.currentTimeMillis(), shown.pkg, shown.activity, labels), shown.rows)
+                toast("好，以后不弹了，想改回来去截屏记账的设置里")
+            }
+        })
+    }
+
+    /** 记好了、回到刚才的应用。那一页本来不会弹的话，问一句以后要不要弹。 */
+    fun onSavedAndReturned(tries: Int = 0) {
+        val (page, at) = toLearn ?: return
+        if (busy || tries > 6 || System.currentTimeMillis() - at > LEARN_MS) {
+            toLearn = null
+            return
+        }
+        if (appVisible || activePackage() != page.pkg) {
+            mainHandler.postDelayed({ onSavedAndReturned(tries + 1) }, 400L)
+            return
+        }
+        toLearn = null
+        ask(Question(page.pkg, "下次到这类页面自动弹出？", "自动弹", "不用") { yes ->
+            if (yes) {
+                PageRules.add(this, TriggerRule.show(System.currentTimeMillis(), page.pkg, page.activity, page.labels), page.rows)
+                toast("好，下次到这类页面会弹出来")
+            } else {
+                PageRules.decline(this, page.pkg, page.labels)
+            }
+        })
     }
 
     private fun buildIdlePill(): View {
@@ -1787,7 +1861,10 @@ open class AutoBillAccessibilityService : AccessibilityService() {
             elevation = dp(6).toFloat()
             contentDescription = "图记：截屏记账"
         }
-        attachDrag(bubble, clickable = true) { captureScreen() }
+        attachDrag(bubble, clickable = true) {
+            byTile = false
+            captureScreen()
+        }
         return bubble
     }
 
@@ -1930,9 +2007,12 @@ open class AutoBillAccessibilityService : AccessibilityService() {
                             dismissJob()
                             return@setOnTouchListener true
                         }
-                        suppressUntilPageChange = true
-                        hideOverlay()
-                        toast(if (job == null) "已隐藏悬浮球，换页后会重新出现" else "先藏起来，记好了提醒你")
+                        if (job == null) {
+                            dismissIdle()
+                        } else {
+                            hideOverlay()
+                            toast("先藏起来，记好了提醒你")
+                        }
                         return@setOnTouchListener true
                     }
                     if (!moved && clickable) onClick?.invoke()
@@ -1958,6 +2038,60 @@ open class AutoBillAccessibilityService : AccessibilityService() {
     // 截屏 / 确认 / 取消
     // ---------------------------------------------------------------------------
 
+    /** 下拉快捷开关里点的。等通知栏收完再截，不然截到的是通知栏。 */
+    fun captureFromTile() {
+        if (job?.state == CaptureJob.State.WORKING) return toast("上一笔还在记，稍等")
+        // 上一笔的结果已经在首页的待核对里。
+        if (job != null) {
+            setJob(null)
+            hideOverlay()
+        }
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+            performGlobalAction(GLOBAL_ACTION_DISMISS_NOTIFICATION_SHADE)
+        } else {
+            @Suppress("DEPRECATION")
+            sendBroadcast(Intent(Intent.ACTION_CLOSE_SYSTEM_DIALOGS))
+        }
+        captureWhenShadeCloses(0)
+    }
+
+    private fun captureWhenShadeCloses(tries: Int) {
+        val closed = tries > 0 && activePackage().let { it != null && it != SYSTEM_UI }
+        mainHandler.postDelayed({
+            when {
+                !closed && tries < 15 -> captureWhenShadeCloses(tries + 1)
+                appVisible -> toast("到要记的那一页再点")
+                else -> {
+                    if (question != null) hideOverlay()
+                    byTile = captures.isEmpty() && overlayView == null
+                    captureScreen()
+                }
+            }
+        }, if (closed) 350L else 120L)
+    }
+
+    /** 手动截的这一页本来会不会自己弹；不会的先记着。读不到文字的，返回一个等认完字再用的。 */
+    private fun learnFrom(file: File): ((List<OcrBox>) -> Unit)? {
+        val pkg = activePackage() ?: return null
+        if (pkg == SYSTEM_UI || pkg == packageName || pkg == homePackage()) return null
+        val activity = if (pkg == diagLastPackage) currentPageActivity else ""
+        fun keep(text: String) {
+            // 认字要一会儿，这期间可能已经叉掉了。
+            if (file !in captures && job == null) return
+            val page = look(pkg, activity, text).first
+            if (!page.expected && page.labels.size >= 3 && !PageRules.declined(this, pkg, page.labels)) toLearn = page to System.currentTimeMillis()
+        }
+        val text = if (isOcrOnly(this)) "" else readPageText(pkg)
+        if (text.length < OCR_MAX_TEXT_LENGTH) return { boxes -> keep(boxes.joinToString("\n") { it.text }) }
+        keep(text)
+        return null
+    }
+
+    private fun homePackage(): String? = packageManager.resolveActivity(
+        Intent(Intent.ACTION_MAIN).addCategory(Intent.CATEGORY_HOME),
+        0,
+    )?.activityInfo?.packageName
+
     private fun captureScreen() {
         if (Build.VERSION.SDK_INT < Build.VERSION_CODES.R) {
             toast("截屏记账需要 Android 11 或更高版本")
@@ -1970,12 +2104,13 @@ open class AutoBillAccessibilityService : AccessibilityService() {
             return
         }
         if (captures.size >= MAX_CAPTURES) {
-            toast("最多截 $MAX_CAPTURES 张，先点「确定」上传吧")
+            toast("最多截 $MAX_CAPTURES 张，先点对勾记下来吧")
             return
         }
         captureInFlight = true
         lastCaptureAt = now
         cancelAutoHide()
+        hideHint()
         // 团子会挡住下面的字，先藏起来；等这一帧真的画完再截。
         overlayView?.visibility = View.INVISIBLE
         mainHandler.postDelayed(::takeCapture, HIDE_BEFORE_CAPTURE_MS)
@@ -2016,11 +2151,16 @@ open class AutoBillAccessibilityService : AccessibilityService() {
                             scheduleAutoHide()
                             return
                         }
+                        val first = captures.isEmpty()
+                        // 记过的这一页不用再弹。
+                        currentPage()?.let { capturedPages.add(it) }
                         captures.add(file)
                         // 面板上写着张数，不再弹提示：提示会被拍进下一张。
-                        renderOverlay()
+                        showOrRender()
+                        if (first) toLearn = null
+                        val learn = if (first && byTile) learnFrom(file) else null
                         // 点对勾之前这一两秒先把字认好。
-                        LocalOcr.prepare(this@AutoBillAccessibilityService, file.absolutePath)
+                        LocalOcr.prepare(this@AutoBillAccessibilityService, file.absolutePath) { learn?.invoke(it) }
                     }
 
                     override fun onFailure(errorCode: Int) {
@@ -2086,7 +2226,8 @@ open class AutoBillAccessibilityService : AccessibilityService() {
             return
         }
         captures.clear()
-        suppressUntilPageChange = false
+        rest(capturedPages, DONE_MS)
+        capturedPages.clear()
         submitted = true
         setJob(CaptureJob(CaptureJob.State.WORKING))
         showJob()
@@ -2124,8 +2265,7 @@ open class AutoBillAccessibilityService : AccessibilityService() {
 
     private fun cancelCaptures() {
         clearCaptures()
-        suppressUntilPageChange = false
-        renderOverlay()
+        if (byTile) hideOverlay() else renderOverlay()
     }
 
     private fun clearCaptures() {
@@ -2137,6 +2277,8 @@ open class AutoBillAccessibilityService : AccessibilityService() {
             }
         }
         captures.clear()
+        capturedPages.clear()
+        toLearn = null
     }
 
     private fun cleanupOldCaptures() {
@@ -2156,9 +2298,47 @@ open class AutoBillAccessibilityService : AccessibilityService() {
         }
     }
 
+    /**
+     * 屏幕下方的一句小字。没给通知权限时，系统不让后台的应用弹自带的小字提示，所以自己画；
+     * 画不出来再试系统的。
+     */
     private fun toast(message: String) {
+        hideHint()
+        val view = TextView(this).apply {
+            text = message
+            textSize = 13.5f
+            maxWidth = dp(300)
+            setTextColor(Color.WHITE)
+            setPadding(dp(16), dp(10), dp(16), dp(10))
+            background = pillBackground(THEME_TEXT, 20)
+        }
+        val params = WindowManager.LayoutParams(
+            WindowManager.LayoutParams.WRAP_CONTENT,
+            WindowManager.LayoutParams.WRAP_CONTENT,
+            overlayType(),
+            WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE or WindowManager.LayoutParams.FLAG_NOT_TOUCHABLE,
+            PixelFormat.TRANSLUCENT,
+        ).apply {
+            gravity = Gravity.BOTTOM or Gravity.CENTER_HORIZONTAL
+            y = dp(120)
+            title = "团子提示"
+        }
         try {
+            windowManager.addView(view, params)
+        } catch (_: Exception) {
             Toast.makeText(this, message, Toast.LENGTH_SHORT).show()
+            return
+        }
+        hintView = view
+        mainHandler.postDelayed(hideHintRunnable, if (message.length > 14) 3200L else 2000L)
+    }
+
+    private fun hideHint() {
+        mainHandler.removeCallbacks(hideHintRunnable)
+        val view = hintView ?: return
+        hintView = null
+        try {
+            windowManager.removeView(view)
         } catch (_: Exception) {
         }
     }

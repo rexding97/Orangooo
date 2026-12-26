@@ -283,6 +283,23 @@ void main() {
       expect(site.requests.where((r) => r.startsWith('/download')), hasLength(1));
     });
 
+    test('记着的已经不是最新：点更新时先查一次，直接装最新的；没查到就照原来的下', () async {
+      final news = make();
+      await news.check();
+      now = now.add(const Duration(hours: 3));
+      site.feed = {'latest': {...site.latest('0.6.6'), 'url': 'download/b.apk'}};
+      await news.download();
+      expect(news.step, UpdateStep.ready);
+      expect(info.installed.single, endsWith('orangooo-v0.6.6.apk'));
+      expect(site.requests, ['/app.json', '/app.json', '/download/b.apk']);
+
+      now = now.add(const Duration(hours: 3));
+      site.feed = '坏了';
+      await news.download();
+      expect(news.step, UpdateStep.ready);
+      expect(news.checkError, isEmpty);
+    });
+
     test('断了再点接着下', () async {
       final news = make();
       await news.check();

@@ -135,6 +135,7 @@ class AppNews extends ChangeNotifier {
   static const _updatedKey = 'app_news_updated_to_v1';
   static const _nextPackageKey = 'app_news_next_package_v1';
   static const _interval = Duration(hours: 20);
+  static const _staleAfter = Duration(minutes: 10);
 
   final SharedPreferences prefs;
   final AppInfoService info;
@@ -348,13 +349,20 @@ class AppNews extends ChangeNotifier {
 
   /// 下载新版本，核对后打开安装界面。下到一半断了，再点会接着下。
   Future<void> download() async {
-    final release = newer;
+    var release = newer;
     if (release == null || !release.hasPackage || step == UpdateStep.downloading) return;
     if (step == UpdateStep.newAppInstalled) return;
     progress = 0;
     _go(UpdateStep.downloading);
     final client = _downloading = HttpClient()..connectionTimeout = const Duration(seconds: 15);
     try {
+      // 一天才自动查一次，记着的可能已经不是最新的：先问一声，直接下最新的。没问到就照原来的下。
+      final last = checkedAt;
+      if (last == null || _now().difference(last).abs() > _staleAfter) {
+        await check(quiet: true);
+        if (_downloading != client) return;
+        if (newer case final latest? when latest.hasPackage) release = latest;
+      }
       final dir = await _folder();
       final file = File(p.join(dir.path, 'orangooo-v${release.version}.apk'));
       if (!await _intact(file, release)) {

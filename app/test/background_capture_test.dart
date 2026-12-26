@@ -117,7 +117,15 @@ void main() {
     messenger.setMockMethodCallHandler(channel, null);
     container.dispose();
     await db.close();
-    await tmp.delete(recursive: true);
+    // 后台可能还在往里写草稿，删不干净就再删一次。
+    for (var i = 0; tmp.existsSync(); i++) {
+      try {
+        await tmp.delete(recursive: true);
+      } on FileSystemException {
+        if (i == 20) rethrow;
+        await Future<void>.delayed(const Duration(milliseconds: 50));
+      }
+    }
   }
 
   Future<void> until(bool Function() done) async {

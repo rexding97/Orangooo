@@ -1098,8 +1098,55 @@ void main() {
     await _settle(tester);
     await tester.tap(find.byKey(const ValueKey('assistant-send')));
     await _waitIdle(tester, h);
-    expect(find.textContaining('我先按「微信支付账单」的格式整理好了'), findsOneWidget);
+    expect(find.textContaining('已经按「微信支付账单」的格式整理好'), findsOneWidget);
+    expect(find.textContaining('先别导入'), findsOneWidget);
     expect(find.text('导入 1 笔账单'), findsOneWidget);
+    expect(find.textContaining('→'), findsNothing, reason: '说明不是改动，不画箭头');
+
+    // 导入以后，「先别导入」这句就不对了。
+    final id = h.container.read(assistantProvider).last.id;
+    await tester.ensureVisible(find.byKey(ValueKey('assistant-action-$id-preset-confirm')));
+    await tester.tap(find.byKey(ValueKey('assistant-action-$id-preset-confirm')));
+    await _settle(tester);
+    expect(find.text('已导入 1 笔'), findsOneWidget);
+    expect(find.textContaining('先别导入'), findsNothing);
+  });
+
+  testWidgets('AI 整理文件时原地打转：一直看得到最近的报告，几次没进展就直接给用户确认', (tester) async {
+    final h = await _pumpAiApp(tester, demoImages: const [1], response: const AiRecognizeResponse(images: [], drafts: [], unassignedImageIndexes: []));
+    final path = '${h.tmpDir.path}/import';
+    File(path).writeAsStringSync(
+      '交易时间,交易类型,交易对方,商品,收/支,金额(元),支付方式,当前状态,交易单号,商户单号,备注\n'
+      '2026-11-07 12:00:00,商户消费,示例咖啡,拿铁,支出,¥19.90,零钱,支付成功,3,3,/',
+    );
+    _filePicker.next = (name: '微信.csv', path: path);
+    final api = _ScriptedAgentApi([
+      for (var i = 0; i < 24; i++)
+        {
+          'reply': '正在分类',
+          'actions': [
+            {'id': 'r$i', 'name': 'import.run', 'arguments': {'file': 'f1', 'code': 'draft[0].category = "餐饮/奶茶";'}},
+          ],
+        },
+    ]);
+    _assistantFactory.api = api;
+    await _openAssistant(tester);
+    await tester.tap(find.byKey(const ValueKey('assistant-attach')));
+    await _settle(tester);
+    await tester.tap(find.byKey(const ValueKey('assistant-send')));
+    await _waitIdle(tester, h);
+
+    expect(api.bodies, hasLength(5), reason: '改好一次，再重复四次就停');
+    for (final body in api.bodies) {
+      final reports = [
+        for (final o in body['observations'] as List)
+          if (((o as Map)['data'] as Map?)?['report'] case final Map r) r,
+      ];
+      expect(reports, hasLength(1), reason: '只带最近一份报告，但不能一份都没有');
+    }
+    expect(find.text('导入 1 笔账单'), findsOneWidget);
+    expect(find.textContaining('整理好了，核对一下再导入'), findsOneWidget);
+    expect(find.textContaining('没分类'), findsNothing);
   });
 
   testWidgets('AI 助手：可以停止；写动作出错时把原因告诉模型再试', (tester) async {

@@ -76,6 +76,17 @@ void main() {
     }
   });
 
+  test('步骤多了以后，助手看得到第一条和刚做完的，中间的省掉', () {
+    String prompt(int n) => buildAssistantPrompt(
+      context,
+      const [{'role': 'user', 'content': '帮我导入'}],
+      [for (var i = 1; i <= n; i++) {'action': 'import.run', 'done': '第$i步'}],
+    );
+    List<int> steps(int n) => [for (final m in RegExp(r'第(\d+)步').allMatches(prompt(n))) int.parse(m[1]!)];
+    expect(steps(16), [for (var i = 1; i <= 16; i++) i]);
+    expect(steps(20), [1, for (var i = 6; i <= 20; i++) i]);
+  });
+
   test('识别结果的检查和样本一致', () {
     for (final c in (golden['validate'] as List).cast<Map<String, dynamic>>()) {
       final got = validateRecognizeOutput(

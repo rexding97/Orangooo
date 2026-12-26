@@ -12,8 +12,11 @@ import 'dart:io';
 
 import 'package:chengtuan_ledger/ai/agent_actions.dart';
 import 'package:chengtuan_ledger/ai/ai_context_builder.dart';
+import 'package:chengtuan_ledger/ai/ai_server.dart';
 import 'package:chengtuan_ledger/ai/assistant_api.dart';
 import 'package:chengtuan_ledger/ai/assistant_app.dart';
+import 'package:chengtuan_ledger/ai/assistant_controller.dart';
+import 'package:chengtuan_ledger/ai/import/import_file.dart';
 import 'package:chengtuan_ledger/core/services/app_info_service.dart';
 import 'package:chengtuan_ledger/core/services/app_news.dart';
 import 'package:chengtuan_ledger/core/services/screenshot_capture_service.dart';
@@ -286,6 +289,40 @@ void main() {
     }, skip: skip, timeout: const Timeout(Duration(minutes: 3)));
   });
 
+  // 走 App 里真正的对话流程（步数、报告怎么带、打转怎么停都在里面）。
+  test('导入微信账单：几步就整理好，多数分好类', () async {
+    final prefs = await SharedPreferences.getInstance();
+    final dir = await Directory.systemTemp.createTemp('real_ai_import_');
+    addTearDown(() => dir.delete(recursive: true));
+    final api = _Counting(HttpAssistantApi(baseUrl: _url, token: _token));
+    final container = ProviderContainer(
+      overrides: [
+        sharedPreferencesProvider.overrideWithValue(prefs),
+        appDatabaseProvider.overrideWithValue(db),
+        mediaStoreProvider.overrideWithValue(MediaStore(dir)),
+        aiServerProvider.overrideWithValue(_AnyServer()),
+        assistantApiFactoryProvider.overrideWithValue(_OneApi(api)),
+      ],
+    );
+    addTearDown(container.dispose);
+    final chat = container.read(assistantProvider.notifier);
+    await chat.send(
+      '',
+      file: await openImportFile(
+        (File('${dir.path}/a.csv')..writeAsStringSync(_wechat())).path,
+        name: '微信支付账单流水文件.csv',
+      ),
+    );
+    final reply = container.read(assistantProvider).last;
+    final file = chat.fileById('f${container.read(assistantProvider).first.id}')!;
+    // ignore: avoid_print
+    print('问了 ${api.count} 次；${file.ready.length} 笔，没分类 ${file.ready.where((b) => b.categoryId == null).length} 笔\n'
+        '${reply.text}\n${[for (final a in reply.actions) ...[a.preview.summary, for (final d in a.preview.diff) '${d.label} ${d.after}']].join('\n')}');
+    expect(reply.actions.last.action.name, 'import.preview');
+    expect(api.count, lessThan(12));
+    expect(file.ready.where((b) => b.categoryId == null).length, lessThan(file.ready.length ~/ 3));
+  }, skip: skip, timeout: const Timeout(Duration(minutes: 3)));
+
   test('新版本改了什么、公告、直接更新', () async {
     final prefs = await SharedPreferences.getInstance();
     final dir = await Directory.systemTemp.createTemp('chengtuan_real_news_');
@@ -346,4 +383,68 @@ class _Icons extends AppInfoService {
   Future<LauncherIcon?> launcherIcon() async => now;
   @override
   Future<LauncherIcon?> setLauncherIcon(LauncherIcon icon) async => now = icon;
+}
+
+class _AnyServer implements AiServer {
+  @override
+  Future<({String baseUrl, String token})> open() async => (baseUrl: _url, token: _token);
+
+  @override
+  dynamic noSuchMethod(Invocation invocation) => super.noSuchMethod(invocation);
+}
+
+class _OneApi implements AssistantApiFactory {
+  _OneApi(this.api);
+  final AssistantApi api;
+
+  @override
+  AssistantApi create({required String baseUrl, required String token}) => api;
+}
+
+class _Counting implements AssistantApi, AgentAssistantApi {
+  _Counting(this.inner);
+  final HttpAssistantApi inner;
+  int count = 0;
+
+  @override
+  Future<AgentTurn> agent(Map<String, dynamic> body) async {
+    count++;
+    final turn = await inner.agent(body);
+    // ignore: avoid_print
+    print('第 $count 次：${turn.reply}｜${[for (final a in turn.actions) '${a.name} ${'${a.arguments['code'] ?? ''}'.length} 字'].join('、')}');
+    return turn;
+  }
+
+  @override
+  Future<AssistantReply> chat(Map<String, dynamic> body) => inner.chat(body);
+
+  @override
+  void close() => inner.close();
+}
+
+/// 编的微信流水：说明、表头、70 多行，有转账给人、退款、提现。
+String _wechat() {
+  const shops = [
+    ('橙子早餐铺', '豆浆油条', 850), ('街角咖啡', '热拿铁', 1990), ('地铁出行', '乘车', 400), ('团子超市', '日用百货', 6320),
+    ('滴滴出行', '快车', 2380), ('美团', '黄焖鸡米饭', 2650), ('中国移动', '话费充值', 5000), ('拼多多平台商户', '收纳盒', 1590),
+    ('盒马', '水果蔬菜', 7840), ('橙子', '/', 20000), ('万达影城', '电影票', 7800), ('益丰大药房', '感冒药', 3250),
+    ('蜜雪冰城', '柠檬水', 400), ('某某科技有限公司', '会员', 2500),
+  ];
+  final out = StringBuffer('微信支付账单明细\n微信昵称：[团子]\n\n----------------------微信支付账单明细列表--------------------\n'
+      '交易时间,交易类型,交易对方,商品,收/支,金额(元),支付方式,当前状态,交易单号,商户单号,备注\n');
+  String yuan(int cents) => '¥${(cents / 100).toStringAsFixed(2)}';
+  for (var i = 0; i < 71; i++) {
+    final (shop, goods, cents) = shops[i % shops.length];
+    final time = '2026-12-${(24 - i ~/ 3).toString().padLeft(2, '0')} ${(8 + i % 12).toString().padLeft(2, '0')}:1${i % 10}:00';
+    final amount = cents + i * 10;
+    final person = goods == '/';
+    out.writeln('$time,${person ? '转账' : '商户消费'},$shop,$goods,支出,${yuan(amount)},零钱,'
+        '${i == 7 ? '已退款(${yuan(amount)})' : (person ? '对方已收钱' : '支付成功')},$i,$i,/');
+    if (i == 7) out.writeln('$time,拼多多平台商户-退款,$shop,$goods,收入,${yuan(amount)},/,已全额退款,r$i,r$i,/');
+  }
+  for (var i = 0; i < 4; i++) {
+    out.writeln('2026-12-02 09:0$i:00,淘宝-退款,早前的店$i,/,收入,${yuan(1200 + i)},/,已全额退款,x$i,x$i,/');
+  }
+  out.writeln('2026-12-01 09:00:00,二维码收款,橙子,/,收入,¥300.00,零钱,已收钱,y,y,/');
+  return '$out';
 }

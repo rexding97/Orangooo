@@ -1390,10 +1390,10 @@ class AgentActionExecutor {
         '来自「${file.file.name}」',
       ].join(' · '),
       diff: [
-        if (repeated > 0) AgentDiffLine('重复', '$repeated 笔', '账本里已经有，默认不导入'),
-        for (final r in reasons.take(5)) AgentDiffLine('跳过', '${r.value} 笔', r.key),
-        if (unclear > 0) AgentDiffLine('核对', '$unclear 笔', '金额和原表对不上，请在预览里看一眼'),
-        if (bare > 0) AgentDiffLine('没分类', '$bare 笔', '导入后再补，或在预览里选'),
+        if (repeated > 0) AgentDiffLine('重复 $repeated 笔', '', '账本里已经有，默认不导入'),
+        for (final r in reasons.take(5)) AgentDiffLine('跳过 ${r.value} 笔', '', r.key),
+        if (unclear > 0) AgentDiffLine('核对 $unclear 笔', '', '金额和原表对不上，请在预览里看一眼'),
+        if (bare > 0) AgentDiffLine('没分类 $bare 笔', '', '导入后再补，或在预览里选'),
       ],
       normalized: const {},
     );

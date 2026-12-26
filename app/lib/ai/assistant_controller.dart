@@ -457,35 +457,60 @@ class AssistantController extends Notifier<List<AssistantMessage>> {
     }
   }
 
+  static const _importLater = '想让 AI 接着整理，先别导入，过会儿发一句「继续」。';
+
   /// AI 用不了，但文件是认得的格式：底稿已经打好，照样可以预览导入。
   Future<bool> _offerPreset(AssistantMessage reply, AiImportException e) async {
     final file = _files.values.where((f) => !f.committed).lastOrNull;
     if (file == null) return false;
     if (file.report.isEmpty) await file.open();
     if (file.preset.isEmpty) return false;
+    return _offerImport(
+      reply,
+      file,
+      'AI 没能答完（${e.message}）。账单已经按「${file.preset}」的格式整理好，可以直接导入。$_importLater',
+    );
+  }
+
+  /// 不再问 AI，把整理到现在的草稿直接拿出来确认；草稿还不能导入时返回 false。
+  Future<bool> _offerImport(AssistantMessage reply, ImportWorkspace file, String text) async {
+    final AssistantAction card;
     try {
-      reply.actions = [
-        AssistantAction(
-          await _executor(reply).prepare(
-            AgentAction(
-              id: 'preset',
-              name: 'import.preview',
-              risk: agentActionRisk('import.preview'),
-              arguments: {'file': file.id},
-            ),
+      card = AssistantAction(
+        await _executor(reply).prepare(
+          AgentAction(
+            id: 'preset',
+            name: 'import.preview',
+            risk: agentActionRisk('import.preview'),
+            arguments: {'file': file.id},
           ),
         ),
-      ];
+      );
     } on AgentActionException {
       return false;
     }
     _retireImportCards(reply);
     reply
-      ..text = 'AI 暂时用不了（${e.message}）。我先按「${file.preset}」的格式整理好了，分类和账户可能要自己补；也可以等会儿再发一句「继续」。'
-      ..rawText = reply.text
+      ..actions = [...reply.actions, card]
+      ..text = text
+      ..rawText = text
       ..status = AssistantMsgStatus.done;
     _touch();
     return true;
+  }
+
+  /// AI 在同一处打转：别再花次数问，整理到哪儿就从哪儿确认，还差什么就直说。
+  Future<void> _giveUpImport(AssistantMessage reply, ImportWorkspace file) async {
+    if (await _offerImport(reply, file, '整理好了，核对一下再导入。要改的地方直接告诉我。')) return;
+    final problems = (file.report['problems'] as Map?)?.keys.join('；') ?? '';
+    final text = problems.isEmpty
+        ? '这份文件我没看懂。说说每一列是什么意思，我再试一次。'
+        : '这份文件还有几处没弄明白：$problems。告诉我怎么处理，我接着整理。';
+    reply
+      ..text = text
+      ..rawText = text
+      ..status = AssistantMsgStatus.done;
+    _touch();
   }
 
   /// 多步账本 Agent 循环：只读动作本地执行并回传 observations；写动作生成确认卡停止。
@@ -513,6 +538,8 @@ class AssistantController extends Notifier<List<AssistantMessage>> {
       if (stale()) return;
     }
     final asked = <String>{};
+    final printed = <String>{};
+    var stuck = 0;
     final suggestions = <String>[];
     var lastReply = '';
     var writeFailures = 0;
@@ -652,6 +679,7 @@ class AssistantController extends Notifier<List<AssistantMessage>> {
       }
 
       if (reads.isNotEmpty) {
+        final before = observations.length;
         for (final action in reads.take(2)) {
           reply.pendingHint = action.summary.isNotEmpty
               ? '${action.summary}…'
@@ -662,7 +690,9 @@ class AssistantController extends Notifier<List<AssistantMessage>> {
           if (!asked.add('${action.name}${jsonEncode(action.arguments)}')) {
             observations.add({
               'action': action.name,
-              'error': '这个查询刚刚查过了，结果在前面；请直接回答，或者换条件',
+              'error': action.name == 'import.run'
+                  ? '这段程序刚跑过，再跑也一样。最近一份 report 就是草稿现在的样子：没有 problems 就用 import.preview，分不出类的留空'
+                  : '这个查询刚刚查过了，结果在前面；请直接回答，或者换条件',
             });
             continue;
           }
@@ -686,9 +716,21 @@ class AssistantController extends Notifier<List<AssistantMessage>> {
           }
         }
         if (stale()) return;
-        // 步骤多了以后，前面几次的明细不再重复发，只留合计。
-        for (var i = 0; i < observations.length - 2; i++) {
-          _dropBillDetails(observations[i]);
+        if (files.isNotEmpty) {
+          final news = observations.skip(before).any((o) {
+            if (o['action'] != 'import.run') return o['error'] == null;
+            final data = o['data'];
+            return data is Map &&
+                (data.containsKey('report') || (data['printed'] is String && printed.add(data['printed'] as String)));
+          });
+          stuck = news ? 0 : stuck + 1;
+          if (stuck >= 4) return _giveUpImport(reply, files.last);
+        }
+        // 步骤多了以后，前面几次的明细不再重复发，只留合计；文件的检查报告留最近一份。
+        final report = observations.lastIndexWhere((o) => o['data'] is Map && (o['data'] as Map).containsKey('report'));
+        for (var i = 0; i < observations.length; i++) {
+          if (observations[i]['data'] case final Map data when i < report) data.remove('report');
+          if (i < observations.length - 2) _dropBillDetails(observations[i]);
         }
         reply.pendingHint = '正在整理结果…';
         continue;
@@ -699,6 +741,7 @@ class AssistantController extends Notifier<List<AssistantMessage>> {
       return;
     }
     if (stale()) return;
+    if (files.isNotEmpty) return _giveUpImport(reply, files.last);
     await finish(lastReply.isNotEmpty ? lastReply : '这个操作有点复杂，可以换个说法再试试。');
   }
 
@@ -747,7 +790,6 @@ class AssistantController extends Notifier<List<AssistantMessage>> {
     final data = observation['data'];
     if (data is! Map) return;
     if (observation['action'] == 'import.run') {
-      data.remove('report');
       final printed = data['printed'];
       if (printed is String && printed.length > 600) data['printed'] = '${printed.substring(0, 600)}…（略）';
       return;
@@ -916,6 +958,9 @@ class AssistantController extends Notifier<List<AssistantMessage>> {
         ..status = AgentCardStatus.done
         ..undo = exec.undo
         ..resultText = exec.cardSummary;
+      if (msg.text.endsWith(_importLater)) {
+        msg.text = msg.rawText = msg.text.substring(0, msg.text.length - _importLater.length);
+      }
       _touch();
     } on AgentActionException catch (e) {
       if (card.logId != null) {

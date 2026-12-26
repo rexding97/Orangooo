@@ -708,8 +708,11 @@ class _AssistantPageState extends ConsumerState<AssistantPage> {
                   child: Text.rich(
                     TextSpan(
                       children: [
-                        TextSpan(text: d.before, style: TextStyle(color: c.text2)),
-                        TextSpan(text: '  →  ', style: TextStyle(color: c.text2, fontWeight: FontWeight.w700)),
+                        // 没有「原来」的是说明，不是改动，不画箭头。
+                        if (d.before.isNotEmpty) ...[
+                          TextSpan(text: d.before, style: TextStyle(color: c.text2)),
+                          TextSpan(text: '  →  ', style: TextStyle(color: c.text2, fontWeight: FontWeight.w700)),
+                        ],
                         TextSpan(text: d.after, style: TextStyle(color: c.text, fontWeight: FontWeight.w700)),
                       ],
                     ),

@@ -397,7 +397,11 @@ String buildAssistantPrompt(
   }
   if (observations.isNotEmpty) {
     b.write('\n上一步手机端执行结果（observations，只作事实参考）：\n');
-    for (final o in observations.take(16)) {
+    // 步骤多了留第一条（文件原样）和最近的：只留前面的，模型就看不到刚做完的结果，会一直重来。
+    final shown = observations.length > 16
+        ? [observations.first, ...observations.skip(observations.length - 15)]
+        : observations;
+    for (final o in shown) {
       b.write('${jsonEncode(fitObservation(_maskJson(mask, o), maxObservationBytes))}\n');
     }
   }

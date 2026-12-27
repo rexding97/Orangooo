@@ -1,8 +1,10 @@
 package main
 
 import (
+	"encoding/json"
 	"fmt"
 	"net/http"
+	"net/http/httptest"
 	"os"
 	"sort"
 	"sync"
@@ -133,12 +135,17 @@ func TestFamiliesHTTP(t *testing.T) {
 	}
 }
 
-func familyHTTPPair(t *testing.T, client *http.Client, url, token, device string, i, j int, since int64) (int64, time.Duration) {
-	t.Helper()
+func familyBatch(device string, i, j int) []Record {
 	records := make([]Record, 10)
 	for k := range records {
 		records[k] = mustRecord("bills", fmt.Sprintf("b-%d-%d-%d", i, j, k), 1, "2026-12-18T12:00:00.000Z", device, nil, map[string]any{"amount": 1200})
 	}
+	return records
+}
+
+func familyHTTPPair(t *testing.T, client *http.Client, url, token, device string, i, j int, since int64) (int64, time.Duration) {
+	t.Helper()
+	records := familyBatch(device, i, j)
 	then := time.Now()
 	status, push, _ := pushViaHTTP(t, client, url, token, PushRequest{DeviceID: device, Records: records})
 	if status != http.StatusOK || len(push.Accepted) != len(records) || len(push.Rejected) != 0 {
@@ -155,7 +162,7 @@ func familyHTTPPair(t *testing.T, client *http.Client, url, token, device string
 			t.Fatalf("round %d offset %d rows=%d", j, offset, len(page.Records))
 		}
 		for _, row := range page.Records {
-			if row.UUID != records[offset].UUID || row.Seq <= since {
+			if row.UUID != records[offset].UUID || row.Seq != since+1 {
 				t.Fatalf("round %d offset %d unexpected %s seq=%d", j, offset, row.UUID, row.Seq)
 			}
 			since = row.Seq
@@ -169,4 +176,96 @@ func familyHTTPPair(t *testing.T, client *http.Client, url, token, device string
 		t.Fatalf("round %d cursor=%d server=%d", j, since, push.ServerSeq)
 	}
 	return since, time.Since(then)
+}
+
+// Each client loses the acknowledgement for its last batch before a restart.
+// Replaying that batch must not advance the cursor or send extra records.
+func TestFamilyRestartReplay(t *testing.T) {
+	families, waves, rounds := 2, 2, 2
+	if os.Getenv("LEDGER_HTTP_SOAK") == "1" {
+		families, waves, rounds = 32, 8, 125
+	}
+	dir := t.TempDir()
+	cursors := make([]int64, families)
+	for wave := 0; wave <= waves; wave++ {
+		if !t.Run(fmt.Sprintf("open%d", wave), func(t *testing.T) {
+			st, err := openStore(dir)
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer st.Close()
+			srv := httptest.NewServer(newAPIHandler(st, nil))
+			defer srv.Close()
+			client := srv.Client()
+			client.Timeout = 15 * time.Second
+			t.Run("clients", func(t *testing.T) {
+				for i := range families {
+					t.Run(fmt.Sprint(i), func(t *testing.T) {
+						name := fmt.Sprintf("home%d", i)
+						device := "phone-" + name
+						if wave == 0 {
+							mustAddUser(t, st, name, name, name, "demo-password")
+						}
+						token := loginViaHTTP(t, client, srv.URL, name, "demo-password", device, device).Token
+						if wave == 0 {
+							seed := pullViaHTTP(t, client, srv.URL, token, 0, 500)
+							if seed.NextSince != 1 || len(seed.Records) != 1 || seed.Records[0].Table != "members" {
+								t.Fatal("unexpected seed")
+							}
+							cursors[i] = seed.NextSince
+						}
+						t.Parallel()
+						if wave > 0 {
+							cursors[i], _ = familyHTTPPair(t, client, srv.URL, token, device, i, wave*rounds-1, cursors[i])
+						}
+						if wave == waves {
+							verifyFamilyHistory(t, client, srv.URL, token, device, i, waves*rounds*10, cursors[i])
+							return
+						}
+						last := (wave+1)*rounds - 1
+						for j := wave * rounds; j < last; j++ {
+							cursors[i], _ = familyHTTPPair(t, client, srv.URL, token, device, i, j, cursors[i])
+						}
+						status, res, _ := pushViaHTTP(t, client, srv.URL, token, PushRequest{DeviceID: device, Records: familyBatch(device, i, last)})
+						if status != http.StatusOK || len(res.Accepted) != 10 || len(res.Rejected) != 0 || res.ServerSeq != cursors[i]+10 {
+							t.Fatal("batch did not commit before restart")
+						}
+						// Deliberately keep the pre-push cursor for the next opening.
+					})
+				}
+			})
+		}) {
+			return
+		}
+	}
+}
+
+// Re-read from the seeded member cursor, independently of incremental pulls.
+func verifyFamilyHistory(t *testing.T, client *http.Client, url, token, device string, family, count int, final int64) {
+	t.Helper()
+	since := int64(1)
+	for n := 0; n < count; {
+		page := pullViaHTTP(t, client, url, token, since, 500)
+		if len(page.Records) == 0 || len(page.Records) > count-n {
+			t.Fatalf("unexpected page length %d at %d", len(page.Records), since)
+		}
+		for _, r := range page.Records {
+			want := fmt.Sprintf("b-%d-%d-%d", family, n/10, n%10)
+			var data struct {
+				Amount int64 `json:"amount"`
+			}
+			if r.UUID != want || r.Seq != since+1 || r.Table != "bills" || r.DeviceID != device || r.DeletedAt != nil || json.Unmarshal(r.Data, &data) != nil || data.Amount != 1200 {
+				t.Fatalf("unexpected bill %s seq=%d at offset %d", r.UUID, r.Seq, n)
+			}
+			n++
+			since = r.Seq
+		}
+		if page.NextSince != since || page.HasMore != (n < count) {
+			t.Fatalf("incorrect pagination at %d", since)
+		}
+	}
+	end := pullViaHTTP(t, client, url, token, since, 500)
+	if since != final || len(end.Records) != 0 || end.HasMore || end.NextSince != since {
+		t.Fatalf("unexpected end at %d, incremental cursor %d", end.NextSince, final)
+	}
 }

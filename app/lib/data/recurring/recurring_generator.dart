@@ -82,6 +82,17 @@ class RecurringGenerator {
         final start = dateOnly(rule.startDate);
         final end = rule.endDate == null ? null : dateOnly(rule.endDate!);
 
+        // 只读索引中的有效期次，避免为已有账单重复计算 UUID 和加载整行。
+        // 空缺仍走下方的 UUID、软删除和直连删除记录检查。
+        final bills = db.bills;
+        final active = await (db.selectOnly(bills)
+              ..addColumns([bills.recurringOccurrence])
+              ..where(bills.recurringRuleId.equals(rule.id) &
+                  bills.deletedAt.isNull() &
+                  bills.recurringOccurrence.isNotNull()))
+            .get();
+        final covered = {for (final row in active) row.read(bills.recurringOccurrence)};
+        final last = rule.lastOccurrence?.trim() ?? '';
         final due = <_DueOccurrence>[];
         // 上限保护：每天一期的规则也覆盖 270 年。
         for (var index = 0; index < 100000; index++) {
@@ -95,7 +106,7 @@ class RecurringGenerator {
           if (end != null && occ.isAfter(end)) break;
           final key = occurrenceDateKey(occ);
           // last_occurrence 只是优化：它之前的期次不再重复扫描。
-          final last = rule.lastOccurrence?.trim() ?? '';
+          if (covered.contains(key)) continue;
           if (last.isNotEmpty && key.compareTo(last) <= 0) continue;
           due.add(_DueOccurrence(key, occ, recurringBillUuid(rule.uuid, key)));
         }

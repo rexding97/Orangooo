@@ -231,6 +231,28 @@ void main() {
     expect(await active.select(active.bills).get(), hasLength(3));
   });
 
+  test('P13 补历史空缺时保留已软删期次', () async {
+    final ledger = (await db.select(db.ledgers).get()).single;
+    await RecurringRepository(db).createRule(
+      ledgerId: ledger.id,
+      frequency: RecurringFrequency.daily,
+      startDate: DateTime(2024, 2, 28),
+      type: BillType.expense,
+      amountCents: 100,
+    );
+    final generator = RecurringGenerator(db);
+    final now = DateTime(2024, 3, 2);
+    await generator.generateDue(now: now);
+    await db.customStatement("DELETE FROM bills WHERE recurring_occurrence='2024-02-29'");
+    await db.customStatement("UPDATE bills SET deleted_at=1 WHERE recurring_occurrence='2024-03-01'");
+    expect((await generator.generateDue(now: now)).generatedCount, 1);
+    final rows = await db.select(db.bills).get();
+    expect(rows, hasLength(4));
+    expect(rows.singleWhere((b) => b.recurringOccurrence == '2024-02-29').deletedAt, isNull);
+    expect(rows.singleWhere((b) => b.recurringOccurrence == '2024-03-01').deletedAt, isNotNull);
+    expect((await generator.generateDue(now: now)).generatedCount, 0);
+  });
+
   test('P13 日规则已全部生成后重复补账', () async {
     final ledger = (await db.select(db.ledgers).get()).single;
     final start = DateTime(2015, 1, 1);

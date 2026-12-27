@@ -212,6 +212,7 @@ class CloudImagesResult {
 
   /// 网盘上没有原图（备份时那部手机也只有缩略图）。
   int missing = 0;
+  int missingThumbs = 0;
   int damaged = 0;
 }
 
@@ -496,6 +497,14 @@ class CloudBackup {
 
   static final _snapshot = RegExp(r'^(\d{6})(\d{2})-\d{6}\.ogb$');
 
+  /// 快照名记录 UTC 时间，供恢复页按设备本地时间展示。
+  static DateTime? snapshotLocalTime(String name) {
+    if (!_snapshot.hasMatch(name)) return null;
+    final utc = DateTime.tryParse('${name.substring(0, 8)}T${name.substring(9, 15)}Z');
+    if (utc == null || snapshotName(utc) != name) return null;
+    return utc.toLocal();
+  }
+
   /// 该删的旧备份：留最近 [keepDays] 天每天最后一份，再加每个月最后一份。别的文件不碰。
   static List<String> expired(List<String> names) {
     final ours = names.where(_snapshot.hasMatch).toList()..sort();
@@ -560,7 +569,7 @@ class CloudBackup {
     await zip.close();
   }
 
-  /// 给恢复出来的账本补图片：先补缩略图，再补原图。已经有的跳过，断了可以接着来。
+  /// 给恢复出来的账本补图片：先补缩略图，再补原图。跳过已核对的文件，断了可以接着来。
   Future<CloudImagesResult> restoreImages({
     required AppDatabase db,
     required MediaStore mediaStore,
@@ -571,7 +580,13 @@ class CloudBackup {
 
     /// 取不到返回 false。
     Future<bool> fetch(String kind, String sha, File target, {bool verify = false}) async {
-      if (await target.exists()) return true;
+      if (verify) {
+        if (await MediaStore.hasDigest(target, sha)) return true;
+      } else {
+        // 缩略图沿用原图的编号，没有独立摘要，只能排除空文件。
+        final stat = await target.stat();
+        if (stat.type == FileSystemEntityType.file && stat.size > 0) return true;
+      }
       final name = key.name(kind, sha);
       final sealed = await dav.get('$root/blobs/$kind/${name.substring(0, 2)}/$name.ogb');
       if (sealed == null) return false;
@@ -582,14 +597,11 @@ class CloudBackup {
         result.damaged++;
         return true;
       }
-      if (verify && hash.sha256.convert(bytes).toString() != sha) {
+      if (bytes.isEmpty || (verify && hash.sha256.convert(bytes).toString() != sha)) {
         result.damaged++;
         return true;
       }
-      await target.parent.create(recursive: true);
-      final part = File('${target.path}.part');
-      await part.writeAsBytes(bytes, flush: true);
-      await part.rename(target.path);
+      await MediaStore.writeFile(target, bytes);
       result.restored++;
       return true;
     }
@@ -599,11 +611,14 @@ class CloudBackup {
     void report(CloudStage stage, int done, int total, int before) => onProgress?.call(
       CloudProgress(stage, done: done, total: total, before: before, all: all),
     );
-    for (final (i, image) in thumbs.indexed) {
-      report(CloudStage.thumbs, i, thumbs.length, 0);
-      await fetch('t', image.sha, image.thumb!);
+    try {
+      for (final (i, image) in thumbs.indexed) {
+        report(CloudStage.thumbs, i, thumbs.length, 0);
+        if (!await fetch('t', image.sha, image.thumb!)) result.missingThumbs++;
+      }
+    } finally {
+      mediaStore.forgetVerifiedThumbs();
     }
-    mediaStore.forgetVerifiedThumbs();
     for (final (i, image) in images.indexed) {
       report(CloudStage.originals, i, images.length, thumbs.length);
       final ok = image.isIcon

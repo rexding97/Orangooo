@@ -41,11 +41,13 @@ class LedgerBackupExport {
 class LedgerBackupImportResult {
   const LedgerBackupImportResult({
     required this.recordCount,
+    required this.billCount,
     required this.imageCount,
     this.damagedImages = 0,
   });
 
   final int recordCount;
+  final int billCount;
   final int imageCount;
 
   /// 备份里内容已损坏、没有恢复的图片。
@@ -228,8 +230,9 @@ class LedgerBackupService {
       // 先放图再换记录：中途被杀只会多出几张没用到的图，不会有账单指着不存在的图。
       await staging.mergeInto(Directory(p.join(mediaStore.rootDir.path, 'media')));
       mediaStore.forgetVerifiedThumbs();
-      await _replaceRecords(asNew == null ? records : _renumber(records, asNew));
+      final billCount = await _replaceRecords(asNew == null ? records : _renumber(records, asNew));
       return LedgerBackupImportResult(
+        billCount: billCount,
         recordCount: records.length,
         imageCount: staging.images.length,
         damagedImages: staging.damaged,
@@ -369,7 +372,7 @@ class LedgerBackupService {
   }
 
   /// 一次事务：要么全换成备份里的，要么保持原样。
-  Future<void> _replaceRecords(List<SyncRecord> records) => db.transaction(() async {
+  Future<int> _replaceRecords(List<SyncRecord> records) => db.transaction(() async {
     final engine = _engine;
     await engine.clearLocalBusinessData();
     for (final table in ['ai_rule_versions', 'ai_action_logs', 'ai_bill_drafts']) {
@@ -379,6 +382,13 @@ class LedgerBackupService {
     if (deferred.isNotEmpty) {
       throw LedgerBackupFormatException('有 ${deferred.length} 条记录无法恢复，备份可能损坏；本机数据没有改动');
     }
+    // 历史快照的笔数可能不同于网盘上最新的统计，按实际写入的有效账单计数。
+    final count = db.bills.id.count();
+    final row = await (db.selectOnly(db.bills)
+          ..addColumns([count])
+          ..where(db.bills.deletedAt.isNull()))
+        .getSingle();
+    return row.read(count)!;
   });
 }
 

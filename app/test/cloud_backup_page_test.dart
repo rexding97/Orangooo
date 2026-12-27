@@ -311,7 +311,7 @@ void main() {
     expect(tester.takeException(), isNull);
   });
 
-  testWidgets('从网盘恢复好了但打不开：账本留着，不说没有成功', (tester) async {
+  Future<void> exerciseRestore(WidgetTester tester, {required bool history}) async {
     HttpOverrides.global = null;
     late FakeWebDav server;
     late Directory tmp;
@@ -329,7 +329,36 @@ void main() {
       await seedIfNeeded(source, now: DateTime(2026, 12, 1));
       uuid = (await source.select(source.ledgers).get()).single.uuid;
       final dav = WebDavClient(baseUrl: server.url, username: 'u', password: 'p');
-      await CloudBackup(dav: dav, key: key).backup(db: source, mediaStore: media);
+      final cloud = CloudBackup(dav: dav, key: key);
+      final ledger = await source.select(source.ledgers).getSingle();
+      for (var day = 1; day <= (history ? 2 : 1); day++) {
+        final id = await BillRepository(source).createBill(
+          ledgerId: ledger.id,
+          type: BillType.expense,
+          amountCents: 1234 * day,
+          occurredAt: DateTime(2026, 12, day),
+        );
+        if (!history) {
+          final bytes = utf8.encode('虚构原图');
+          final sha = sha256.convert(bytes).toString();
+          final path = 'media/originals/${sha.substring(0, 2)}/$sha.png';
+          await MediaStore.writeFile(media.originalFile(path), bytes);
+          await AttachmentRepository(source).addAttachment(
+            ownerType: AttachmentOwnerType.bill, ownerId: id, sha256: sha,
+            originalPath: path, thumbPath: 'media/thumbs/$sha.jpg', kind: 'bill',
+          );
+        }
+        await cloud.backup(db: source, mediaStore: media, now: DateTime.utc(2026, 12, day, 12));
+      }
+      if (history) {
+        final latest = server.files.keys.singleWhere((k) => k.endsWith('20261202-120000.ogb'));
+        server.files[latest] = server.files[latest]!.sublist(0, 12);
+      } else {
+        final file = server.files.keys.singleWhere((k) => k.contains('/blobs/o/'));
+        server.files[file] = server.files[file]!.sublist(0, 12);
+        final attachment = await source.select(source.attachments).getSingle();
+        await media.originalFile(attachment.originalPath).delete();
+      }
       dav.close();
       target = AppDatabase(NativeDatabase.memory(), deviceId: 'b');
     });
@@ -381,14 +410,40 @@ void main() {
       await tester.pump(const Duration(milliseconds: 100));
     }
 
+    if (!history) {
+      await tap('cloud-fill-images');
+      await until(find.textContaining('1 个文件已损坏'));
+      expect(find.textContaining('网盘缺少 1 张缩略图'), findsOneWidget);
+      expect(find.text('图片都在，不用补'), findsNothing);
+    }
     await tap('cloud-find');
     await tap('cloud-ledger-$uuid');
+    if (history) {
+      await until(_key('cloud-snapshot-cancel'));
+      final local = DateTime.utc(2026, 12, 2, 12).toLocal();
+      expect(find.text(local.toString().split('.').first), findsOneWidget);
+      await tap('cloud-snapshot-cancel');
+      expect(manager.ledgers, hasLength(1));
+      await tap('cloud-ledger-$uuid');
+      await tap('cloud-snapshot-20261202-120000.ogb');
+      await tap('name-ok');
+      await until(find.textContaining('这份备份无法读取'));
+      expect(manager.ledgers, hasLength(1));
+      expect(manager.calls.where((c) => c.startsWith('create ')), isEmpty);
+      await tap('cloud-ledger-$uuid');
+      await tap('cloud-snapshot-20261201-120000.ogb');
+    }
     await tap('name-ok');
     await until(_key('confirm-ok'));
     manager.error = StateError('打不开');
     await tap('confirm-ok');
     await until(find.textContaining('没能打开'));
     expect(find.textContaining('已恢复为新账本'), findsOneWidget);
+    expect(find.textContaining('1 笔账单'), findsOneWidget);
+    await tester.runAsync(() async {
+      expect((await target.select(target.bills).getSingle()).amount, 1234);
+      expect(await source.select(source.bills).get(), hasLength(history ? 2 : 1));
+    });
     expect(find.text('没有成功，请再试一次'), findsNothing);
     expect(manager.calls.last, 'activate new');
     expect(manager.ledgers.map((l) => l.localId), ['a', 'new']);
@@ -398,6 +453,12 @@ void main() {
       await tester.pump(const Duration(seconds: 1));
     }
     expect(find.text('没有成功，请再试一次'), findsNothing);
+    expect(tmp.listSync().where((f) => f.path.endsWith('.zip')), isEmpty);
     expect(tester.takeException(), isNull);
-  });
+  }
+
+  testWidgets('从网盘恢复好了但打不开：账本留着，不说没有成功',
+      (tester) => exerciseRestore(tester, history: false));
+  testWidgets('网盘历史版本：取消或最新一份损坏不建账，改选旧版按实际笔数报告',
+      (tester) => exerciseRestore(tester, history: true));
 }

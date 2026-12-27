@@ -2203,7 +2203,7 @@ class SyncEngine {
   Future<List<BlobDownloadTask>> missingBlobDownloads() async {
     await mediaStore.ensureDirectories();
     final tasks = <BlobDownloadTask>[];
-    final seenThumb = <String>{};
+    final thumbPaths = <String, String>{};
     final atts = await _query(
       'SELECT sha256, thumb_path FROM attachments WHERE deleted_at IS NULL',
     );
@@ -2211,8 +2211,11 @@ class SyncEngine {
       final sha = a['sha256'] as String? ?? '';
       final rel = a['thumb_path'] as String? ?? '';
       if (sha.isEmpty || rel.isEmpty) continue;
-      if (!seenThumb.add(sha)) continue;
-      if (!await mediaStore.hasFreshThumb(rel)) {
+      thumbPaths.putIfAbsent(sha, () => rel);
+    }
+    final missing = await mediaStore.missingThumbs(thumbPaths.values);
+    for (final MapEntry(key: sha, value: rel) in thumbPaths.entries) {
+      if (missing.contains(rel)) {
         tasks.add(BlobDownloadTask(
           sha256: sha,
           thumb: true,

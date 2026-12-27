@@ -24,6 +24,29 @@ void main() {
       if (f.path.endsWith('.tmp')) f.path,
   ];
 
+  test('同步重新检查曾经核对过的缩略图，消失后恢复旧规格仍需补图', () async {
+    await store.ensureDirectories();
+    const path = 'media/thumbs/test.jpg';
+    final file = store.thumbFile(path);
+    // 虚构的 720 和 256 像素 PNG 文件头。
+    List<int> header(int width) => [137, 80, 78, 71, ...List.filled(12, 0), 0, 0, width >> 8, width & 255, 0, 0, 1, 0];
+    file.writeAsBytesSync(header(720));
+    expect(await store.missingThumbs([path]), isEmpty);
+    file.deleteSync();
+    expect(await store.missingThumbs([path, path]), {path});
+    file.writeAsBytesSync(header(256));
+    expect(await store.missingThumbs([path]), {path});
+    file.writeAsBytesSync(header(720));
+    expect(await store.missingThumbs([path]), isEmpty);
+    // 大批次走目录枚举，非标准路径仍逐个查。
+    final legacy = File('${tmp.path}/legacy.jpg')..writeAsBytesSync(header(720));
+    final others = List.generate(32, (i) => 'media/thumbs/missing$i.jpg');
+    expect(await store.missingThumbs([...others, 'legacy.jpg', path]), others.toSet());
+    legacy.deleteSync();
+    file.deleteSync();
+    expect(await store.missingThumbs([...others, 'legacy.jpg', path]), {...others, 'legacy.jpg', path});
+  });
+
   for (final sameLength in [false, true]) {
     test('原图、缩略图、图标坏了，再导入一次就换掉（等长=$sameLength）', () async {
       final stored = await store.importBytes(image, extension: '.png');

@@ -357,11 +357,49 @@ class MediaStore {
   /// 本次运行里已经确认完好的缩略图；同步每次都要核对全部图片，不必反复读文件头。
   final Set<String> _verifiedThumbs = {};
 
-  /// 缩略图在本机且是新规格。
+  /// 只缓存规格，不缓存“文件还在”。大批量时一次列目录，避免每张图一次文件查询。
+  /// 旧路径不一定在标准目录内，仍单独检查。
+  Future<Set<String>> missingThumbs(Iterable<String> paths) async {
+    final pending = paths.toSet();
+    final missing = <String>{};
+    final check = <String>[];
+    Set<String>? files;
+    if (pending.length >= 32) {
+      try {
+        files = await thumbsDir.list(followLinks: false).where((f) => f is File).map((f) => f.path).toSet();
+      } on FileSystemException {
+        // 目录在同步中被替换，回退到单文件检查。
+      }
+    }
+    final directory = thumbsDir.path;
+    for (final path in pending) {
+      final file = thumbFile(path);
+      if (files == null || file.parent.path != directory) {
+        check.add(path);
+      } else if (!files.contains(file.path)) {
+        _verifiedThumbs.remove(path);
+        missing.add(path);
+      } else if (!_verifiedThumbs.contains(path)) {
+        check.add(path);
+      }
+    }
+    // 只并行读本地文件头，控制打开的文件数量。下载顺序仍由同步引擎决定。
+    for (var i = 0; i < check.length; i += 8) {
+      await Future.wait(check.skip(i).take(8).map((path) async {
+        if (!await hasFreshThumb(path)) missing.add(path);
+      }));
+    }
+    return missing;
+  }
+
   Future<bool> hasFreshThumb(String relativePath) async {
-    if (_verifiedThumbs.contains(relativePath)) return true;
     final file = thumbFile(relativePath);
-    if (!await file.exists() || await isThumbOutdated(file)) return false;
+    if (!await file.exists()) {
+      _verifiedThumbs.remove(relativePath);
+      return false;
+    }
+    if (_verifiedThumbs.contains(relativePath)) return true;
+    if (await isThumbOutdated(file)) return false;
     _verifiedThumbs.add(relativePath);
     return true;
   }

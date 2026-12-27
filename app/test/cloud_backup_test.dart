@@ -94,6 +94,25 @@ void main() {
     return CloudBackup(dav: dav, key: k ?? key);
   }
 
+  test('上传检查点可重开，重复项不计数，中断后仅重新核对尚未保存的部分', () {
+    final store = MediaStore(tmp);
+    final state = CloudBackupState.load(store)..enabled = true;
+    var writes = 0;
+    for (var i = 0; i < 5000; i++) {
+      final name = 'o$i';
+      state.sizes[name] = 100 + i;
+      if (state.markUploaded(name)) writes++;
+      expect(state.markUploaded(name), isFalse);
+    }
+    final reopened = CloudBackupState.load(store);
+    expect(reopened.enabled, isTrue);
+    expect(reopened.uploaded.length, greaterThanOrEqualTo(5000 - 255));
+    expect(reopened.sizes.keys.toSet(), reopened.uploaded);
+    expect(writes, lessThan(100));
+    state.save();
+    expect(CloudBackupState.load(store).uploaded, state.uploaded);
+  });
+
   test('恢复码：抄的时候带空格、横线、小写都认；抄错了解不开', () async {
     expect(key.code, hasLength(20));
     expect(key.shown.split('-'), hasLength(5));

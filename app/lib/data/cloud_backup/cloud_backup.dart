@@ -101,6 +101,19 @@ class CloudBackupState {
     return state;
   }
 
+  int _sinceSave = 0;
+  final _elapsed = Stopwatch()..start();
+
+  /// 每次保存都要重写整个清单。小批次每 20 个文件落盘，大批次逐步放宽到
+  /// 256 个。慢速上传每隔 30 秒在下一个成功文件处保存。中断后会重新核对网盘。
+  bool markUploaded(String key) {
+    if (!uploaded.add(key)) return false;
+    final interval = (uploaded.length ~/ 4).clamp(20, 256);
+    if (++_sinceSave < interval && _elapsed.elapsed < const Duration(seconds: 30)) return false;
+    save();
+    return true;
+  }
+
   /// 先写到旁边再改名：写到一半被杀，读出来的会是全空的状态，自动备份就悄悄关掉了。
   void save() {
     final part = File('${_file.path}.tmp')
@@ -124,6 +137,8 @@ class CloudBackupState {
         flush: true,
       );
     part.renameSync(_file.path);
+    _sinceSave = 0;
+    _elapsed.reset();
   }
 }
 
@@ -301,7 +316,6 @@ class CloudBackup {
       final shards = <String, Map<String, int?>>{};
       var pending = 0;
       var thumbOnly = 0;
-      var sinceSave = 0;
 
       /// 传一个文件；返回它现在在不在网盘上。
       Future<bool> upload(
@@ -350,11 +364,7 @@ class CloudBackup {
           await dav.put('$shard/$name.ogb', await key.seal(bytes, 'blob'));
           state.sizes['$kind$name'] = bytes.length + BackupKey.overhead;
         }
-        state.uploaded.add('$kind$name');
-        if (++sinceSave >= 20) {
-          sinceSave = 0;
-          state.save();
-        }
+        state.markUploaded('$kind$name');
         return true;
       }
 

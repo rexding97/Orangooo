@@ -150,18 +150,19 @@ void main() {
     expect(CloudBackupState.fileOf(media).existsSync(), isFalse);
   });
   for (final n in [100, 1000, 5000]) {
-    test('Y19 每20项刷写 $n 个附件进度', () {
+    test('Y19 分批刷写 $n 个附件进度', () {
       final state = CloudBackupState.load(media);
       var bytes = 0;
       final file = CloudBackupState.fileOf(media);
       final timer = Stopwatch()..start();
       for (var i = 1; i <= n; i++) {
-        state.uploaded.add(i.toRadixString(16).padLeft(64, '0'));
-        if (i % 20 == 0) {
-          state.save();
+        if (state.markUploaded(i.toRadixString(16).padLeft(64, '0'))) {
           bytes += file.lengthSync();
         }
       }
+      // 与正常结束路径一致，最后一个不足整批的部分也要保存。
+      state.save();
+      bytes += file.lengthSync();
       timer.stop();
       debugPrint(
         'Y19 n=$n total=$bytes final=${file.lengthSync()} ms=${timer.elapsedMilliseconds}',

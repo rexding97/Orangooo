@@ -43,6 +43,7 @@ class CloudBackupState {
   /// 这部手机最近传成功的那份账单数据的文件名；网盘上没有它了就得重传。
   /// 只认自己传的：别的手机传的更新一份，未必带着这里还没同步出去的账单。
   String lastSnapshot = '';
+  int? lastSnapshotBytes;
   int images = 0;
 
   /// 还没传上去的图片数（没连 Wi-Fi，或者中途断了）。
@@ -66,6 +67,7 @@ class CloudBackupState {
   void forgetUploaded() {
     lastHash = '';
     lastSnapshot = '';
+    lastSnapshotBytes = null;
     uploaded.clear();
     sizes.clear();
     checkedAt = null;
@@ -87,6 +89,7 @@ class CloudBackupState {
         ..lastError = '${j['last_error'] ?? ''}'
         ..lastHash = '${j['last_hash'] ?? ''}'
         ..lastSnapshot = '${j['last_snapshot'] ?? ''}'
+        ..lastSnapshotBytes = j['last_snapshot_bytes'] as int?
         ..images = j['images'] as int? ?? 0
         ..pending = j['pending'] as int? ?? 0
         ..thumbOnly = j['thumb_only'] as int? ?? 0
@@ -126,6 +129,7 @@ class CloudBackupState {
           'last_error': lastError,
           'last_hash': lastHash,
           'last_snapshot': lastSnapshot,
+          'last_snapshot_bytes': lastSnapshotBytes,
           'images': images,
           'pending': pending,
           'thumb_only': thumbOnly,
@@ -291,9 +295,15 @@ class CloudBackup {
       ];
       final digest = hash.sha256.convert(utf8.encode(jsonEncode(records))).toString();
       final at = (now ?? DateTime.now()).toUtc();
-      final kept = await dav.list('$dir/snapshots') ?? const <String>[];
-      if (digest != state.lastHash || !kept.contains(state.lastSnapshot)) {
-        await dav.ensureDir('$dir/snapshots');
+      // 目录已带文件大小，不额外下载快照。旧进度缺少大小时补传一次建立基准。
+      final snapshotsDir = '$dir/snapshots';
+      final kept = await dav.sizes(snapshotsDir) ?? const <String, int?>{};
+      final remoteBytes = kept[state.lastSnapshot];
+      if (digest != state.lastHash ||
+          !kept.containsKey(state.lastSnapshot) ||
+          state.lastSnapshotBytes == null ||
+          (remoteBytes != null && remoteBytes != state.lastSnapshotBytes)) {
+        await dav.ensureDir(snapshotsDir);
         final manifest = jsonEncode({
           'format': LedgerBackupService.format,
           'version': LedgerBackupService.version,
@@ -302,14 +312,18 @@ class CloudBackup {
           'include_images': false,
           'records': records,
         });
-        final name = snapshotName(at);
-        await dav.putSafely(
-          '$dir/snapshots/$name',
-          await key.seal(gzip.encode(utf8.encode(manifest)), 'snapshot'),
-        );
+        // 网盘可能不支持 MOVE。同一秒重试也不能覆盖已经保存的那份。
+        var slot = at;
+        while (kept.containsKey(snapshotName(slot))) {
+          slot = slot.add(const Duration(seconds: 1));
+        }
+        final name = snapshotName(slot);
+        final bytes = await key.seal(gzip.encode(utf8.encode(manifest)), 'snapshot');
+        await dav.putSafely('$snapshotsDir/$name', bytes);
         state
           ..lastHash = digest
           ..lastSnapshot = name
+          ..lastSnapshotBytes = bytes.length
           ..save();
       }
 
@@ -389,20 +403,35 @@ class CloudBackup {
           continue;
         }
         File? fetched;
-        final ok = await upload(
-          'o',
-          image.sha,
-          () => local(image.file),
-          () async => fetched = await fetchOriginal?.call(image.sha),
-        );
+        final bool ok;
         try {
-          await fetched?.delete();
-        } catch (_) {}
+          ok = await upload(
+            'o',
+            image.sha,
+            () => local(image.file),
+            () async => fetched = await fetchOriginal?.call(image.sha),
+          );
+        } finally {
+          try {
+            await fetched?.delete();
+          } on FileSystemException {
+            // 清理失败不掩盖上传结果。
+          }
+        }
         if (ok) continue;
         withImages ? thumbOnly++ : pending++;
       }
       report(CloudStage.originals, images.length, images.length, thumbs.length);
       onProgress?.call(const CloudProgress(CloudStage.finishing));
+
+      // 复用清理旧备份前的目录查询。传图可能耗时很长，确认快照仍完整再发布账本信息。
+      final confirmed = await dav.sizes(snapshotsDir);
+      final size = confirmed?[state.lastSnapshot];
+      if (confirmed == null ||
+          !confirmed.containsKey(state.lastSnapshot) ||
+          (size != null && size != state.lastSnapshotBytes)) {
+        throw const CloudBackupException('网盘上没有找到完整的账单备份，请稍后重试');
+      }
 
       final bills = records.where((r) => r['table'] == 'bills' && r['deleted_at'] == null).length;
       await dav.ensureDir(dir);
@@ -422,7 +451,7 @@ class CloudBackup {
       );
       // 清理旧的账单数据文件；清不掉不算这次备份失败，下次再清。
       try {
-        for (final old in expired(await dav.list('$dir/snapshots') ?? const [])) {
+        for (final old in expired(confirmed.keys.toList())) {
           // 别的手机时钟快一点，自己刚传的就不是当天最后一份：删了等于这次白备份。
           if (old == state.lastSnapshot) continue;
           await dav.delete('$dir/snapshots/$old');

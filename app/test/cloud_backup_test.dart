@@ -538,7 +538,7 @@ void main() {
       expect(b.store.originalFile('media/originals/${sha.substring(0, 2)}/$sha.jpg').existsSync(), isTrue);
     }
     // ignore: avoid_print
-    print('真实服务用时 ${watch.elapsedMilliseconds} ms，恢复码 ${realKey.shown}');
+    print('真实服务用时 ${watch.elapsedMilliseconds} ms');
   }, skip: Platform.environment['CLOUD_BACKUP_DAV'] == null ? '没有给真实服务地址' : false);
 
   test('什么时候自动备份：每天一次，失败歇一小时，欠着的图片等 Wi-Fi', () {
@@ -592,6 +592,134 @@ void main() {
     );
     return phone;
   }
+
+  test('旧快照进度没有大小时重传一次，网盘不报告大小仍能增量备份', () async {
+    final a = await _Phone.create(tmp, 'a');
+    await a.bill('午饭', 1234);
+    Future<CloudBackupState> run(int day) => cloud().backup(
+      db: a.db, mediaStore: a.store, now: DateTime.utc(2026, 12, day),
+    );
+    await run(18);
+    final file = CloudBackupState.fileOf(a.store);
+    final old = jsonDecode(file.readAsStringSync()) as Map<String, dynamic>..remove('last_snapshot_bytes');
+    file.writeAsStringSync(jsonEncode(old));
+    server.reportSizes = false;
+    final state = await run(19);
+    expect(state.lastSnapshotBytes, server.files[snapshotFiles().last]!.length);
+    expect((await run(20)).lastSnapshot, state.lastSnapshot);
+    expect(server.count('PUT', '/snapshots/'), 2);
+    expect(server.count('PUT', '/blobs/o/'), 1);
+    final b = await restoreLatest('b');
+    expect((await b.db.select(b.db.bills).getSingle()).amount, 1234);
+  });
+
+  test('网盘故障：快照被截断后即使账单没变也重传，下一轮不重复传', () async {
+    final a = await _Phone.create(tmp, 'a');
+    await a.bill('午饭', 1234);
+    Future<CloudBackupState> run(int day) => cloud().backup(
+      db: a.db, mediaStore: a.store, now: DateTime.utc(2026, 12, day),
+    );
+    await run(18);
+    final path = snapshotFiles().single;
+    final bytes = server.files[path]!;
+    server.files[path] = bytes.sublist(0, bytes.length ~/ 2);
+    final repaired = await run(19);
+    expect(repaired.lastSnapshot, startsWith('20261219-'));
+    expect((await run(20)).lastSnapshot, repaired.lastSnapshot);
+    expect(server.count('PUT', '/snapshots/'), 2);
+    final b = await restoreLatest('b');
+    expect((await b.db.select(b.db.bills).getSingle()).amount, 1234);
+  });
+
+  test('网盘故障：写入返回成功但只留下半份快照时保留上一份并允许重试', () async {
+    final a = await _Phone.create(tmp, 'a');
+    await a.bill('午饭', 1234);
+    Future<CloudBackupState> run(int hour) => cloud().backup(
+      db: a.db, mediaStore: a.store, now: DateTime.utc(2026, 12, 18, hour),
+    );
+    final first = await run(10);
+    final path = snapshotFiles().single;
+    final good = server.files[path]!;
+    await a.bill('晚饭', 1000);
+    server.fail = (method, name) {
+      if (method == 'MOVE' && name.contains('/snapshots/')) {
+        final bytes = server.files[name]!;
+        server.files[name] = bytes.sublist(0, bytes.length ~/ 2);
+      }
+      return null;
+    };
+    await expectLater(run(11), throwsA(isA<CloudBackupException>()));
+    expect(server.files[path], good);
+    final failed = CloudBackupState.load(a.store);
+    expect(failed.lastOk, first.lastOk);
+    expect(failed.lastError, isNotEmpty);
+    expect((await cloud().ledgers()).single.bills, 1);
+    server.fail = null;
+    expect((await run(12)).lastError, isEmpty);
+    final b = await restoreLatest('b');
+    expect((await b.db.select(b.db.bills).get()).map((b) => b.amount), unorderedEquals([1234, 1000]));
+  });
+
+  test('网盘故障：图片上传期间快照消失不能报成功，重试复用已传图片', () async {
+    final a = await _Phone.create(tmp, 'a');
+    await a.bill('午饭', 1234);
+    server.fail = (method, path) {
+      if (method == 'PUT' && path.contains('/blobs/o/')) {
+        server.files.remove(snapshotFiles().single);
+      }
+      return null;
+    };
+    await expectLater(cloud().backup(db: a.db, mediaStore: a.store), throwsA(isA<CloudBackupException>()));
+    expect(CloudBackupState.load(a.store).lastOk, isNull);
+    server.fail = null;
+    expect((await cloud().backup(db: a.db, mediaStore: a.store)).lastError, isEmpty);
+    expect(server.count('PUT', '/blobs/o/'), 1);
+    final b = await restoreLatest('b');
+    expect((await b.db.select(b.db.bills).getSingle()).amount, 1234);
+  });
+
+  test('网盘故障：同秒重试直传失败不能写坏原快照', () async {
+    final a = await _Phone.create(tmp, 'a');
+    final at = DateTime.utc(2026, 12, 18, 10);
+    Future<CloudBackupState> run() => cloud().backup(db: a.db, mediaStore: a.store, now: at);
+    await a.bill('午饭', 1234);
+    await run();
+    final path = snapshotFiles().single;
+    final good = server.files[path]!;
+    await a.bill('晚饭', 1000);
+    server.fail = (method, name) {
+      if (method == 'MOVE') return 405;
+      if (method == 'PUT' && name.contains('/snapshots/') && name.endsWith('.ogb')) {
+        server.files[name] = Uint8List(7);
+        return 503;
+      }
+      return null;
+    };
+    await expectLater(run(), throwsA(isA<WebDavException>()));
+    expect(server.files[path], good);
+    server.fail = null;
+    expect((await run()).lastSnapshot, '20261218-100002.ogb');
+    final b = await restoreLatest('b');
+    expect(await b.db.select(b.db.bills).get(), hasLength(2));
+  });
+
+  test('网盘故障：上传原图限速时删除取回的临时副本，重试可补传', () async {
+    final a = await _Phone.create(tmp, 'a');
+    await a.bill('午饭', 1234, keepOriginal: false);
+    final temp = File(p.join(tmp.path, 'fetched'));
+    Future<CloudBackupState> run() => cloud().backup(
+      db: a.db, mediaStore: a.store,
+      fetchOriginal: (_) => temp.writeAsBytes(utf8.encode('原图：午饭' * 50)),
+    );
+    server.fail = (method, path) => method == 'PUT' && path.contains('/blobs/o/') ? 503 : null;
+    await expectLater(run(), throwsA(isA<WebDavException>().having((e) => e.problem, 'problem', WebDavProblem.busy)));
+    expect(temp.existsSync(), isFalse);
+    expect(CloudBackupState.load(a.store).uploaded.where((k) => k.startsWith('o')), isEmpty);
+    server.fail = null;
+    expect((await run()).thumbOnly, 0);
+    expect(temp.existsSync(), isFalse);
+    expect(server.count('PUT', '/blobs/o/'), 2);
+  });
 
   test('最新那份账单数据在网盘上没了：旧的还在也要重传', () async {
     final a = await _Phone.create(tmp, 'a');

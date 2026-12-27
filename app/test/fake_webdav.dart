@@ -10,6 +10,7 @@ class FakeWebDav {
   final Map<String, Uint8List> files = {};
   final Set<String> dirs = {''};
   final List<String> log = [];
+  bool reportSizes = true;
   String user = 'u';
   String password = 'p';
 
@@ -83,7 +84,7 @@ class FakeWebDav {
           ..writeAll([
             for (final c in children)
               '<D:response><D:href>/dav/${Uri.encodeFull(c)}${dirs.contains(c) ? '/' : ''}</D:href>'
-                  '${files[c] == null ? '' : '<D:propstat><D:prop><D:getcontentlength>${files[c]!.length}</D:getcontentlength></D:prop></D:propstat>'}'
+                  '${!reportSizes || files[c] == null ? '' : '<D:propstat><D:prop><D:getcontentlength>${files[c]!.length}</D:getcontentlength></D:prop></D:propstat>'}'
                   '</D:response>',
           ])
           ..write('</D:multistatus>');

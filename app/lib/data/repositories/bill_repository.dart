@@ -835,17 +835,49 @@ class BillRepository {
   }
 
   Future<List<Bill>> getBills({
+    int? accountId,
+    Set<int>? amounts,
     DateTime? start,
     DateTime? end,
     int? memberId,
-  }) {
+  }) async {
     final query = db.select(db.bills)
       ..where((b) => _billFilter(b, start: start, end: end, memberId: memberId))
       ..orderBy([
         (b) => OrderingTerm.desc(b.occurredAt),
         (b) => OrderingTerm.desc(b.id),
       ]);
+    if (amounts != null) {
+      if (amounts.isEmpty) return const [];
+      query.where((b) => b.amount.isIn(amounts));
+    }
+    if (accountId != null) {
+      final account = await (db.select(db.accounts)..where((a) => a.id.equals(accountId))).getSingleOrNull();
+      if (account == null) return const [];
+      // 先过滤其他账户。旧数据保留 Dart trim 的 Unicode 空白语义。
+      query.where((b) => b.accountId.equals(accountId) | b.accountId.isNull());
+      return (await query.get())
+          .where((b) => b.accountId != null || b.account.trim() == account.name)
+          .toList();
+    }
     return query.get();
+  }
+
+  /// 导入时仅为每个商户最近一条有分类的账单加载标签和其他关联。
+  Future<List<BillListItem>> merchantExamples({required int limit}) async {
+    final query = db.select(db.bills)
+      ..where((row) => _billFilter(row, start: DateTime(2000), end: DateTime(2101)) &
+          row.merchant.equals('').not() & row.categoryId.isNotNull())
+      ..orderBy([(b) => OrderingTerm.desc(b.occurredAt), (b) => OrderingTerm.desc(b.id)]);
+    final categories = (await db.select(db.categories).get()).map((c) => c.id).toSet();
+    final seen = <String>{};
+    final chosen = <Bill>[];
+    for (final bill in await query.get()) {
+      if (chosen.length >= limit) break;
+      final name = bill.merchant.trim();
+      if (name.isNotEmpty && categories.contains(bill.categoryId) && seen.add(name)) chosen.add(bill);
+    }
+    return _buildItems(chosen);
   }
 
   /// 默认账本里有没有账单，不管哪个月。
@@ -879,21 +911,6 @@ class BillRepository {
         (b) => OrderingTerm.desc(b.id),
       ]);
     return query.watch();
-  }
-
-  Future<List<Bill>> _filterByAccount(List<Bill> bills, int? accountId) async {
-    if (accountId == null) return bills;
-    final account = await (db.select(db.accounts)
-          ..where((a) => a.id.equals(accountId)))
-        .getSingleOrNull();
-    if (account == null) return const [];
-    return bills
-        .where(
-          (b) =>
-              b.accountId == accountId ||
-              (b.accountId == null && b.account.trim() == account.name),
-        )
-        .toList();
   }
 
   /// 只取 [ids] 里的。太多时不筛：SQLite 一条语句最多带三万多个参数，
@@ -949,14 +966,19 @@ class BillRepository {
     int? tagId,
     int? accountId,
   }) async {
-    var bills = await getBills(start: start, end: end, memberId: memberId);
+    var bills = await getBills(start: start, end: end, memberId: memberId, accountId: accountId);
     if (tagId != null) {
       final allowed = await _billIdsHavingTag(tagId);
       bills = bills.where((b) => allowed.contains(b.id)).toList();
     }
-    bills = await _filterByAccount(bills, accountId);
     return _buildItems(bills);
   }
+
+  // 与 _buildItems、标签和账户筛选的读取范围保持一致。
+  TableUpdateQuery get _listChanges => TableUpdateQuery.onAllTables([
+        db.bills, db.accounts, db.categories, db.members, db.tags,
+        db.billTags, db.attachments, db.refunds,
+      ]);
 
   Stream<List<BillListItem>> watchBillList({
     required DateTime start,
@@ -974,6 +996,7 @@ class BillRepository {
         tagId: tagId,
         accountId: accountId,
       ),
+      query: _listChanges,
     );
   }
 
@@ -999,7 +1022,7 @@ class BillRepository {
 
   Stream<List<BillListItem>> watchOverBills() => watchWithTableUpdates(db, getOverBills);
 
-  Stream<List<BillListItem>> watchAllItems() => watchWithTableUpdates(db, getAllItems);
+  Stream<List<BillListItem>> watchAllItems() => watchWithTableUpdates(db, getAllItems, query: _listChanges);
 
   /// 标签筛选命中的账单 id：一级标签自动带上它的二级标签。
   Future<Set<int>> _billIdsHavingTag(int tagId) async {

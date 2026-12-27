@@ -33,8 +33,9 @@ const _internalTables = {
 /// 但最多连着丢一份，一直有写入时也能看到东西。
 Stream<T> watchWithTableUpdates<T>(
   AppDatabase db,
-  Future<T> Function() load,
-) {
+  Future<T> Function() load, {
+  TableUpdateQuery? query,
+}) {
   late final StreamController<T> controller;
   StreamSubscription<Set<TableUpdate>>? subscription;
   var cancelled = false;
@@ -72,7 +73,8 @@ Stream<T> watchWithTableUpdates<T>(
 
   controller = StreamController<T>(
     onListen: () {
-      subscription = db.tableUpdates().listen((updates) {
+      final changes = query == null ? db.tableUpdates() : db.tableUpdates(query);
+      subscription = changes.listen((updates) {
         if (updates.isNotEmpty && updates.every((u) => _internalTables.contains(u.table))) return;
         refresh();
       });

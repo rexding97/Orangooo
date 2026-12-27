@@ -132,6 +132,25 @@ void main() {
     await SvgAssetCache.preload();
   });
 
+  test('账户筛选按编号优先，旧账兼容 Unicode 空白，保留同秒倒序', () async {
+    final db = AppDatabase(NativeDatabase.memory(), deviceId: 'filter');
+    addTearDown(db.close);
+    final at = DateTime(2026, 12, 1);
+    await seedIfNeeded(db, now: at);
+    final ledger = (await db.select(db.ledgers).getSingle()).id;
+    final accounts = await AccountRepository(db).getAccounts();
+    final repo = BillRepository(db);
+    Future<int> add(int? id, String name) => repo.createBill(
+      ledgerId: ledger, accountId: id, account: name, type: BillType.expense, amountCents: 100, occurredAt: at,
+    );
+    final first = await add(accounts.first.id, '旧名称');
+    final legacy = await add(null, '　${accounts.first.name}　');
+    await add(accounts.last.id, accounts.first.name);
+    final result = await repo.getBillList(start: at, end: DateTime(2027), accountId: accounts.first.id);
+    expect(result.map((r) => r.bill.id), [legacy, first]);
+    expect(await repo.getBills(accountId: -1), isEmpty);
+  });
+
   test('资产账户仓库：新建/重名/改名级联/停用/引用保护/迁移/排序', () async {
     final db = AppDatabase(NativeDatabase.memory(), deviceId: 'device-account');
     addTearDown(db.close);

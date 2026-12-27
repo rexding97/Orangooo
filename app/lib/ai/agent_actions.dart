@@ -1251,9 +1251,9 @@ class AgentActionExecutor {
     if (bills.isEmpty) throw const AgentActionException('这些账单不存在或已删除');
     final snapshots = <Map<String, dynamic>>[];
     final diff = <AgentDiffLine>[];
+    final tagsOf = await _tagIdsOf([for (final b in bills) b.id]);
     for (final b in bills) {
-      final tags = await _billTagIds(b.id);
-      snapshots.add(_billSnapshot(b, tags));
+      snapshots.add(_billSnapshot(b, tagsOf[b.id] ?? const []));
       diff.add(AgentDiffLine(
         _billTitleOf(look, b),
         '${_dateTimeText(b.occurredAt)} · ${formatCents(b.amount, withSymbol: true)}',

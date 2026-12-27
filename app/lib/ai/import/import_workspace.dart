@@ -220,12 +220,12 @@ class ImportWorkspace {
   }
 
   Future<Map<String, Object?>> _knownMerchants(_Names names) async {
-    final items = await BillRepository(db).getBillList(start: DateTime(2000), end: DateTime(2101));
+    final items = await BillRepository(db).merchantExamples(limit: 3000);
     final out = <String, Object?>{};
     // 按时间倒序，留最近一次的记法。
     for (final it in items) {
       final shop = it.bill.merchant.trim();
-      if (shop.isEmpty || it.category == null || out.containsKey(shop) || out.length >= 3000) continue;
+      if (it.category == null) continue;
       out[shop] = {
         'category': names.matcher.catPath(it.category),
         'account': names.matcher.accountName(it.bill),
@@ -590,10 +590,20 @@ class ImportWorkspace {
     final list = [for (final b in all) if (b.skip.isEmpty) b];
     if (list.isEmpty) return 0;
     final times = [for (final b in list) b.time]..sort();
-    final existing = await BillRepository(db).getBillList(
+    final amounts = {
+      for (final b in list) b.amountCents,
+      for (final b in list) if (b.refundCents > 0) b.amountCents - b.refundCents,
+    };
+    // 不需要图片、标签或退款汇总。保留原有时间倒序及同一旧账只抵一次的顺序。
+    final existing = await BillRepository(db).getBills(
+      amounts: amounts.length <= 10000 ? amounts : null,
       start: duplicateSearchStart(times.first),
       end: duplicateSearchEnd(times.last),
     );
+    final candidates = <(BillType, int), List<Bill>>{};
+    for (final bill in existing) {
+      (candidates[(bill.type, bill.amount)] ??= []).add(bill);
+    }
     final taken = <int>{};
     var n = 0;
     bool sameDay(DateTime a, DateTime b) => a.year == b.year && a.month == b.month && a.day == b.day;
@@ -601,8 +611,9 @@ class ImportWorkspace {
     for (final exact in [true, false]) {
       for (final b in list) {
         if (b.duplicate.isNotEmpty) continue;
-        for (final e in existing) {
-          final o = e.bill;
+        // 有退款时同时匹配原额和净额，两组仍需按原查询顺序遍历。
+        final rows = b.refundCents > 0 ? existing : candidates[(b.type, b.amountCents)] ?? const <Bill>[];
+        for (final o in rows) {
           if (taken.contains(o.id) || o.type != b.type) continue;
           if (o.amount != b.amountCents && (b.refundCents == 0 || o.amount != b.amountCents - b.refundCents)) continue;
           final close = isCloseInTime(o.occurredAt, b.time);

@@ -103,6 +103,28 @@ void main() {
     await sub.cancel();
   });
 
+  test('存钱和库存不触发账单列表刷新，账单关联表变动仍触发', () async {
+    await seedIfNeeded(db, now: DateTime(2026, 12));
+    var emissions = 0;
+    var next = Completer<void>();
+    final sub = BillRepository(db).watchBillList(start: DateTime(2026, 12), end: DateTime(2027))
+        .listen((_) {
+      emissions++;
+      if (!next.isCompleted) next.complete();
+    });
+    addTearDown(sub.cancel);
+    await next.future;
+    db.markTablesUpdated([db.savingsGoals, db.items]);
+    await settle();
+    expect(emissions, 1);
+    for (final table in <TableInfo>[db.bills, db.refunds, db.tags, db.billTags, db.categories, db.members, db.accounts, db.attachments]) {
+      next = Completer<void>();
+      db.markTablesUpdated([table]);
+      await next.future.timeout(const Duration(seconds: 2));
+    }
+    expect(emissions, 9);
+  });
+
   test('账单列表读到一半记了新账：第一次收到的就含新账', () async {
     final gate = _HoldBillRead();
     final held = AppDatabase(NativeDatabase.memory().interceptWith(gate));

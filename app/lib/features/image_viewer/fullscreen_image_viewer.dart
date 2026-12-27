@@ -1,5 +1,6 @@
 import 'dart:io';
 
+import 'package:flutter/foundation.dart' show SynchronousFuture;
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:material_ui/material_ui.dart';
 
@@ -76,6 +77,9 @@ class _ImageViewerPageState extends ConsumerState<ImageViewerPage> {
   /// 当前页放大时锁住左右翻页，拖动只用来平移图片。
   bool _zoomed = false;
 
+  /// 这次打开期间核对过的原图（按路径）是不是完好的，翻页来回不重算。
+  final Map<String, Future<bool>> _checked = {};
+
   /// 图太多时圆点会挤出屏幕，只用顶部的「n / 总数」。
   static const int _maxDots = 15;
 
@@ -133,6 +137,7 @@ class _ImageViewerPageState extends ConsumerState<ImageViewerPage> {
                               key: ValueKey('viewer-image-${a.uuid}'),
                               attachment: a,
                               mediaStore: widget.mediaStore,
+                              checked: _checked,
                             ),
                     ),
                   );
@@ -255,16 +260,18 @@ class _ZoomablePageState extends State<_ZoomablePage> {
   }
 }
 
-/// 全屏原图：有原图直接显示；没有时先显示缩略图 + 转圈，按需从服务器下载原图。
+/// 全屏原图：有原图直接显示，同时核对内容；没有或坏了就按需下载完好的。
 class _ViewerImage extends ConsumerStatefulWidget {
   const _ViewerImage({
     super.key,
     required this.attachment,
     required this.mediaStore,
+    required this.checked,
   });
 
   final Attachment attachment;
   final MediaStore mediaStore;
+  final Map<String, Future<bool>> checked;
 
   @override
   ConsumerState<_ViewerImage> createState() => _ViewerImageState();
@@ -275,41 +282,59 @@ class _ViewerImageState extends ConsumerState<_ViewerImage> {
   bool _loading = false;
   String? _error;
 
+  /// 手机上有原图文件，但内容对不上。
+  bool _damaged = false;
+
+  /// 换过文件就加一：Image.file 只认路径，不换 key 会一直画旧图。
+  int _version = 0;
+
+  File get _original => widget.mediaStore.originalFile(widget.attachment.originalPath);
+
+  @override
+  void initState() {
+    super.initState();
+    if (_original.existsSync()) _check();
+  }
+
+  Future<void> _check() async {
+    final intact = await widget.checked.putIfAbsent(
+      widget.attachment.originalPath,
+      () => MediaStore.isIntact(_original, widget.attachment.sha256),
+    );
+    if (intact || !mounted) return;
+    setState(() => _damaged = true);
+    _requested = true;
+    await _download();
+  }
+
   @override
   Widget build(BuildContext context) {
     final attachment = widget.attachment;
-    final original = widget.mediaStore.originalFile(attachment.originalPath);
-    if (original.existsSync()) {
-      return Image.file(
-        original,
-        fit: BoxFit.contain,
-        errorBuilder: (_, _, _) => _BrokenImage(seed: attachment.sha256),
-      );
-    }
-    if (!_requested) {
+    final original = _original;
+    final exists = original.existsSync();
+    if (!exists && !_requested) {
       _requested = true;
       WidgetsBinding.instance.addPostFrameCallback((_) => _download());
     }
-    final thumb = widget.mediaStore.thumbFile(attachment.thumbPath);
-    final hasThumb = thumb.existsSync();
-    final thumbCacheWidth = (MediaQuery.sizeOf(context).width *
-            MediaQuery.devicePixelRatioOf(context))
-        .ceil()
-        .clamp(64, 1440);
+    final image = exists
+        ? Image.file(
+            original,
+            key: ValueKey('viewer-original-$_version'),
+            fit: BoxFit.contain,
+            // 原图解不开时能看到缩略图也好。
+            errorBuilder: (_, _, _) => _thumb(
+              context,
+              fallback: _BrokenImage(seed: attachment.sha256, text: '图片文件坏了，显示不出来'),
+            ),
+          )
+        : null;
+    if (image != null && !_damaged) return image;
+    // 没核对出坏、也没有原图时，缩略图垫在下载提示下面。
+    final canRetry = !_damaged || ref.read(p2pLedgerServiceProvider) != null || ref.read(syncServiceProvider).loggedIn;
     return Stack(
       alignment: Alignment.center,
       children: [
-        if (hasThumb)
-          Opacity(
-            opacity: _error == null ? 0.6 : 0.35,
-            child: Image.file(
-              thumb,
-              fit: BoxFit.contain,
-              alignment: Alignment.center,
-              cacheWidth: thumbCacheWidth,
-              errorBuilder: (_, _, _) => const SizedBox.shrink(),
-            ),
-          ),
+        image ?? Opacity(opacity: _error == null ? 0.6 : 0.35, child: _thumb(context)),
         if (_loading)
           Container(
             padding: const EdgeInsets.all(14),
@@ -329,30 +354,55 @@ class _ViewerImageState extends ConsumerState<_ViewerImage> {
         if (_error != null)
           GestureDetector(
             behavior: HitTestBehavior.opaque,
-            onTap: _retry,
-            child: Column(
-              mainAxisSize: MainAxisSize.min,
-              children: [
-                const Icon(Icons.cloud_off_rounded, color: Colors.white70, size: 44),
-                const SizedBox(height: 8),
-                Text(
-                  _error!,
-                  textAlign: TextAlign.center,
-                  style: const TextStyle(
+            onTap: canRetry ? _retry : null,
+            child: Container(
+              padding: const EdgeInsets.all(10),
+              // 底下还画着坏图时，字要看得清。
+              color: _damaged ? Colors.black.withValues(alpha: 0.55) : null,
+              child: Column(
+                mainAxisSize: MainAxisSize.min,
+                children: [
+                  Icon(
+                    _damaged ? Icons.broken_image_outlined : Icons.cloud_off_rounded,
                     color: Colors.white70,
-                    fontSize: 12,
-                    fontWeight: FontWeight.w600,
+                    size: 44,
                   ),
-                ),
-                const SizedBox(height: 4),
-                const Text(
-                  '点一下重试',
-                  style: TextStyle(color: Colors.white54, fontSize: 10),
-                ),
-              ],
+                  const SizedBox(height: 8),
+                  Text(
+                    _error!,
+                    textAlign: TextAlign.center,
+                    style: const TextStyle(
+                      color: Colors.white70,
+                      fontSize: 12,
+                      fontWeight: FontWeight.w600,
+                    ),
+                  ),
+                  if (canRetry) ...[
+                    const SizedBox(height: 4),
+                    const Text(
+                      '点一下重试',
+                      style: TextStyle(color: Colors.white54, fontSize: 10),
+                    ),
+                  ],
+                ],
+              ),
             ),
           ),
       ],
+    );
+  }
+
+  Widget _thumb(BuildContext context, {Widget fallback = const SizedBox.shrink()}) {
+    final thumb = widget.mediaStore.thumbFile(widget.attachment.thumbPath);
+    if (!thumb.existsSync()) return fallback;
+    return Image.file(
+      thumb,
+      fit: BoxFit.contain,
+      alignment: Alignment.center,
+      cacheWidth: (MediaQuery.sizeOf(context).width * MediaQuery.devicePixelRatioOf(context))
+          .ceil()
+          .clamp(64, 1440),
+      errorBuilder: (_, _, _) => fallback,
     );
   }
 
@@ -360,20 +410,30 @@ class _ViewerImageState extends ConsumerState<_ViewerImage> {
     if (_loading) return;
     setState(() {
       _error = null;
-      _requested = false;
+      _requested = true;
     });
+    _download();
   }
 
   Future<void> _fetchFromDevices() async {
-    final target = widget.mediaStore.originalFile(widget.attachment.originalPath);
-    if (await target.exists()) return;
+    final target = _original;
+    final sha = widget.attachment.sha256;
+    if (await MediaStore.isIntact(target, sha)) return;
+    final damaged = await target.exists();
     final backend = ref.read(syncBackendProvider);
-    await target.parent.create(recursive: true);
-    final file = await backend.fetchOriginal(widget.attachment.sha256, target.parent);
-    if (file == null) {
-      throw const SyncException('没拿到原图：对方不在线，或对方手机上也没有。');
+    // 先收到系统临时目录，核对过才写进账本；中途被杀也不会在原图目录里留东西。
+    final dir = await Directory.systemTemp.createTemp('fetch-');
+    try {
+      final file = await backend.fetchOriginal(sha, dir);
+      if (file == null || !await MediaStore.isIntact(file, sha)) {
+        throw SyncException(
+          damaged ? '这张图片的文件坏了，现在没能从其他手机拿到完整的' : '没拿到原图：对方不在线，或对方手机上也没有。',
+        );
+      }
+      await MediaStore.writeFile(target, await file.readAsBytes());
+    } finally {
+      await dir.delete(recursive: true);
     }
-    if (file.path != target.path) await file.rename(target.path);
   }
 
   Future<void> _download() async {
@@ -388,7 +448,15 @@ class _ViewerImageState extends ConsumerState<_ViewerImage> {
       } else {
         await ref.read(syncServiceProvider).ensureOriginal(widget.attachment);
       }
-      if (mounted) setState(() => _loading = false);
+      await FileImage(_original).evict();
+      widget.checked[widget.attachment.originalPath] = SynchronousFuture(true);
+      if (mounted) {
+        setState(() {
+          _loading = false;
+          _damaged = false;
+          _version++;
+        });
+      }
     } on SyncException catch (e) {
       if (mounted) {
         setState(() {
@@ -400,7 +468,7 @@ class _ViewerImageState extends ConsumerState<_ViewerImage> {
       if (mounted) {
         setState(() {
           _loading = false;
-          _error = '原图下载失败，请检查网络';
+          _error = _damaged ? '这张图片的文件坏了，重新下载没成功' : '原图下载失败，请检查网络';
         });
       }
     }
@@ -435,9 +503,10 @@ class _ViewerButton extends StatelessWidget {
 }
 
 class _BrokenImage extends StatelessWidget {
-  const _BrokenImage({required this.seed});
+  const _BrokenImage({required this.seed, this.text = '图片文件不在本机了'});
 
   final String seed;
+  final String text;
 
   @override
   Widget build(BuildContext context) {
@@ -447,7 +516,7 @@ class _BrokenImage extends StatelessWidget {
         Icon(Icons.broken_image_outlined, color: Colors.white.withValues(alpha: 0.7), size: 56),
         const SizedBox(height: 8),
         Text(
-          '图片文件不在本机了',
+          text,
           style: TextStyle(color: Colors.white.withValues(alpha: 0.7), fontSize: 12),
         ),
       ],

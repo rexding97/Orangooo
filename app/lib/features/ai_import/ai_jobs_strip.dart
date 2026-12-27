@@ -7,6 +7,7 @@ import '../../core/theme/app_colors.dart';
 import '../../core/theme/app_tints.dart';
 import '../../core/utils/money.dart';
 import '../../core/widgets/themed_svg.dart';
+import '../ledgers/ledger_widgets.dart';
 
 /// 主页顶部的 AI 识别任务条：识别中、失败的各占一行；
 /// 等着核对的不管识别了几次，合成一行「N 笔待核对」。
@@ -32,6 +33,11 @@ class AiJobsStrip extends ConsumerWidget {
           for (final job in jobs)
             if (!job.reviewable) _row(context, ref, c, job),
           if (pending.isNotEmpty) _pendingRow(context, ref, c, pending),
+          if (jobs.any((job) => job.draftUnsaved))
+            const Padding(
+              padding: EdgeInsets.only(top: 6),
+              child: NoticeBox(aiDraftUnsavedNotice, tone: NoticeTone.warning),
+            ),
         ],
       ),
     );

@@ -53,8 +53,11 @@ class ServerTarget {
 }
 
 class ConvertException implements Exception {
-  const ConvertException(this.message);
+  const ConvertException(this.message, {this.damagedImages = 0});
   final String message;
+
+  /// 因为手机上的原图坏了、又没取到完好的而停下时的张数；核对页靠它让用户确认。
+  final int damagedImages;
   @override
   String toString() => message;
 }

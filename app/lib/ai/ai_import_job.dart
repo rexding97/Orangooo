@@ -423,6 +423,12 @@ class AiJob {
   /// 已经存到本机，重启不丢。
   bool stored = false;
 
+  /// 识别结果现在的样子没能写到手机上（多半是空间不够），界面要提示。
+  bool draftUnsaved = false;
+
+  /// 因为没存下而排着的那一次重试，同时只要一个。
+  bool _retrying = false;
+
   /// 「先存其他的」时已经存下的账单，查重时不算。
   Set<int> savedBillIds = {};
 
@@ -450,6 +456,9 @@ class AiJob {
   AiImportApi? _api;
   bool _cancelled = false;
 }
+
+/// [AiJob.draftUnsaved] 时给用户看的话。
+const aiDraftUnsavedNotice = '手机空间可能不够，这次识别的结果还没存下来。先核对记账，或腾出空间，别关掉 App。';
 
 /// 识别任务事件：任务完成/失败时通知界面（主页据此弹提示）。
 class AiJobEvent {
@@ -653,28 +662,47 @@ class AiJobsController extends Notifier<List<AiJob>> {
       ..unassigned = [...(json['unassigned'] as List? ?? const []).cast<int>()];
   }
 
-  /// 刚识别好：截图另存一份，再把草稿写下来。
-  Future<void> _keep(AiJob job, int gen) async {
-    if (job.drafts?.isEmpty ?? true) return save(job.id);
+  /// 刚识别好：截图另存一份，再把草稿写下来。和 [_stash] 排一条队，不会两个一起复制。
+  Future<void> _keep(AiJob job, int gen) => job._stashed = job._stashed.then((_) => _keepNow(job, gen));
+
+  Future<void> _keepNow(AiJob job, int gen) async {
+    if (_stale(job, gen)) return;
+    if (job.drafts?.isEmpty ?? true) {
+      _markUnsaved(job, false);
+      return save(job.id);
+    }
     try {
-      final paths = await _store!.keepImages(job._key, job.imagePaths);
-      if (_stale(job, gen)) {
-        if (byId(job.id) == null) _store!.delete(job._key);
-        return;
-      }
+      List<String> source, paths;
+      do {
+        source = job.imagePaths;
+        paths = await _store!.keepImages(job._key, source);
+        if (_stale(job, gen)) {
+          if (!_disposed && byId(job.id) == null) _store!.delete(job._key);
+          return;
+        }
+        // 复制途中又加了图的，连新的一起再来。
+      } while (!identical(source, job.imagePaths));
       job.imagePaths = List.unmodifiable(paths);
       job.stored = true;
       save(job.id);
     } catch (_) {
-      // 存不下（空间不够等）就和以前一样只留在内存里。
+      // 存不下（空间不够等）就先留在内存里，提示用户，之后再试。
+      if (!_stale(job, gen)) _markUnsaved(job, true);
     }
   }
 
-  /// 把草稿现在的样子写到本机；草稿页每次改动后调用。
+  /// 把草稿现在的样子写到本机；草稿页每次改动后调用。上次没存下的从存图开始再来一遍。
   void save(int id) {
     final job = byId(id);
     final drafts = job?.drafts;
-    if (job == null || drafts == null || !job.stored) return;
+    if (job == null || drafts == null) return;
+    if (!job.stored) {
+      if (job.draftUnsaved && !job._retrying) {
+        job._retrying = true;
+        unawaited(_keep(job, job._generation).whenComplete(() => job._retrying = false));
+      }
+      return;
+    }
     try {
       _store!.write(job._key, {
         'mode': job.mode.name,
@@ -685,9 +713,24 @@ class AiJobsController extends Notifier<List<AiJob>> {
         'unassigned': job.unassigned ?? const [],
         'drafts': [for (final d in drafts) d.toJson(drafts)],
       });
+      _markUnsaved(job, false);
     } catch (_) {
       // 空间不够等：内存里的草稿照常用。
+      _markUnsaved(job, true);
     }
+  }
+
+  /// 没存下的再试一次：回到前台、打开核对页时调用。
+  void retryUnsaved() {
+    for (final job in state) {
+      if (job.draftUnsaved) save(job.id);
+    }
+  }
+
+  void _markUnsaved(AiJob job, bool unsaved) {
+    if (job.draftUnsaved == unsaved) return;
+    job.draftUnsaved = unsaved;
+    _touch();
   }
 
   void _forget(AiJob job) {
@@ -802,6 +845,7 @@ class AiJobsController extends Notifier<List<AiJob>> {
     job.ocrImages = const [];
     job.drafts = null;
     job.unassigned = null;
+    job.draftUnsaved = false;
     job.parked = false;
     // 上次没存下的再存一次，可能已经腾出空间了。
     job._stashed = job._stashed.then((_) async {

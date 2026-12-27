@@ -124,6 +124,10 @@ class _AiImportPageState extends ConsumerState<AiImportPage> {
     } else {
       _setGroup([for (final job in ref.read(aiJobsProvider)) if (job.reviewable) job]);
     }
+    // 上次没存下的再试一次；这会改任务状态，不能在建页面的途中做。
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (mounted) _jobs.retryUnsaved();
+    });
   }
 
   void _setGroup(List<AiJob> group) {

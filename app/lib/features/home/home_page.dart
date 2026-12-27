@@ -325,6 +325,8 @@ class _HomePageState extends ConsumerState<HomePage>
     if (state == AppLifecycleState.resumed) {
       unawaited(_checkCaptureStopped());
       unawaited(_checkPendingScreenshotCapture());
+      // 可能刚去腾了空间。
+      ref.read(aiJobsProvider.notifier).retryUnsaved();
     }
   }
 

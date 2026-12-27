@@ -460,6 +460,27 @@ void main() {
       expect((target.account.serverUrl, target.account.username, target.ledgerName), ('https://ledger.test', 'demo', '日常'));
     });
 
+    testWidgets('估算查不出的坏图：转化停下后重新检查，能勾「只保留缩略图」再转', (tester) async {
+      await open(tester, mode: LedgerMode.p2p, account: await accountOf(tester, FakeSyncBackend()));
+      converter.result = const ConvertPlan(from: LedgerMode.p2p, to: LedgerMode.local);
+      await tapKey(tester, 'convert-local');
+      expect(key('convert-accept'), findsNothing);
+      await tapKey(tester, 'convert-start');
+      await tapKey(tester, 'confirm-ok');
+      converter.steps.addError(const ConvertException('有 1 张图片的文件坏了', damagedImages: 1));
+      await settle(tester);
+      expect(find.textContaining('有 1 张图片的文件坏了'), findsOneWidget);
+
+      converter.steps = StreamController();
+      await tapKey(tester, 'convert-retry');
+      expect(find.textContaining('发现 1 张图片的文件坏了'), findsOneWidget);
+      expect(find.textContaining('只保留缩略图'), findsOneWidget);
+      await tapKey(tester, 'convert-accept');
+      await tapKey(tester, 'convert-start');
+      await tapKey(tester, 'confirm-ok');
+      expect(converter.acceptMissing, isTrue);
+    });
+
     testWidgets('上次没转完：只能放弃，放弃后恢复可转；正在加入时不能转', (tester) async {
       await open(tester, state: LedgerState.converting);
       expect(find.text('上次转化没有完成'), findsOneWidget);

@@ -3,6 +3,7 @@ import 'dart:math' as math;
 
 import '../../data/database/app_database.dart';
 import '../../data/ledgers/ledger_contracts.dart';
+import '../../data/media/media_store.dart';
 import '../sync_api.dart';
 import '../sync_engine.dart';
 import '../sync_models.dart';
@@ -215,6 +216,8 @@ class ServerCopy {
       for (final (file, thumb) in [(image.original, false), (image.thumb, true)]) {
         if (file == null || !await file.exists()) continue;
         if (await _client.blobExists(image.sha, thumb: thumb)) continue;
+        // 坏掉的原图和图标服务器按摘要拒收。跳过，文件原样留着；缩略图照传。
+        if (!thumb && !await MediaStore.isIntact(file, image.sha)) continue;
         await _client.putBlob(image.sha, await file.readAsBytes(), thumb: thumb);
       }
     }
@@ -246,7 +249,9 @@ class ServerCopy {
     for (final image in await ledgerImages(runtime)) {
       for (final (file, thumb) in [(image.original, false), (image.thumb, true)]) {
         if (file == null || !await file.exists()) continue;
-        if (!await _client.blobExists(image.sha, thumb: thumb)) throw _mismatch;
+        if (await _client.blobExists(image.sha, thumb: thumb)) continue;
+        // 上传时跳过的坏图，服务器上本来就没有。
+        if (thumb || await MediaStore.isIntact(file, image.sha)) throw _mismatch;
       }
     }
     // 切换之后就不能失败了，要告诉其他设备的邀请码先拿到手。

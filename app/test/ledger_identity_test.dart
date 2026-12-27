@@ -1,6 +1,7 @@
 import 'dart:io';
 import 'dart:typed_data';
 
+import 'package:crypto/crypto.dart';
 import 'package:drift/native.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_test/flutter_test.dart';
@@ -165,8 +166,10 @@ void main() {
 
     testWidgets('直连账本看原图：向其他设备要，拿不到时说明', (tester) async {
       await prepare(tester);
-      final sha = 'ab' * 32;
-      final original = 'media/originals/ab/$sha.jpg';
+      // 下回来的内容要对得上摘要才会写进去。
+      final bytes = Uint8List.fromList([1, 2, 3]);
+      final sha = '${sha256.convert(bytes)}';
+      final original = 'media/originals/${sha.substring(0, 2)}/$sha.jpg';
       late Attachment attachment;
       await tester.runAsync(() async {
         await AttachmentRepository(db).addAttachment(
@@ -201,10 +204,12 @@ void main() {
       expect(find.textContaining('没拿到原图'), findsOneWidget);
 
       await tester.runAsync(() async {
-        backend.original = await File('${store.rootDir.path}/part').writeAsBytes(Uint8List.fromList([1, 2, 3]));
+        backend.original = await File('${store.rootDir.path}/part').writeAsBytes(bytes);
       });
       await tester.tap(find.text('点一下重试'));
-      await wait();
+      for (var i = 0; i < 20 && !store.originalFile(original).existsSync(); i++) {
+        await wait();
+      }
       expect(backend.fetched, [sha, sha]);
       expect(store.originalFile(original).existsSync(), isTrue);
       expect(container.read(syncServiceProvider).loggedIn, isFalse);

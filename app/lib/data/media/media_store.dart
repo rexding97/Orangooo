@@ -82,6 +82,10 @@ class MediaStore {
     }
   }
 
+  /// 原图在、内容也完好。很早的记录可能没有摘要，那就只能看在不在。
+  static Future<bool> isIntact(File file, String digest) =>
+      digest.isEmpty ? file.exists() : hasDigest(file, digest.toLowerCase());
+
   /// 手头有正确内容时，逐字节比对就行，不用再算一遍摘要。文件不超过 2MB，直接同步读。
   static bool _holds(File file, Uint8List bytes) =>
       file.existsSync() && file.lengthSync() == bytes.length && listEquals(file.readAsBytesSync(), bytes);

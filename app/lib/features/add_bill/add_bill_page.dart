@@ -1892,6 +1892,15 @@ class _AddBillPageState extends ConsumerState<AddBillPage> {
     padding: const EdgeInsets.symmetric(horizontal: 16),
     child: Column(
       children: [
+        // 识别结果没存到手机上：只认出一笔时直接到这一页，也要说一声。
+        if (p.draftId != null &&
+            ref.watch(aiJobsProvider).any(
+              (j) => j.draftUnsaved && (j.drafts?.any((d) => d.id == p.draftId) ?? false),
+            ))
+          const Padding(
+            padding: EdgeInsets.only(top: 8),
+            child: NoticeBox(aiDraftUnsavedNotice, tone: NoticeTone.warning),
+          ),
         if (_duplicates.isNotEmpty)
           Padding(
             padding: const EdgeInsets.only(top: 8),

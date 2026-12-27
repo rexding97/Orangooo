@@ -974,19 +974,36 @@ class SyncService extends ChangeNotifier {
     );
   }
 
+  /// 保证手机上有一份完好的原图：没有或坏了就从服务器下载。
+  /// 下回来的内容对不上按失败算，原来的文件原样留着。
   Future<void> ensureOriginal(Attachment attachment) async {
     final target = mediaStore.originalFile(attachment.originalPath);
-    if (await target.exists()) return;
-    if (!loggedIn) throw const SyncException('未开启服务器同步，无法下载原图');
+    final sha = attachment.sha256;
+    if (await MediaStore.isIntact(target, sha)) return;
+    final damaged = await target.exists();
+    const noGoodCopy = '这张图片的文件坏了，服务器上也没有完整的';
+    if (!loggedIn) {
+      throw SyncException(
+        !damaged
+            ? '未开启服务器同步，无法下载原图'
+            : state == SyncState.unauthorized
+            ? '这张图片在手机上的文件坏了，重新登录后再打开才能下载'
+            : '这张图片在手机上的文件坏了，没有别的副本',
+      );
+    }
     final client = _client(_serverUrl, _token);
     try {
-      final bytes = await client.getBlob(attachment.sha256);
+      final bytes = await client.getBlob(sha);
+      if (sha.isNotEmpty && sha256.convert(bytes).toString() != sha.toLowerCase()) {
+        throw SyncException(damaged ? noGoodCopy : '下载到的原图不完整');
+      }
       await MediaStore.writeFile(target, bytes);
     } on SyncException catch (e) {
       if (e.statusCode == 404 && !e.unauthorized) {
-        throw const SyncException('服务器上没有这张原图');
+        throw SyncException(damaged ? noGoodCopy : '服务器上没有这张原图');
       }
-      rethrow;
+      if (!damaged || e.message == noGoodCopy) rethrow;
+      throw SyncException('这张图片的文件坏了，重新下载没成功：${e.message}', statusCode: e.statusCode);
     } finally {
       client.close();
     }

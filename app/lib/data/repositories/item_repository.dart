@@ -233,6 +233,7 @@ class ItemRepository {
           ItemsCompanion(
             typeId: const Value(null),
             updatedAt: Value(now),
+            deviceId: Value(db.deviceId),
             rev: Value(item.rev + 1),
           ),
         );
@@ -410,7 +411,7 @@ class ItemRepository {
     });
   }
 
-  /// 返回库存调整记录的 id；库存没变时为空。
+  /// 返回调整记录的 id；库存和花费都不用调整时为空。
   Future<int?> updateItem({
     required int id,
     int? typeId,
@@ -456,17 +457,29 @@ class ItemRepository {
           trackingMode: Value(trackingMode == 'days' ? 'days' : 'count'),
           targetCost: Value(targetCostCents < 0 ? 0 : targetCostCents),
           updatedAt: Value(now),
+          deviceId: Value(db.deviceId),
           rev: Value(current.rev + 1),
         ),
       );
-      if (q != current.quantity) {
-        final delta = q - current.quantity;
+      // 手动改花费也留流水，改完和流水之和对得上，同步重算才不会把它和别人的补货弄混。
+      var amount = 0;
+      if (c != current.totalCost) {
+        final sum = db.itemLogs.amount.sum();
+        final row = await (db.selectOnly(db.itemLogs)
+              ..addColumns([sum])
+              ..where(db.itemLogs.itemId.equals(id) & db.itemLogs.deletedAt.isNull()))
+            .getSingle();
+        amount = c - (row.read(sum) ?? 0);
+      }
+      final delta = q - current.quantity;
+      if (delta != 0 || amount != 0) {
         return db.into(db.itemLogs).insert(
               ItemLogsCompanion.insert(
                 uuid: _uuid.v4(),
                 itemId: id,
                 kind: const Value('adjust'),
                 deltaQuantity: Value(delta),
+                amount: Value(amount),
                 occurredAt: now,
                 createdAt: now,
                 updatedAt: now,
@@ -494,6 +507,7 @@ class ItemRepository {
         ItemsCompanion(
           name: Value(trimmed),
           updatedAt: Value(DateTime.now()),
+          deviceId: Value(db.deviceId),
           rev: Value(current.rev + 1),
         ),
       );
@@ -525,6 +539,7 @@ class ItemRepository {
           quantity: Value(current.quantity + quantity),
           totalCost: Value(current.totalCost + amountCents),
           updatedAt: Value(now),
+          deviceId: Value(db.deviceId),
           rev: Value(current.rev + 1),
         ),
       );
@@ -568,6 +583,7 @@ class ItemRepository {
           quantity: Value(left < 0 ? 0 : left),
           usedCount: Value(current.usedCount + quantity),
           updatedAt: Value(now),
+          deviceId: Value(db.deviceId),
           rev: Value(current.rev + 1),
         ),
       );
@@ -595,7 +611,12 @@ class ItemRepository {
       if (log == null) return;
       final now = DateTime.now();
       await (db.update(db.itemLogs)..where((l) => l.id.equals(id))).write(
-        ItemLogsCompanion(deletedAt: Value(now), updatedAt: Value(now), rev: Value(log.rev + 1)),
+        ItemLogsCompanion(
+          deletedAt: Value(now),
+          updatedAt: Value(now),
+          deviceId: Value(db.deviceId),
+          rev: Value(log.rev + 1),
+        ),
       );
     });
   }
@@ -615,6 +636,7 @@ class ItemRepository {
           ItemLogsCompanion(
             deletedAt: Value(now),
             updatedAt: Value(now),
+            deviceId: Value(db.deviceId),
             rev: Value(l.rev + 1),
           ),
         );
@@ -623,6 +645,7 @@ class ItemRepository {
         ItemsCompanion(
           deletedAt: Value(now),
           updatedAt: Value(now),
+          deviceId: Value(db.deviceId),
           rev: Value(current.rev + 1),
         ),
       );

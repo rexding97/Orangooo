@@ -126,6 +126,11 @@
   - `item_types`：`name`、`sort`。默认类型（纸尿裤/衣服/婴儿纸/奶瓶/化妆品/其他）uuid = `UUIDv5(6ba7b811-9dad-11d1-80b4-00c04fd430c8, "item_type|<名称>")`，两台手机各自补齐也会合并。注意 `created_at/updated_at` 必须是秒（不是毫秒），客户端同步编码也会兜底把毫秒折算成秒。
   - `items`：`type_uuid`（null=未分类）、`name`、`brand`、`spec`、`unit`、`quantity`（当前库存）、`total_cost`（累计花费，分）、`purchased_at`、`channel`、`location`、`expiry_at`、`tracking_mode`（`count|days`）、`used_count`、`target_cost`（分，0=未设置）、`color_slot`、`sort`、`archived`。
   - `item_logs`：`item_uuid`、`kind`（`create|buy|use|adjust`）、`delta_quantity`、`amount`（分）、`unit_price`（分）、`note`、`occurred_at`。
+  - 物品的库存和花费是整行后写者赢，流水两边都保留，所以客户端应用远端记录后按流水重算（服务器同步和设备直连同一套）。重算不改 `rev`、`updated_at`、`device_id`，也不再推送。没有 `create` 流水的物品不动。
+    - `quantity`、`used_count` 按有效流水重算。
+    - `total_cost` 和有效流水 `amount` 之和不一致时，只有差额能由其他设备的流水解释才改成流水之和：以行的 `device_id` 以外的流水为候选（最近 16 条，不含 `create`），有效的取正、删掉的取负，凑某几条之和。否则视为手动改过的花费，保持原值。旧版手动改花费不留流水，若手动值恰好等于少算其他设备某几笔，会被改成流水之和。
+    - 手动改花费会写一条 `adjust` 流水，`amount` 是新花费与原流水之和的差，可为负。
+    - 为此客户端收到本机没有的已删除 `item_logs`（带 `item_uuid`）时按软删除行保存；物品还没拉到就先暂存，一轮结束仍没有物品则丢弃。直连里两版只有花费不同不记冲突。
 - 客户端应用顺序：…… → budgets / savings_goals → savings_entries / item_types → items → item_logs → bills → …（引用的父记录不存在时延迟重试）。
 - 标签方案导入：`ledgerd tag import-preset --username U --dir <预设目录> [--dry-run]`，按「父级 + 名字」合并写入 `tags`，可重复执行。预设文件需自行准备（格式见 `server/tag_import.go` 的 `tagPreset`：`{"groups":[{"name":"购物","children":[{"name":"淘宝","emoji":"🛒"}]}]}`，`emoji` 可选），仓库不附带。已有标签不会重复创建；预设带 `emoji` 且该标签还没有表情时会补上（rev+1），用户自己设过的表情不覆盖。标签在 App 里显示为彩色胶囊，名字前后自动带表情（映射在 `app/lib/core/utils/tag_style.dart`，自建标签按父级/关键字/稳定哈希兜底）。
 

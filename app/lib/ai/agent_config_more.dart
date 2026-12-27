@@ -280,6 +280,7 @@ Future<bool> _undoMore(AppDatabase db, Map<String, dynamic> entry) async {
           totalCost: Value(back(item.totalCost, 'cost')),
           usedCount: Value(back(item.usedCount, 'used')),
           updatedAt: Value(now),
+          deviceId: Value(db.deviceId),
           rev: Value(item.rev + 1),
         ),
       );

@@ -8,6 +8,7 @@ import '../data/database/app_database.dart';
 import '../data/database/tables.dart';
 import '../data/database/write_marks.dart';
 import '../data/media/media_store.dart';
+import 'item_recount.dart';
 import 'sync_models.dart';
 import 'sync_time.dart';
 
@@ -902,9 +903,27 @@ class SyncEngine {
           await _dequeue(record.table, record.uuid);
         }
       }
+      // 被跳过的物品行也要算：它的流水到了一样改变库存和花费。
+      if (await recountItems(db, await _itemsOf(records))) touched.add('items');
     });
     _markDirty(touched);
     return deferred;
+  }
+
+  /// 这批记录碰到的物品。流水从本机行里查：删除记录可能没带物品编号。
+  Future<Set<String>> _itemsOf(List<SyncRecord> records) async {
+    final logs = [for (final r in records) if (r.table == 'item_logs') r.uuid];
+    return {
+      for (final r in records)
+        if (r.table == 'items') r.uuid,
+      if (logs.isNotEmpty)
+        for (final r in await _query(
+          'SELECT i.uuid FROM item_logs l JOIN items i ON i.id = l.item_id '
+          'WHERE l.uuid IN (SELECT value FROM json_each(?))',
+          [jsonEncode(logs)],
+        ))
+          r['uuid'] as String,
+    };
   }
 
   Future<bool> _isPending(String table, String uuid) async => (await _query(
@@ -1116,6 +1135,15 @@ class SyncEngine {
     }
   }
 
+  /// 本机没见过的已删除物品流水也要存下来：花费重算靠它解释差额，少了各设备结果不一样。
+  /// 物品还没拉到时和别的流水一样先暂存，一轮结束仍没有物品才丢弃。内容不全的照旧忽略。
+  Future<bool> _keepsDeleted(SyncRecord r) async =>
+      r.table == 'item_logs' &&
+      r.data['item_uuid'] != null &&
+      r.data['kind'] != null &&
+      r.data['amount'] != null &&
+      await _row(r.table, r.uuid) == null;
+
   /// [exact]（设备直连）：不做任何兼容推断，写进去的和收到的逐字段一致，
   /// 否则两台设备版本相同、内容却不同。
   Future<bool> _applyOne(
@@ -1126,7 +1154,7 @@ class SyncEngine {
     final table = record.table;
     if (!_rank.containsKey(table)) return true;
     if (record.uuid.isEmpty) return true;
-    if (record.isDeleted && !exact) {
+    if (record.isDeleted && !exact && !await _keepsDeleted(record)) {
       await _applyTombstone(table, record);
       touched.add(table);
       return true;

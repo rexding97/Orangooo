@@ -371,11 +371,18 @@ abstract final class RecordSchema {
       if (!(_derived[r.table]?.contains(e.key) ?? false)) e.value,
   ]);
 
+  /// 花费平时按流水重算，两版不同不用打扰用户。只在记不记冲突时忽略它：
+  /// 旧版手动改的花费没有流水、算不出来，[canonical] 仍要靠它让各设备选同一版。
+  static const _recounted = {'items': {'total_cost'}};
+
   /// 用户看得出来的内容是否不同。
   static bool differs(SyncRecord a, SyncRecord b) {
     String visible(SyncRecord r) => jsonEncode([
       for (final e in r.data.entries)
-        if (!_quiet.contains(e.key) && !(_derived[r.table]?.contains(e.key) ?? false)) e.value,
+        if (!_quiet.contains(e.key) &&
+            !(_derived[r.table]?.contains(e.key) ?? false) &&
+            !(_recounted[r.table]?.contains(e.key) ?? false))
+          e.value,
     ]);
     return visible(a) != visible(b);
   }

@@ -332,6 +332,12 @@ void main() {
     final refs = await loadBlobReferences(db);
     expect(refs.attachments, {'a' * 64: '.png'});
     expect(refs.icons, {'c' * 64});
+    for (final part in [BlobPart.thumb, BlobPart.original]) {
+      expect((await lookupBlobReference(db, BlobKey('a' * 64, part))).attachments, refs.attachments);
+      expect((await lookupBlobReference(db, BlobKey('b' * 64, part))).attachments, isEmpty);
+    }
+    expect((await lookupBlobReference(db, BlobKey('c' * 64, BlobPart.icon))).icons, refs.icons);
+    expect((await lookupBlobReference(db, BlobKey('a' * 64, BlobPart.icon))).icons, isEmpty);
   });
 
   group('调度', () {

@@ -48,6 +48,7 @@ void main() {
     final store = FileBlobStore(
       a.store,
       references: () => loadBlobReferences(db),
+      lookup: (key) => lookupBlobReference(db, key),
     );
     final k = BlobKey(sha, BlobPart.thumb);
     int prev = 1;

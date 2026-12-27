@@ -95,7 +95,10 @@ Future<String> digestOfFile(File file) async =>
 
 /// 按 [MediaStore] 的目录规则存取。路径只由校验过的 sha256 拼出。
 class FileBlobStore implements BlobStore {
-  FileBlobStore(this._media, {required this._references});
+  FileBlobStore(this._media, {required this._references, this._lookup});
+
+  final Future<BlobReferences> Function(BlobKey)? _lookup;
+  Future<BlobReferences> _one(BlobKey key) => _lookup?.call(key) ?? _references();
 
   final MediaStore _media;
 
@@ -139,7 +142,7 @@ class FileBlobStore implements BlobStore {
   @override
   Future<File?> open(BlobKey key) async {
     if (!isSha256Hex(key.sha256)) return null;
-    final refs = await _references();
+    final refs = await _one(key);
     if (!_referenced(key, refs)) return null;
     final file = _file(_path(key, refs));
     return await file.exists() ? file : null;
@@ -154,7 +157,7 @@ class FileBlobStore implements BlobStore {
 
   @override
   Future<void> commit(BlobKey key, PartialBlob partial) async {
-    final target = _file(_path(key, await _references()));
+    final target = _file(_path(key, await _one(key)));
     await target.parent.create(recursive: true);
     await partial.file.rename(target.path);
     await partial.discard();

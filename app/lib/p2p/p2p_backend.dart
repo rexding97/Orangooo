@@ -153,7 +153,11 @@ class P2pBackend extends ChangeNotifier implements SyncBackend, P2pLedgerService
     tables: SyncEngine.tableOrder.toSet(),
     versions: versions,
     members: _book!,
-    blobs: FileBlobStore(runtime.mediaStore, references: () => loadBlobReferences(_db)),
+    blobs: FileBlobStore(
+      runtime.mediaStore,
+      references: () => loadBlobReferences(_db),
+      lookup: (key) => lookupBlobReference(_db, key),
+    ),
     allowOriginals: () async =>
         node.settings.originalsOnWifi && node.platform.network.allowsOriginals,
     onMoved: (notice, from) => unawaited(_saveMoved(notice, from)),

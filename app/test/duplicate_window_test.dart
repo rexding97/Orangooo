@@ -71,6 +71,35 @@ void main() {
     });
   }
 
+  test('同图优先，按金额和时间去重，忽略本次已保存项并保留分类和成员', () async {
+    final at = DateTime(2026, 12, 1, 12);
+    final cat = (await db.select(db.categories).get()).first;
+    final member = (await db.select(db.members).get()).first;
+    Future<int> add(int cents, int minutes, String title) => BillRepository(db).createBill(
+      ledgerId: ledger, type: BillType.expense, amountCents: cents,
+      occurredAt: at.add(Duration(minutes: minutes)),
+      title: title, categoryId: cat.id, memberId: member.id,
+    );
+    final nearby = await add(1200, 1, '附近');
+    final same = await add(1200, 3, '');
+    final other = await add(600, 5, '同图');
+    final ignored = await add(1200, 0, '忽略');
+    for (final id in [same, other, ignored]) {
+      await db.customStatement('''INSERT INTO attachments
+        (uuid,owner_type,owner_id,sha256,original_path,thumb_path,sort_key,created_at,updated_at)
+        VALUES (?, 'bill', ?, 'demo', 'original', 'thumb', 0, 1000, 1000)''', ['img-$id', id]);
+    }
+    Future<List<AiDuplicateMatch>> lookup(DateTime? time) => findDuplicateBills(
+      db, type: BillType.expense, amountCents: 1200, occurredAt: time,
+      imageShas: const ['demo', 'demo'], ignoreBillIds: {ignored},
+    );
+    final rows = await lookup(at);
+    expect(rows.map((m) => m.billId), [same, other, nearby]);
+    expect(rows.map((m) => m.title), [cat.name, '同图', '附近']);
+    expect(rows.every((m) => m.memberName == member.name && m.strong), isTrue);
+    expect((await lookup(null)).map((m) => m.billId), [same, other]);
+  });
+
   test('隔了午夜又超过两分钟的，连弱提醒也没有；当天的照旧提醒', () async {
     await bill(DateTime(2026, 12, 18, 23));
     expect(await find(DateTime(2026, 12, 19, 0, 1)), isEmpty);

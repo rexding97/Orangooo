@@ -15,7 +15,8 @@ bool isCloseInTime(DateTime a, DateTime b) {
   return !dateOnly(a) && !dateOnly(b);
 }
 
-bool _sameDay(DateTime a, DateTime b) => a.year == b.year && a.month == b.month && a.day == b.day;
+bool _sameDay(DateTime a, DateTime b) =>
+    a.year == b.year && a.month == b.month && a.day == b.day;
 
 /// 查时间相近的账单时，日期范围两头要多取这么多。
 DateTime duplicateSearchStart(DateTime time) {
@@ -47,39 +48,7 @@ Future<List<AiDuplicateMatch>> findDuplicateBills(
   List<String> imageShas = const [],
   Set<int> ignoreBillIds = const {},
 }) async {
-  Future<AiDuplicateMatch> describe(
-    Bill bill, {
-    required bool strong,
-    required String reason,
-  }) async {
-    var title = bill.title.trim();
-    if (title.isEmpty && bill.categoryId != null) {
-      final cat = await (db.select(
-        db.categories,
-      )..where((c) => c.id.equals(bill.categoryId!))).getSingleOrNull();
-      title = cat?.name ?? '';
-    }
-    if (title.isEmpty) title = bill.note.trim().split('\n').first;
-    if (title.isEmpty) title = type == BillType.income ? '收入' : '支出';
-    String? memberName;
-    if (bill.memberId != null) {
-      final m = await (db.select(
-        db.members,
-      )..where((t) => t.id.equals(bill.memberId!))).getSingleOrNull();
-      memberName = m?.name;
-    }
-    return AiDuplicateMatch(
-      billId: bill.id,
-      title: title,
-      amountCents: bill.amount,
-      occurredAt: bill.occurredAt,
-      strong: strong,
-      reason: reason,
-      memberName: memberName,
-    );
-  }
-
-  final found = <int, AiDuplicateMatch>{};
+  final found = <int, (Bill, bool, String)>{};
 
   // 1) 同一张截图已经挂在别的账单上，金额一样的排前面。
   final shas = imageShas.where((s) => s.isNotEmpty).toSet().toList();
@@ -93,42 +62,93 @@ Future<List<AiDuplicateMatch>> findDuplicateBills(
             ))
             .get();
     final bills =
-          await (db.select(db.bills)
-                ..where((b) => b.id.isIn({for (final a in atts) a.ownerId}) & b.id.isNotIn(ignoreBillIds) &
-                    b.deletedAt.isNull())
-                ..orderBy([(b) => OrderingTerm.desc(b.occurredAt)]))
-              .get();
+        await (db.select(db.bills)
+              ..where(
+                (b) =>
+                    b.id.isIn({for (final a in atts) a.ownerId}) &
+                    b.id.isNotIn(ignoreBillIds) &
+                    b.deletedAt.isNull(),
+              )
+              ..orderBy([(b) => OrderingTerm.desc(b.occurredAt)]))
+            .get();
     for (final same in [true, false]) {
-      for (final b in bills.where(
-          (b) => (b.amount == amountCents) == same)) {
-        found[b.id] = await describe(b, strong: true, reason: '同一张截图');
+      for (final b in bills.where((b) => (b.amount == amountCents) == same)) {
+        found[b.id] = (b, true, '同一张截图');
       }
     }
   }
 
   // 2) 同类型同金额、同一天或只隔着午夜一会儿，时间近的排前面。
-  if (occurredAt == null) return [...found.values];
-  final nearby =
-      await (db.select(db.bills)..where(
-            (b) =>
-                b.deletedAt.isNull() &
-                b.id.isNotIn(ignoreBillIds) &
-                b.type.equalsValue(type) &
-                b.amount.equals(amountCents) &
-                b.occurredAt.isBiggerOrEqualValue(duplicateSearchStart(occurredAt)) &
-                b.occurredAt.isSmallerThanValue(duplicateSearchEnd(occurredAt)),
-          ))
-          .get();
-  Duration gap(Bill b) => b.occurredAt
-        .difference(occurredAt)
-        .abs();
-  nearby.sort((a, b) => gap(a).compareTo(gap(b)),
-  );
-  for (final b in nearby) {
-    if (found.containsKey(b.id)) continue;
-    final close = isCloseInTime(b.occurredAt, occurredAt);
-    if (!close && !_sameDay(b.occurredAt, occurredAt)) continue;
-    found[b.id] = await describe(b, strong: close, reason: close ? '金额和时间相同' : '当天金额相同');
+  if (occurredAt != null) {
+    final nearby =
+        await (db.select(db.bills)..where(
+              (b) =>
+                  b.deletedAt.isNull() &
+                  b.id.isNotIn(ignoreBillIds) &
+                  b.type.equalsValue(type) &
+                  b.amount.equals(amountCents) &
+                  b.occurredAt.isBiggerOrEqualValue(
+                    duplicateSearchStart(occurredAt),
+                  ) &
+                  b.occurredAt.isSmallerThanValue(
+                    duplicateSearchEnd(occurredAt),
+                  ),
+            ))
+            .get();
+    Duration gap(Bill b) => b.occurredAt.difference(occurredAt).abs();
+    nearby.sort((a, b) => gap(a).compareTo(gap(b)));
+    for (final b in nearby) {
+      if (found.containsKey(b.id)) continue;
+      final close = isCloseInTime(b.occurredAt, occurredAt);
+      if (!close && !_sameDay(b.occurredAt, occurredAt)) continue;
+      found[b.id] = (b, close, close ? '金额和时间相同' : '当天金额相同');
+    }
   }
-  return [...found.values];
+
+  // 先按匹配优先级去重，再按需批量读取名称。名称查询不改变候选顺序。
+  final categories = <int, String>{};
+  final members = <int, String>{};
+  final categoryIds = {
+    for (final (bill, _, _) in found.values)
+      if (bill.title.trim().isEmpty) ?bill.categoryId,
+  }.toList();
+  final memberIds = {for (final (bill, _, _) in found.values) ?bill.memberId}
+      .toList();
+  const batch = 500;
+  for (var i = 0; i < categoryIds.length; i += batch) {
+    final rows = await (db.select(
+      db.categories,
+    )..where((c) => c.id.isIn(categoryIds.skip(i).take(batch)))).get();
+    for (final c in rows) {
+      categories[c.id] = c.name;
+    }
+  }
+  for (var i = 0; i < memberIds.length; i += batch) {
+    final rows = await (db.select(
+      db.members,
+    )..where((m) => m.id.isIn(memberIds.skip(i).take(batch)))).get();
+    for (final m in rows) {
+      members[m.id] = m.name;
+    }
+  }
+
+  String titleOf(Bill bill) {
+    var title = bill.title.trim();
+    if (title.isEmpty) title = categories[bill.categoryId] ?? '';
+    if (title.isEmpty) title = bill.note.trim().split('\n').first;
+    return title.isNotEmpty ? title : (type == BillType.income ? '收入' : '支出');
+  }
+
+  return [
+    for (final (bill, strong, reason) in found.values)
+      AiDuplicateMatch(
+        billId: bill.id,
+        title: titleOf(bill),
+        amountCents: bill.amount,
+        occurredAt: bill.occurredAt,
+        strong: strong,
+        reason: reason,
+        memberName: members[bill.memberId],
+      ),
+  ];
 }

@@ -273,6 +273,51 @@ void main() {
       expect(seen, cancel ? <int>[] : [1]);
     });
   }
+  test('P14 周期规则写失败后账户和多批账单一起回滚，重试只涨一版', () async {
+    final id = await accounts.createAccount(ledgerId: ledger, name: 'old');
+    await db.customStatement(
+      """WITH RECURSIVE nums(i) AS (SELECT 1 UNION ALL SELECT i+1 FROM nums WHERE i<501)
+      INSERT INTO bills(uuid,ledger_id,type,amount,occurred_at,created_at,updated_at,device_id,account_id,account,rev)
+      SELECT 'batch-'||i,$ledger,'expense',100,1000,1000,1000,'local',$id,'old',i FROM nums""",
+    );
+    await bill(name: '　old　');
+    await RecurringRepository(db).createRule(
+      ledgerId: ledger, accountId: id, account: 'old',
+      frequency: RecurringFrequency.monthly, startDate: at,
+      type: BillType.expense, amountCents: 100,
+    );
+    Future<void> rename() => accounts.updateAccount(id: id, name: 'new', kind: AccountKind.other);
+    final before = await db.select(db.bills).get();
+    final versions = {for (final b in before) b.id: b.rev};
+    final rule = await db.select(db.recurringRules).getSingle();
+    await db.customStatement('DELETE FROM sync_outbox');
+    await db.customStatement("CREATE TRIGGER fail_rule BEFORE UPDATE ON recurring_rules BEGIN SELECT RAISE(ABORT,'rule fault'); END");
+    await expectLater(rename(), throwsA(predicate((e) => e.toString().contains('rule fault'))));
+    expect(await db.customSelect('SELECT * FROM sync_outbox').get(), isEmpty);
+    expect((await accounts.getAccount(id))!.name, 'old');
+    expect(await db.select(db.bills).get(), unorderedEquals(before));
+    expect(await db.select(db.recurringRules).getSingle(), rule);
+    await db.customStatement('DROP TRIGGER fail_rule');
+    await rename();
+    final account = (await accounts.getAccount(id))!;
+    final after = await db.select(db.bills).get();
+    expect(after, hasLength(502));
+    expect(after.every((b) => b.accountId == id && b.account == 'new' &&
+        b.rev == versions[b.id]! + 1 && b.updatedAt == account.updatedAt), isTrue);
+    final updated = await db.select(db.recurringRules).getSingle();
+    expect(updated.account, 'new');
+    expect(updated.rev, rule.rev + 1);
+    expect(updated.updatedAt, account.updatedAt);
+    final queued = await db.customSelect('SELECT table_name, row_uuid FROM sync_outbox').get();
+    expect(queued.map((r) => (r.read<String>('table_name'), r.read<String>('row_uuid'))),
+      unorderedEquals([
+        ('accounts', account.uuid),
+        ('recurring_rules', updated.uuid),
+        for (final b in after) ('bills', b.uuid),
+      ]),
+    );
+  });
+
   test('P14 大批量账户改名级联与单账户筛选', () async {
     for (final n in [500, 5000]) {
       final id = await accounts.createAccount(ledgerId: ledger, name: 'card$n');

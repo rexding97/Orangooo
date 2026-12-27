@@ -147,26 +147,29 @@ class AccountRepository {
     );
     if (trimmed == current.name) return;
     // 按改名前的账户找，只记了旧名字的账也一起改。
+    // 旧记录仍按 Dart trim 匹配。每批预留 SQLite 参数空间，逐行递增自己的版本。
+    const batchSize = 500;
     final bills = await billsUsingAccount(current);
-    for (final bill in bills) {
-      await (db.update(db.bills)..where((b) => b.id.equals(bill.id))).write(
-        BillsCompanion(
-          account: Value(trimmed),
-          accountId: Value(id),
-          updatedAt: Value(now),
-          rev: Value(bill.rev + 1),
+    for (var i = 0; i < bills.length; i += batchSize) {
+      final ids = bills.skip(i).take(batchSize).map((b) => b.id);
+      await (db.update(db.bills)..where((b) => b.id.isIn(ids))).write(
+        BillsCompanion.custom(
+          account: Variable(trimmed),
+          accountId: Variable(id),
+          updatedAt: Variable(now),
+          rev: db.bills.rev + const Constant(1),
         ),
       );
     }
     final rules = await rulesUsingAccount(current);
-    for (final rule in rules) {
-      await (db.update(db.recurringRules)..where((r) => r.id.equals(rule.id)))
-          .write(
-        RecurringRulesCompanion(
-          account: Value(trimmed),
-          accountId: Value(id),
-          updatedAt: Value(now),
-          rev: Value(rule.rev + 1),
+    for (var i = 0; i < rules.length; i += batchSize) {
+      final ids = rules.skip(i).take(batchSize).map((r) => r.id);
+      await (db.update(db.recurringRules)..where((r) => r.id.isIn(ids))).write(
+        RecurringRulesCompanion.custom(
+          account: Variable(trimmed),
+          accountId: Variable(id),
+          updatedAt: Variable(now),
+          rev: db.recurringRules.rev + const Constant(1),
         ),
       );
     }

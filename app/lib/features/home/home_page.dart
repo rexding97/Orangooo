@@ -30,6 +30,7 @@ import '../../data/providers.dart';
 import '../../data/repositories/budget_repository.dart';
 import '../../data/repositories/bill_repository.dart';
 import '../../data/repositories/models.dart';
+import '../../data/repositories/savings_repository.dart';
 import '../../sync/member_label.dart';
 import '../../sync/sync_backend.dart';
 import '../../sync/sync_providers.dart';
@@ -324,6 +325,8 @@ class _HomePageState extends ConsumerState<HomePage>
     if (state == AppLifecycleState.resumed) {
       unawaited(_checkCaptureStopped());
       unawaited(_checkPendingScreenshotCapture());
+      // 可能刚去腾了空间。
+      ref.read(aiJobsProvider.notifier).retryUnsaved();
     }
   }
 
@@ -503,6 +506,7 @@ class _HomePageState extends ConsumerState<HomePage>
                           ),
                         ),
                       ),
+                    ..._reviewNotices(context),
                     if (_captureStopped)
                       SliverToBoxAdapter(
                         child: Padding(
@@ -593,6 +597,64 @@ class _HomePageState extends ConsumerState<HomePage>
               ),
       ),
     );
+  }
+
+  /// 「待核对」提示：整本账（不限正在看的月份）里退超了的账单、取超了的存钱目标。
+  List<Widget> _reviewNotices(BuildContext context) {
+    final bills = ref.watch(overBillsProvider).value ?? const <BillListItem>[];
+    final goals = ref.watch(overdrawnGoalsProvider).value ?? const <SavingsGoalDetail>[];
+    Widget notice(String key, String text, VoidCallback onTap) => SliverToBoxAdapter(
+      child: Padding(
+        padding: const EdgeInsets.fromLTRB(16, 4, 16, 8),
+        child: GestureDetector(
+          key: ValueKey(key),
+          onTap: onTap,
+          child: NoticeBox(text, tone: NoticeTone.warning),
+        ),
+      ),
+    );
+    String over(SavingsGoalDetail g) => formatCents(g.overdrawnCents, withSymbol: true);
+    return [
+      if (bills.isNotEmpty)
+        notice('home-over-bills', '有 ${bills.length} 笔账单退的钱比原价多，待核对', () => _openOverBills(bills)),
+      if (goals.isNotEmpty)
+        notice(
+          'home-overdrawn-goals',
+          goals.length == 1
+              ? '「${goals.single.goal.name}」取出的比存入的多 ${over(goals.single)}，点这里核对'
+              : '${goals.length} 个存钱目标取出的比存入的多：'
+                    '${[for (final g in goals) '「${g.goal.name}」${over(g)}'].join('、')}，点这里核对',
+          () => context.push(AppRoutes.settingsSavings),
+        ),
+    ];
+  }
+
+  /// 只有一笔直接进详情，多笔列出来让人选。
+  Future<void> _openOverBills(List<BillListItem> bills) async {
+    final id = bills.length == 1
+        ? bills.single.bill.id
+        : await showCandySheet<int>(
+            context,
+            builder: (ctx) => ConstrainedBox(
+              constraints: BoxConstraints(maxHeight: MediaQuery.sizeOf(ctx).height * 0.6),
+              child: ListView(
+                shrinkWrap: true,
+                children: [
+                  for (final it in bills)
+                    ListTile(
+                      key: ValueKey('home-over-bill-${it.bill.id}'),
+                      title: Text(billDisplayTitle(it.bill, it.category)),
+                      subtitle: Text(
+                        '${fullDateLabel(it.bill.occurredAt)} · 原价 ${formatCents(it.bill.amount, withSymbol: true)}'
+                        ' · 多 ${formatCents(it.overCents, withSymbol: true)}',
+                      ),
+                      onTap: () => Navigator.of(ctx).pop(it.bill.id),
+                    ),
+                ],
+              ),
+            ),
+          );
+    if (id != null && mounted) context.push(AppRoutes.billDetailPath(id));
   }
 
   /// 用自己的 AI 渠道不用登录（没填完整时由识别任务提示去补）；用服务器的要先登录账号。
@@ -689,7 +751,7 @@ class _HomePageState extends ConsumerState<HomePage>
     final undo = result.undo;
     final label = undo == null ? '跳转' : '撤销';
     final action = undo != null
-        ? () => _undoReview(undo)
+        ? () => result.undoWithFeedback(context, onSuccess: _openPending)
         : savedBillId == null
         ? null
         : () => _jumpToBill(savedBillId);
@@ -706,18 +768,6 @@ class _HomePageState extends ConsumerState<HomePage>
         onAction: action,
       );
     }
-  }
-
-  /// 刚记的这批都不算，回到清单里重新核对。
-  Future<void> _undoReview(Future<void> Function() undo) async {
-    ScaffoldMessenger.of(context).hideCurrentSnackBar();
-    try {
-      await undo();
-    } catch (e) {
-      if (mounted) showAppSnack(context, '没撤销成：$e');
-      return;
-    }
-    if (mounted) await _openPending();
   }
 
   // ---------------------------------------------------------------------------

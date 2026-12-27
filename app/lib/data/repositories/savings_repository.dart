@@ -25,6 +25,9 @@ class SavingsGoalDetail {
 
   int get targetCents => goal.targetAmount;
   int get remainingCents => targetCents - savedCents;
+
+  /// 取出比存入多出的金额（分）。多端各自取款合并后会出现，大于 0 就是「待核对」。
+  int get overdrawnCents => savedCents < 0 ? -savedCents : 0;
   double get progress {
     if (targetCents <= 0) return 0;
     return (savedCents / targetCents).clamp(0.0, 1.0);
@@ -92,6 +95,13 @@ class SavingsRepository {
   Stream<List<SavingsGoalDetail>> watchGoalDetails() =>
       watchWithTableUpdates(db, getGoalDetails);
 
+  /// 余额为负、等着核对的目标。
+  Future<List<SavingsGoalDetail>> getOverdrawnGoals() async =>
+      [for (final g in await getGoalDetails()) if (g.overdrawnCents > 0) g];
+
+  Stream<List<SavingsGoalDetail>> watchOverdrawnGoals() =>
+      watchWithTableUpdates(db, getOverdrawnGoals);
+
   Future<int> createGoal({
     required int ledgerId,
     required String name,
@@ -107,29 +117,31 @@ class SavingsRepository {
     if (targetAmountCents <= 0) {
       throw ArgumentError.value(targetAmountCents, 'targetAmountCents', '目标金额必须大于 0');
     }
-    final maxSort = db.savingsGoals.sort.max();
-    final row = await (db.selectOnly(db.savingsGoals)
-          ..addColumns([maxSort])
-          ..where(db.savingsGoals.ledgerId.equals(ledgerId) &
-              db.savingsGoals.deletedAt.isNull()))
-        .getSingleOrNull();
-    final sort = (row?.read(maxSort) ?? -1) + 1;
     final now = DateTime.now();
-    return db.into(db.savingsGoals).insert(
-          SavingsGoalsCompanion.insert(
-            uuid: _uuid.v4(),
-            ledgerId: ledgerId,
-            name: trimmed,
-            targetAmount: targetAmountCents,
-            deadline: Value(deadline),
-            note: Value(note.trim()),
-            colorSlot: Value(colorSlot),
-            sort: Value(sort),
-            createdAt: now,
-            updatedAt: now,
-            deviceId: Value(db.deviceId),
-          ),
-        );
+    return db.transaction(() async {
+      final maxSort = db.savingsGoals.sort.max();
+      final row = await (db.selectOnly(db.savingsGoals)
+            ..addColumns([maxSort])
+            ..where(db.savingsGoals.ledgerId.equals(ledgerId) &
+                db.savingsGoals.deletedAt.isNull()))
+          .getSingleOrNull();
+      final sort = (row?.read(maxSort) ?? -1) + 1;
+      return db.into(db.savingsGoals).insert(
+            SavingsGoalsCompanion.insert(
+              uuid: _uuid.v4(),
+              ledgerId: ledgerId,
+              name: trimmed,
+              targetAmount: targetAmountCents,
+              deadline: Value(deadline),
+              note: Value(note.trim()),
+              colorSlot: Value(colorSlot),
+              sort: Value(sort),
+              createdAt: now,
+              updatedAt: now,
+              deviceId: Value(db.deviceId),
+            ),
+          );
+    });
   }
 
   Future<void> updateGoal({
@@ -146,30 +158,33 @@ class SavingsRepository {
     if (targetAmountCents <= 0) {
       throw ArgumentError.value(targetAmountCents, 'targetAmountCents', '目标金额必须大于 0');
     }
-    final current = await (db.select(db.savingsGoals)
-          ..where((g) => g.id.equals(id) & g.deletedAt.isNull()))
-        .getSingleOrNull();
-    if (current == null) throw StateError('存钱目标不存在或已删除');
     final now = DateTime.now();
-    await (db.update(db.savingsGoals)..where((g) => g.id.equals(id))).write(
-      SavingsGoalsCompanion(
-        name: Value(trimmed),
-        targetAmount: Value(targetAmountCents),
-        deadline: Value(deadline),
-        note: Value(note.trim()),
-        updatedAt: Value(now),
-        rev: Value(current.rev + 1),
-      ),
-    );
+    await db.transaction(() async {
+      // 读当前值也在事务里，并发修改同一个目标才不会互相盖掉。
+      final current = await (db.select(db.savingsGoals)
+            ..where((g) => g.id.equals(id) & g.deletedAt.isNull()))
+          .getSingleOrNull();
+      if (current == null) throw StateError('存钱目标不存在或已删除');
+      await (db.update(db.savingsGoals)..where((g) => g.id.equals(id))).write(
+        SavingsGoalsCompanion(
+          name: Value(trimmed),
+          targetAmount: Value(targetAmountCents),
+          deadline: Value(deadline),
+          note: Value(note.trim()),
+          updatedAt: Value(now),
+          rev: Value(current.rev + 1),
+        ),
+      );
+    });
   }
 
   Future<void> deleteGoal(int id) async {
-    final current = await (db.select(db.savingsGoals)
-          ..where((g) => g.id.equals(id) & g.deletedAt.isNull()))
-        .getSingleOrNull();
-    if (current == null) return;
     final now = DateTime.now();
     await db.transaction(() async {
+      final current = await (db.select(db.savingsGoals)
+            ..where((g) => g.id.equals(id) & g.deletedAt.isNull()))
+          .getSingleOrNull();
+      if (current == null) return;
       final entries = await (db.select(db.savingsEntries)
             ..where((e) => e.goalId.equals(id) & e.deletedAt.isNull()))
           .get();
@@ -201,12 +216,13 @@ class SavingsRepository {
     if (amountCents == 0) {
       throw ArgumentError.value(amountCents, 'amountCents', '金额不能为 0');
     }
-    final goal = await (db.select(db.savingsGoals)
-          ..where((g) => g.id.equals(goalId) & g.deletedAt.isNull()))
-        .getSingleOrNull();
-    if (goal == null) throw StateError('存钱目标不存在或已删除');
     final now = DateTime.now();
     return db.transaction(() async {
+      // 目标和流水一起读改写，避免并发的存入/取出把目标的版本号盖掉。
+      final goal = await (db.select(db.savingsGoals)
+            ..where((g) => g.id.equals(goalId) & g.deletedAt.isNull()))
+          .getSingleOrNull();
+      if (goal == null) throw StateError('存钱目标不存在或已删除');
       final id = await db.into(db.savingsEntries).insert(
             SavingsEntriesCompanion.insert(
               uuid: _uuid.v4(),
@@ -230,17 +246,19 @@ class SavingsRepository {
   }
 
   Future<void> deleteEntry(int entryId) async {
-    final current = await (db.select(db.savingsEntries)
-          ..where((e) => e.id.equals(entryId) & e.deletedAt.isNull()))
-        .getSingleOrNull();
-    if (current == null) return;
-    final now = DateTime.now();
-    await (db.update(db.savingsEntries)..where((e) => e.id.equals(entryId))).write(
-      SavingsEntriesCompanion(
-        deletedAt: Value(now),
-        updatedAt: Value(now),
-        rev: Value(current.rev + 1),
-      ),
-    );
+    await db.transaction(() async {
+      final current = await (db.select(db.savingsEntries)
+            ..where((e) => e.id.equals(entryId) & e.deletedAt.isNull()))
+          .getSingleOrNull();
+      if (current == null) return;
+      final now = DateTime.now();
+      await (db.update(db.savingsEntries)..where((e) => e.id.equals(entryId))).write(
+        SavingsEntriesCompanion(
+          deletedAt: Value(now),
+          updatedAt: Value(now),
+          rev: Value(current.rev + 1),
+        ),
+      );
+    });
   }
 }

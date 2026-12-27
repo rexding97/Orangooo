@@ -89,6 +89,13 @@ final budgetsProvider = StreamProvider(
 final savingsGoalsProvider = StreamProvider(
   (ref) => ref.watch(savingsRepositoryProvider).watchGoalDetails(),
 );
+// 首页的「待核对」提示。
+final overBillsProvider = StreamProvider(
+  (ref) => ref.watch(billRepositoryProvider).watchOverBills(),
+);
+final overdrawnGoalsProvider = StreamProvider(
+  (ref) => ref.watch(savingsRepositoryProvider).watchOverdrawnGoals(),
+);
 final itemTypesProvider = StreamProvider(
   (ref) => ref.watch(itemRepositoryProvider).watchTypes(),
 );

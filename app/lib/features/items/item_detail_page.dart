@@ -287,7 +287,9 @@ class _ItemDetailPageState extends ConsumerState<ItemDetailPage> {
               );
             }
             final item = detail.item;
-            final logs = _showUses ? detail.useLogs : detail.buyLogs;
+            // 手动调整库存或花费的记录和买入列在一起。
+            final stockLogs = [for (final l in detail.logs) if (l.kind != 'use') l];
+            final logs = _showUses ? detail.useLogs : stockLogs;
             final days = detail.daysToExpiry;
             return Column(
               children: [
@@ -435,7 +437,7 @@ class _ItemDetailPageState extends ConsumerState<ItemDetailPage> {
                               child: _tabButton(
                                 c,
                                 key: const ValueKey('item-tab-logs'),
-                                label: '物品日志 ${detail.buyLogs.length}',
+                                label: '物品日志 ${stockLogs.length}',
                                 selected: !_showUses,
                                 onTap: () => setState(() => _showUses = false),
                               ),
@@ -640,7 +642,7 @@ class _ItemDetailPageState extends ConsumerState<ItemDetailPage> {
   }
 
   Widget _logRow(AppColors c, Item item, ItemLog log) {
-    final String label;
+    String label;
     IconData icon;
     Color color;
     switch (log.kind) {
@@ -663,6 +665,12 @@ class _ItemDetailPageState extends ConsumerState<ItemDetailPage> {
     }
     final qty = log.deltaQuantity;
     final qtyText = '${qty >= 0 ? '+' : ''}$qty${item.unit}';
+    final adjust = log.kind == 'adjust';
+    // 调整记录的金额是花费的增减，可正可负；其他记录是花出去的钱。
+    if (adjust && log.amount != 0) label = qty == 0 ? '调整花费' : '调整数量和花费';
+    final money = adjust
+        ? (log.amount == 0 ? null : '${log.amount > 0 ? '+' : '-'}${formatCents(log.amount.abs(), withSymbol: true)}')
+        : (log.amount > 0 ? '-${formatCents(log.amount, withSymbol: true)}' : null);
     return Container(
       key: ValueKey('item-log-${log.id}'),
       margin: const EdgeInsets.only(bottom: 6),
@@ -701,19 +709,20 @@ class _ItemDetailPageState extends ConsumerState<ItemDetailPage> {
           Column(
             crossAxisAlignment: CrossAxisAlignment.end,
             children: [
-              if (log.amount > 0)
+              if (money != null)
                 Text(
-                  '-${formatCents(log.amount, withSymbol: true)}',
+                  money,
                   style: TextStyle(fontSize: 11, fontWeight: FontWeight.w800, color: c.text),
                 ),
-              Text(
-                qtyText,
-                style: TextStyle(
-                  fontSize: 10.5,
-                  fontWeight: FontWeight.w800,
-                  color: qty >= 0 ? c.successInk : c.warningInk,
+              if (!adjust || qty != 0)
+                Text(
+                  qtyText,
+                  style: TextStyle(
+                    fontSize: 10.5,
+                    fontWeight: FontWeight.w800,
+                    color: qty >= 0 ? c.successInk : c.warningInk,
+                  ),
                 ),
-              ),
             ],
           ),
         ],

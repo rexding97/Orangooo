@@ -54,6 +54,8 @@ class ThumbnailUpgrader {
       if (thumb.existsSync() && !await mediaStore.isThumbOutdated(thumb)) {
         continue;
       }
+      // 坏掉的原图做不出缩略图，硬做会把服务器上好的那张盖掉。
+      if (!await MediaStore.isIntact(mediaStore.originalFile(originalPath), sha)) continue;
       final ok = await mediaStore.regenerateThumbFromOriginal(
         originalPath,
         thumbPath,

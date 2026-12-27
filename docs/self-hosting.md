@@ -190,4 +190,4 @@ ledgerd --data ./data serve --plan ./plan.json     # 或设置 LEDGERD_PLAN_FILE
 - **手机登录提示网络错误**：确认域名 HTTPS 证书有效、反代到 `127.0.0.1:50009`、手机能访问该域名；release 客户端不允许 `http://`。
 - **AI 返回 `ai_not_configured`**：服务端没配置 `DEEPSEEK_API_KEY`；可以配置服务端，或在手机「我的 › AI 渠道」使用自己的 AI。
 - **图片上传后另一台设备看不到**：先检查两台设备是否属于同一个账本；服务端 blob 按账本隔离。同步完成后再检查网络。
-- **需要服务端 OCR 吗**：新客户端在手机本地 OCR，一般不需要；`server/ocr/main.swift` 仅作为 macOS 旧版 `/v1/ai/recognize` 的可选兼容组件，可用 `LEDGER_OCR_BIN` 指定。
+- **需要服务端 OCR 吗**：新客户端在手机本地 OCR，一般不需要；`server/ocr/main.swift` 是 macOS 可选组件，供当前服务器渠道整批无文字时的 `/v1/ai/ocr` 和旧版 `/v1/ai/recognize` 使用，可用 `LEDGER_OCR_BIN` 指定。

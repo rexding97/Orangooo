@@ -48,7 +48,11 @@ class IconChoice {
           IconChoice(
             title: '${item['category'] ?? ''}'.trim(),
             ideas: _ideas(item),
-            picked: picks is! List ? 0 : (picks[i] as num?)?.toInt(),
+            picked: picks is! List
+                ? 0
+                : picks[i] == null
+                ? null
+                : readAgentInt(picks[i]) ?? (throw const FormatException('picked 必须是整数')),
           ),
     ];
   }
@@ -63,7 +67,8 @@ class IconChoice {
       if (idea is! Map) continue;
       final name = '${idea['name'] ?? ''}'.trim();
       try {
-        final icon = DrawnIcon.parse('${idea['draw'] ?? ''}', slot: color is num ? color.toInt() - 1 : 0);
+        final slot = readAgentInt(color);
+        final icon = DrawnIcon.parse('${idea['draw'] ?? ''}', slot: slot == null ? 0 : slot - 1);
         out.add((name: name.isEmpty ? '点子 ${out.length + 1}' : name, icon: icon));
       } on FormatException catch (e) {
         wrong = '「$name」：${e.message}';
@@ -90,7 +95,7 @@ extension AssistantIcons on AgentActionExecutor {
         final found = await findCategoryByName(choice.title, kind: raw[i]['kind']);
         if (found == null) throw AgentActionException('找不到分类「${choice.title}」');
         // 没说换颜色就沿用分类现在的，画出来看到什么样换上就什么样。
-        final color = raw[i]['color'] is num ? (raw[i]['color'] as num).toInt().clamp(1, 4) : found.category.colorSlot + 1;
+        final color = readAgentInt(raw[i]['color'])?.clamp(1, 4) ?? found.category.colorSlot + 1;
         filled.add({'category': found.path, 'ideas': raw[i]['ideas'], 'color': color, 'kind': found.category.kind.name});
         if (choice.picked case final pick? when pick < choice.ideas.length) {
           final idea = choice.ideas[pick];

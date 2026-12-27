@@ -1,7 +1,6 @@
 import 'dart:async';
 
 import 'package:flutter/widgets.dart';
-import 'package:material_ui/material_ui.dart' show DateUtils;
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 // ignore: depend_on_referenced_packages
 import 'package:flutter_riverpod/misc.dart' show Override;
@@ -86,7 +85,6 @@ class _LedgerScopeState extends State<LedgerScope> with WidgetsBindingObserver {
   late String _activeId;
   late String _currentId;
   String? _openNext;
-  DateTime _day = DateTime.now();
   late final _capture = BackgroundCapture(ledger: () => (id: _currentId, container: _containers[_currentId]!));
 
   @override
@@ -158,7 +156,7 @@ class _LedgerScopeState extends State<LedgerScope> with WidgetsBindingObserver {
     for (final id in _containers.keys.toList()) {
       if (id == _activeId || id == _currentId) continue;
       // 还有识别中的，或没能存到本机的 AI 账单，留着，切回来时还在。
-      if (existing.contains(id) && _containers[id]!.read(aiJobsProvider).any((j) => j.active || !j.stored)) continue;
+      if (existing.contains(id) && _containers[id]!.read(aiJobsProvider).any((j) => j.active || !j.stored || j.draftUnsaved)) continue;
       _containers.remove(id)!.dispose();
     }
   }
@@ -245,11 +243,8 @@ class _LedgerScopeState extends State<LedgerScope> with WidgetsBindingObserver {
         for (final b in backends) {
           if (b is! P2pBackend) b.onForeground();
         }
-        final now = DateTime.now();
-        if (!DateUtils.isSameDay(now, _day)) {
-          _day = now;
-          unawaited(manager.generateDue());
-        }
+        // 换了一天，或上次没补成功的账本。
+        unawaited(manager.generateDue(pendingOnly: true));
       case AppLifecycleState.paused || AppLifecycleState.hidden || AppLifecycleState.detached:
         widget.node.setForeground(false);
         for (final b in backends) {

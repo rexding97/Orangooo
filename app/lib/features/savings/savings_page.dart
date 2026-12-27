@@ -2,6 +2,7 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:go_router/go_router.dart';
 import 'package:material_ui/material_ui.dart';
 
+import '../../core/utils/dates.dart';
 import '../../core/router/app_router.dart';
 import '../../core/theme/app_colors.dart';
 import '../../core/theme/app_tints.dart';
@@ -13,6 +14,7 @@ import '../../data/providers.dart';
 import '../../data/repositories/savings_repository.dart';
 import '../add_bill/widgets/image_order_grid.dart';
 import '../attachments/attachment_images.dart';
+import '../ledgers/ledger_widgets.dart';
 
 /// 存钱计划：目标 + 存入/取出流水 + 进度。
 class SavingsPage extends ConsumerStatefulWidget {
@@ -46,10 +48,7 @@ class _SavingsPageState extends ConsumerState<SavingsPage> {
 
   int? _daysLeft(DateTime? deadline) {
     if (deadline == null) return null;
-    final now = DateTime.now();
-    final today = DateTime(now.year, now.month, now.day);
-    final day = DateTime(deadline.year, deadline.month, deadline.day);
-    return day.difference(today).inDays;
+    return calendarDaysBetween(DateTime.now(), deadline);
   }
 
   Future<({String name, int targetCents, DateTime? deadline, String note, List<DraftImage> images})?>
@@ -219,23 +218,35 @@ class _SavingsPageState extends ConsumerState<SavingsPage> {
     try {
       final ledger = await ref.read(ledgerRepositoryProvider).getDefaultLedger();
       final existing = ref.read(savingsGoalsProvider).value ?? const <SavingsGoalDetail>[];
-      final goalId = await ref.read(savingsRepositoryProvider).createGoal(
-            ledgerId: ledger.id,
-            name: draft.name,
-            targetAmountCents: draft.targetCents,
-            deadline: draft.deadline,
-            note: draft.note,
-            colorSlot: existing.length % 4,
-          );
-      await syncDraftAttachments(
-        repo: ref.read(attachmentRepositoryProvider),
-        mediaStore: ref.read(mediaStoreProvider),
-        ownerType: AttachmentOwnerType.savingsGoal,
-        ownerId: goalId,
-        originals: const [],
+      final db = ref.read(appDatabaseProvider);
+      final mediaStore = ref.read(mediaStoreProvider);
+      final attachRepo = ref.read(attachmentRepositoryProvider);
+      // 新图片先存进图库，目标记录和附件关联在同一个事务里：图片写失败时目标也回滚，重试不会多出一个。
+      final imported = await importDraftImages(
+        mediaStore: mediaStore,
         drafts: draft.images,
         kind: 'savings',
       );
+      await db.transaction(() async {
+        final goalId = await ref.read(savingsRepositoryProvider).createGoal(
+              ledgerId: ledger.id,
+              name: draft.name,
+              targetAmountCents: draft.targetCents,
+              deadline: draft.deadline,
+              note: draft.note,
+              colorSlot: existing.length % 4,
+            );
+        await syncDraftAttachments(
+          repo: attachRepo,
+          mediaStore: mediaStore,
+          ownerType: AttachmentOwnerType.savingsGoal,
+          ownerId: goalId,
+          originals: const [],
+          drafts: draft.images,
+          kind: 'savings',
+          imported: imported,
+        );
+      });
       if (mounted) showAppSnack(context, '已新建存钱目标「${draft.name}」');
     } catch (e) {
       if (mounted) showAppSnack(context, '新建目标失败：${_err(e)}');
@@ -249,22 +260,34 @@ class _SavingsPageState extends ConsumerState<SavingsPage> {
     );
     if (draft == null || !mounted) return;
     try {
-      await ref.read(savingsRepositoryProvider).updateGoal(
-            id: detail.goal.id,
-            name: draft.name,
-            targetAmountCents: draft.targetCents,
-            deadline: draft.deadline,
-            note: draft.note,
-          );
-      await syncDraftAttachments(
-        repo: ref.read(attachmentRepositoryProvider),
-        mediaStore: ref.read(mediaStoreProvider),
-        ownerType: AttachmentOwnerType.savingsGoal,
-        ownerId: detail.goal.id,
-        originals: detail.attachments,
+      final db = ref.read(appDatabaseProvider);
+      final mediaStore = ref.read(mediaStoreProvider);
+      final attachRepo = ref.read(attachmentRepositoryProvider);
+      // 新图片先存进图库，目标记录和附件关联在同一个事务里：图片写失败时整次修改也回滚。
+      final imported = await importDraftImages(
+        mediaStore: mediaStore,
         drafts: draft.images,
         kind: 'savings',
       );
+      await db.transaction(() async {
+        await ref.read(savingsRepositoryProvider).updateGoal(
+              id: detail.goal.id,
+              name: draft.name,
+              targetAmountCents: draft.targetCents,
+              deadline: draft.deadline,
+              note: draft.note,
+            );
+        await syncDraftAttachments(
+          repo: attachRepo,
+          mediaStore: mediaStore,
+          ownerType: AttachmentOwnerType.savingsGoal,
+          ownerId: detail.goal.id,
+          originals: detail.attachments,
+          drafts: draft.images,
+          kind: 'savings',
+          imported: imported,
+        );
+      });
       if (mounted) showAppSnack(context, '已保存目标「${draft.name}」');
     } catch (e) {
       if (mounted) showAppSnack(context, '保存目标失败：${_err(e)}');
@@ -325,7 +348,9 @@ class _SavingsPageState extends ConsumerState<SavingsPage> {
             }
             if (!deposit && cents > detail.savedCents) {
               setDialogState(
-                () => error = '最多能取出 ${formatCents(detail.savedCents, withSymbol: true)}',
+                () => error = detail.savedCents <= 0
+                    ? '已经没有可取的了'
+                    : '最多能取出 ${formatCents(detail.savedCents, withSymbol: true)}',
               );
               return;
             }
@@ -609,7 +634,7 @@ class _SavingsPageState extends ConsumerState<SavingsPage> {
                               ),
                               const SizedBox(height: 2),
                               Text(
-                                '目标 ${formatCents(totalTarget, withSymbol: true)} · 还差 ${formatCents((totalTarget - totalSaved).clamp(0, totalTarget), withSymbol: true)}',
+                                '目标 ${formatCents(totalTarget, withSymbol: true)} · 还差 ${formatCents(totalTarget > totalSaved ? totalTarget - totalSaved : 0, withSymbol: true)}',
                                 style: TextStyle(fontSize: 11.5, fontWeight: FontWeight.w800, color: c.pInk),
                               ),
                               const SizedBox(height: 8),
@@ -774,6 +799,14 @@ class _SavingsPageState extends ConsumerState<SavingsPage> {
               ),
             ],
           ),
+          if (g.overdrawnCents > 0) ...[
+            const SizedBox(height: 6),
+            NoticeBox(
+              '取出的比存入的多 ${formatCents(g.overdrawnCents, withSymbol: true)}，待核对',
+              key: ValueKey('savings-overdrawn-${g.goal.id}'),
+              tone: NoticeTone.warning,
+            ),
+          ],
           const SizedBox(height: 6),
           Row(
             children: [

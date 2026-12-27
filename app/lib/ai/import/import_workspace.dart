@@ -11,6 +11,7 @@ import '../../data/repositories/attachment_repository.dart';
 import '../../data/repositories/bill_repository.dart';
 import '../../data/repositories/ledger_repository.dart';
 import '../../data/repositories/refund_repository.dart';
+import '../ai_duplicate_checker.dart';
 import '../assistant_query_runner.dart';
 import '../desensitize.dart';
 import '../sandbox/js_sandbox.dart';
@@ -93,8 +94,8 @@ class ImportedBill {
     touched = true;
   }
 
-  /// 草稿重新生成后，靠它认出是不是同一笔。
-  Object get key => (table, row, amountCents, title);
+  /// 草稿重新生成后，先按内容认是不是同一笔。分类等用户和 AI 常改的不算。
+  Object get content => (table, row, type, amountCents, time, title, merchant, note);
 
   int get netCents => type == BillType.income ? amountCents : amountCents - refundCents - reimbursedCents;
   bool get dateOnly => time.hour == 0 && time.minute == 0 && time.second == 0;
@@ -120,7 +121,17 @@ class ImportWorkspace {
 
   /// 用现成处理程序打的底；空表示没有现成的。
   String preset = '';
-  bool committed = false;
+
+  /// 已经导入，或正在导入（这时别处不能把文件关掉）。
+  bool get committed => _done || _committing;
+  bool _done = false;
+  bool _committing = false;
+
+  /// 上次导入时没存上的图片张数。
+  int missingImages = 0;
+
+  /// 用户去掉过勾、这次草稿里暂时没有那一行的。
+  List<ImportedBill> _gone = [];
 
   int get rowCount => file.tables.fold(0, (n, t) => n + t.rows.length);
   List<ImportedBill> get ready => [for (final b in bills) if (b.skip.isEmpty) b];
@@ -209,12 +220,12 @@ class ImportWorkspace {
   }
 
   Future<Map<String, Object?>> _knownMerchants(_Names names) async {
-    final items = await BillRepository(db).getBillList(start: DateTime(2000), end: DateTime(2101));
+    final items = await BillRepository(db).merchantExamples(limit: 3000);
     final out = <String, Object?>{};
     // 按时间倒序，留最近一次的记法。
     for (final it in items) {
       final shop = it.bill.merchant.trim();
-      if (shop.isEmpty || it.category == null || out.containsKey(shop) || out.length >= 3000) continue;
+      if (it.category == null) continue;
       out[shop] = {
         'category': names.matcher.catPath(it.category),
         'account': names.matcher.accountName(it.bill),
@@ -232,7 +243,6 @@ class ImportWorkspace {
     final problems = <String, List<String>>{};
     final unknown = <String, Map<String, int>>{};
     final out = <ImportedBill>[];
-    final choices = {for (final b in bills) if (b.touched) b.key: b.selected};
     for (final (i, raw) in _draft.indexed) {
       if (raw is! Map) {
         (problems['不是对象'] ??= []).add('draft[$i]');
@@ -242,12 +252,10 @@ class ImportWorkspace {
       if (b == null) continue;
       out.add(b);
     }
+    final before = [...bills, ..._gone];
     bills = out;
     final repeated = await _markDuplicates(out);
-    for (final b in out) {
-      final picked = choices[b.key];
-      if (picked != null) b.pick(picked);
-    }
+    _keepChoices(before, out);
 
     final ready = [for (final b in out) if (b.skip.isEmpty) b];
     final skipped = <String, int>{};
@@ -273,7 +281,10 @@ class ImportWorkspace {
     final net = <int>[];
     for (final b in ready.where((b) => b.refundCents > 0 && b.table < file.tables.length)) {
       final cells = file.tables[b.table].rows.elementAtOrNull(b.row - 1) ?? const <String>[];
-      final cents = [for (final c in cells) if (_toMoney(c) case final double n?) (n.abs() * 100).round()];
+      final cents = [
+        for (final c in cells)
+          if (_toMoney(c) case final double n?) ?yuanNumberToCents(n.abs()),
+      ];
       final same = cents.where((c) => c == b.amountCents).length;
       // 全额退款时金额列和退款列一样：出现两次是退款前的，只出现一次、另一格是 0 就是退款后的。
       if (same >= (b.refundCents == b.amountCents ? 2 : 1)) {
@@ -295,7 +306,7 @@ class ImportWorkspace {
       final cells = file.tables[b.table].rows.elementAtOrNull(b.row - 1) ?? const <String>[];
       final cents = {
         for (final m in _anyNumber.allMatches(cells.join(' ')))
-          if (_toMoney(m.group(0)!) case final double n?) (n.abs() * 100).round(),
+          if (_toMoney(m.group(0)!) case final double n?) ?yuanNumberToCents(n.abs()),
       };
       b.amountUnclear = !cents.contains(b.amountCents) &&
           !(b.refundCents > 0 && cents.contains(b.amountCents - b.refundCents));
@@ -371,6 +382,54 @@ class ImportWorkspace {
     };
   }
 
+  /// 草稿重新生成后把用户的勾选接过来：内容一样的直接认，剩下的按来源行、行内顺序认。
+  /// 一行被拆开、合并或换了顺序认不准时，这一行有用户去掉过的就都不勾。
+  void _keepChoices(List<ImportedBill> before, List<ImportedBill> after) {
+    final old = <Object, List<ImportedBill>>{};
+    for (final b in before) {
+      (old[b.content] ??= []).add(b);
+    }
+    final matched = <ImportedBill>{};
+    final rest = <(int, int), List<ImportedBill>>{};
+    for (final b in after) {
+      final same = old[b.content];
+      if (same == null || same.isEmpty) {
+        (rest[(b.table, b.row)] ??= []).add(b);
+        continue;
+      }
+      final was = same.removeAt(0);
+      matched.add(was);
+      if (was.touched) b.pick(was.selected);
+    }
+    final left = <(int, int), List<ImportedBill>>{};
+    for (final b in before) {
+      if (!matched.contains(b)) (left[(b.table, b.row)] ??= []).add(b);
+    }
+    for (final MapEntry(key: row, value: next) in rest.entries) {
+      final was = left[row];
+      if (was == null) continue;
+      // 同一行有几笔时，金额和商户按顺序都对得上才认。
+      bool aligned() => was.indexed.every(
+        (e) => e.$2.amountCents == next[e.$1].amountCents && e.$2.merchant == next[e.$1].merchant,
+      );
+      if (was.length == next.length && (next.length == 1 || aligned())) {
+        for (final (i, b) in next.indexed) {
+          if (was[i].touched) b.pick(was[i].selected);
+        }
+      } else if (was.any((b) => b.touched && !b.selected)) {
+        for (final b in next) {
+          b.pick(false);
+        }
+      }
+    }
+    _gone = [
+      for (final MapEntry(key: row, value: was) in left.entries)
+        if (!rest.containsKey(row) && !after.any((b) => (b.table, b.row) == row))
+          for (final b in was)
+            if (b.touched && !b.selected) b,
+    ];
+  }
+
   Map<String, Object?> _preview(ImportedBill b) => {
     'time': _timeText(b.time),
     'type': b.type.name,
@@ -415,7 +474,12 @@ class ImportWorkspace {
         bad('$key 应该是大于 0 的数字', v);
         return 0;
       }
-      return (n * 100).round();
+      final converted = yuanNumberToCents(n);
+      if (converted == null) {
+        bad('$key 金额太大', v);
+        return 0;
+      }
+      return converted;
     }
 
     final time = _toTime(str('time'));
@@ -426,7 +490,9 @@ class ImportWorkspace {
         table: table,
         row: row,
         type: raw['type'] == 'income' ? BillType.income : BillType.expense,
-        amountCents: raw['amount'] is num ? ((raw['amount']! as num) * 100).round() : 0,
+        amountCents: raw['amount'] is num
+            ? yuanNumberToCents(raw['amount'] as num) ?? 0
+            : 0,
         time: time ?? DateTime(2000),
         title: str('title'),
         merchant: str('merchant'),
@@ -524,10 +590,20 @@ class ImportWorkspace {
     final list = [for (final b in all) if (b.skip.isEmpty) b];
     if (list.isEmpty) return 0;
     final times = [for (final b in list) b.time]..sort();
-    final existing = await BillRepository(db).getBillList(
-      start: DateTime(times.first.year, times.first.month, times.first.day),
-      end: DateTime(times.last.year, times.last.month, times.last.day + 1),
+    final amounts = {
+      for (final b in list) b.amountCents,
+      for (final b in list) if (b.refundCents > 0) b.amountCents - b.refundCents,
+    };
+    // 不需要图片、标签或退款汇总。保留原有时间倒序及同一旧账只抵一次的顺序。
+    final existing = await BillRepository(db).getBills(
+      amounts: amounts.length <= 10000 ? amounts : null,
+      start: duplicateSearchStart(times.first),
+      end: duplicateSearchEnd(times.last),
     );
+    final candidates = <(BillType, int), List<Bill>>{};
+    for (final bill in existing) {
+      (candidates[(bill.type, bill.amount)] ??= []).add(bill);
+    }
     final taken = <int>{};
     var n = 0;
     bool sameDay(DateTime a, DateTime b) => a.year == b.year && a.month == b.month && a.day == b.day;
@@ -535,11 +611,12 @@ class ImportWorkspace {
     for (final exact in [true, false]) {
       for (final b in list) {
         if (b.duplicate.isNotEmpty) continue;
-        for (final e in existing) {
-          final o = e.bill;
+        // 有退款时同时匹配原额和净额，两组仍需按原查询顺序遍历。
+        final rows = b.refundCents > 0 ? existing : candidates[(b.type, b.amountCents)] ?? const <Bill>[];
+        for (final o in rows) {
           if (taken.contains(o.id) || o.type != b.type) continue;
           if (o.amount != b.amountCents && (b.refundCents == 0 || o.amount != b.amountCents - b.refundCents)) continue;
-          final close = o.occurredAt.difference(b.time).abs() < const Duration(minutes: 2);
+          final close = isCloseInTime(o.occurredAt, b.time);
           final loose = sameDay(o.occurredAt, b.time) &&
               (atMidnight(b.time) ||
                   atMidnight(o.occurredAt) ||
@@ -561,70 +638,118 @@ class ImportWorkspace {
   // 入账
   // -------------------------------------------------------------------------
 
-  /// 把勾选的写进账本（一次事务，要么全成要么全不成），再逐张存图片。返回账单 id。
+  /// 把勾选的写进账本，返回账单 id。先存图片，再用一次事务写账单和附件，要么全成要么全不成。
+  /// 打不开的图片跳过，张数记在 [missingImages]。
   Future<List<int>> commit({
     MediaStore? mediaStore,
     Future<Uint8List> Function(Uint8List bytes)? shrink,
     void Function(int done, int total)? onImages,
   }) async {
+    // 在第一个 await 之前占住，连点两次也只写一次。
+    if (_committing) throw StateError('这份文件正在导入或已经导入过了');
     final list = chosen;
-    if (committed || list.isEmpty) throw StateError(committed ? '这份文件已经导入过了' : '没有要导入的账单');
-    final ledger = await LedgerRepository(db).getDefaultLedger();
-    final repo = BillRepository(db);
-    final refunds = RefundRepository(db);
-    final ids = <int>[];
-    await db.transaction(() async {
-      for (final b in list) {
-        final id = await repo.createBill(
-          ledgerId: ledger.id,
-          type: b.type,
-          amountCents: b.amountCents,
-          categoryId: b.categoryId,
-          accountId: b.accountId,
-          account: b.accountName ?? '',
-          occurredAt: b.time,
-          note: b.note,
-          merchant: b.merchant,
-          title: b.title,
-          memberId: b.memberId,
-          tagIds: b.tagIds,
-          originalAmountCents: b.originalCents,
-          discountAmountCents: b.originalCents > 0 ? b.originalCents - b.amountCents : 0,
-        );
-        if (b.refundCents > 0) {
-          await refunds.addRefund(
-            billId: id,
-            amountCents: b.refundCents,
-            occurredAt: b.refundAt ?? b.time,
-            reason: b.refundNote,
+    if (_done || list.isEmpty) throw StateError(_done ? '这份文件已经导入过了' : '没有要导入的账单');
+    _committing = true;
+    try {
+      // 图片按内容存，事务没写成、重试时不会多存。
+      final images = mediaStore == null ? null : await _saveImages(list, mediaStore, shrink, onImages);
+      final ledger = await LedgerRepository(db).getDefaultLedger();
+      final repo = BillRepository(db);
+      final refunds = RefundRepository(db);
+      final attachments = AttachmentRepository(db);
+      final ids = <int>[];
+      await db.transaction(() async {
+        await _assertTargets(list);
+        for (final (i, b) in list.indexed) {
+          final id = await repo.createBill(
+            ledgerId: ledger.id,
+            type: b.type,
+            amountCents: b.amountCents,
+            categoryId: b.categoryId,
+            accountId: b.accountId,
+            account: b.accountName ?? '',
+            occurredAt: b.time,
+            note: b.note,
+            merchant: b.merchant,
+            title: b.title,
+            memberId: b.memberId,
+            tagIds: b.tagIds,
+            originalAmountCents: b.originalCents,
+            discountAmountCents: b.originalCents > 0 ? b.originalCents - b.amountCents : 0,
           );
+          if (b.refundCents > 0) {
+            await refunds.addRefund(
+              billId: id,
+              amountCents: b.refundCents,
+              occurredAt: b.refundAt ?? b.time,
+              reason: b.refundNote,
+            );
+          }
+          if (b.reimburse != ReimburseStatus.none) {
+            await repo.updateReimbursement(
+              billId: id,
+              status: b.reimburse,
+              reimbursedCents: b.reimburse == ReimburseStatus.done ? b.reimbursedCents : null,
+            );
+          }
+          if (images != null && images[i].isNotEmpty) {
+            await attachments.addAttachments(ownerType: AttachmentOwnerType.bill, ownerId: id, items: images[i]);
+          }
+          ids.add(id);
         }
-        if (b.reimburse != ReimburseStatus.none) {
-          await repo.updateReimbursement(
-            billId: id,
-            status: b.reimburse,
-            reimbursedCents: b.reimburse == ReimburseStatus.done ? b.reimbursedCents : null,
-          );
-        }
-        ids.add(id);
+      });
+      _done = true;
+      missingImages = images == null
+          ? 0
+          : list.fold<int>(0, (n, b) => n + b.images.length) - images.fold<int>(0, (n, l) => n + l.length);
+      try {
+        file.close();
+      } catch (_) {
+        // 账已经记进去了，文件关不掉不能说成导入失败。
       }
-    });
-    committed = true;
-    if (mediaStore != null) await _saveImages(list, ids, mediaStore, shrink, onImages);
-    file.close();
-    return ids;
+      return ids;
+    } finally {
+      _committing = false;
+    }
   }
 
-  Future<void> _saveImages(
+  /// 预览之后分类、账户、成员、标签被删掉了就整份不导入。
+  Future<void> _assertTargets(List<ImportedBill> list) async {
+    Future<void> check(String label, Set<int> wanted, Future<List<int>> Function() alive) async {
+      if (wanted.isEmpty) return;
+      final found = (await alive()).toSet();
+      if (!found.containsAll(wanted)) throw StateError('要用的$label刚刚删掉了，请重新整理这份文件');
+    }
+
+    final categories = {for (final b in list) ?b.categoryId};
+    final accounts = {for (final b in list) ?b.accountId};
+    final members = {for (final b in list) ?b.memberId};
+    final tags = {for (final b in list) ...b.tagIds};
+    await check('分类', categories, () async => [
+      for (final c in await (db.select(db.categories)..where((c) => c.deletedAt.isNull())).get()) c.id,
+    ]);
+    await check('账户', accounts, () async => [
+      for (final a in await (db.select(db.accounts)..where((a) => a.deletedAt.isNull())).get()) a.id,
+    ]);
+    await check('成员', members, () async => [
+      for (final m in await (db.select(db.members)..where((m) => m.deletedAt.isNull())).get()) m.id,
+    ]);
+    await check('标签', tags, () async => [
+      for (final t in await (db.select(db.tags)..where((t) => t.deletedAt.isNull())).get()) t.id,
+    ]);
+  }
+
+  /// 逐张存图片，返回和 [list] 一一对应的附件。
+  Future<List<List<NewAttachment>>> _saveImages(
     List<ImportedBill> list,
-    List<int> ids,
     MediaStore mediaStore,
     Future<Uint8List> Function(Uint8List bytes)? shrink,
     void Function(int done, int total)? onImages,
   ) async {
     final total = list.fold<int>(0, (n, b) => n + b.images.length);
     var done = 0;
-    for (final (i, b) in list.indexed) {
+    final out = <List<NewAttachment>>[];
+    for (final b in list) {
       final items = <NewAttachment>[];
       for (final name in b.images) {
         try {
@@ -650,14 +775,9 @@ class ImportWorkspace {
         }
         onImages?.call(++done, total);
       }
-      if (items.isNotEmpty) {
-        await AttachmentRepository(db).addAttachments(
-          ownerType: AttachmentOwnerType.bill,
-          ownerId: ids[i],
-          items: items,
-        );
-      }
+      out.add(items);
     }
+    return out;
   }
 }
 

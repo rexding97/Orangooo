@@ -58,6 +58,8 @@ class AssistantDraft {
   bool saving = false;
 
   Map<String, dynamic> toJson() => {
+    // 记账靠它认出记过没有，重启后要还是同一个。
+    'id': draft.id,
     'type': draft.type,
     'amount': draft.amountCents,
     if (draft.discountCents > 0) ...{
@@ -87,7 +89,8 @@ class AssistantDraft {
     'discarded': discarded,
   };
 
-  factory AssistantDraft.fromJson(Map<String, dynamic> j) =>
+  /// 旧对话里没存编号的用 [fallbackId]。
+  factory AssistantDraft.fromJson(Map<String, dynamic> j, {required String fallbackId}) =>
       AssistantDraft(
           AiDraftState(
             type: j['type'] as String,
@@ -109,7 +112,7 @@ class AssistantDraft {
             memberId: j['member_id'] as int?,
             memberName: j['member'] as String?,
             original: Map<String, String>.from(j['original'] as Map),
-          ),
+          )..id = j['id'] as String? ?? fallbackId,
           reimburse: ReimburseStatus.values.byName(j['reimburse'] as String? ?? 'none'),
           recurring: DraftRecurring.parse(j['recurring']),
         )
@@ -274,17 +277,20 @@ class AssistantMessage {
       for (final v in (j[key] as List? ?? const [])) of(Map<String, dynamic>.from(v as Map)),
     ];
     final text = j['text'] as String;
-    return AssistantMessage(
+    final message = AssistantMessage(
         id: id,
         fromUser: j['user'] as bool,
         text: text,
         status: AssistantMsgStatus.values.byName(j['status'] as String),
         createdAt: _time(j['at']),
-      )
+      );
+    var draft = 0;
+    return message
       ..rawText = j['raw'] as String? ?? text
       ..retryText = j['retry'] as String? ?? ''
       ..errorCode = j['code'] as String? ?? ''
-      ..drafts = list('drafts', AssistantDraft.fromJson)
+      // 消息的编号和时间都存着，加上第几条，每次读回来都一样。
+      ..drafts = list('drafts', (d) => AssistantDraft.fromJson(d, fallbackId: '${message.logKey}_${draft++}'))
       ..actions = list('actions', AssistantAction.fromJson)
       ..sets = list('sets', AssistantBillSet.fromJson)
       ..links = list('links', AssistantLink.fromJson)

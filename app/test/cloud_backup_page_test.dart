@@ -19,16 +19,22 @@ import 'package:chengtuan_ledger/core/widgets/svg_asset_cache.dart';
 import 'package:chengtuan_ledger/data/cloud_backup/backup_crypto.dart';
 import 'package:chengtuan_ledger/data/cloud_backup/cloud_backup.dart';
 import 'package:chengtuan_ledger/data/cloud_backup/cloud_backup_controller.dart';
+import 'package:chengtuan_ledger/data/cloud_backup/webdav_client.dart';
 import 'package:chengtuan_ledger/data/database/app_database.dart';
 import 'package:chengtuan_ledger/data/database/tables.dart';
+import 'package:chengtuan_ledger/data/ledgers/ledger_contracts.dart';
+import 'package:chengtuan_ledger/data/ledgers/ledger_providers.dart';
 import 'package:chengtuan_ledger/data/media/media_store.dart';
 import 'package:chengtuan_ledger/data/repositories/attachment_repository.dart';
 import 'package:chengtuan_ledger/data/repositories/bill_repository.dart';
 import 'package:chengtuan_ledger/data/providers.dart';
 import 'package:chengtuan_ledger/data/seed/seed_data.dart';
 import 'package:chengtuan_ledger/features/ledgers/ledger_widgets.dart';
+import 'package:chengtuan_ledger/features/settings/cloud_backup_page.dart';
+import 'package:chengtuan_ledger/sync/sync_backend.dart';
 
 import 'fake_webdav.dart';
+import 'ledger_ui_fakes.dart';
 import 'test_fonts.dart';
 
 class _Vault implements CloudBackupVault {
@@ -294,8 +300,165 @@ void main() {
     await tester.tap(_key('cloud-use-code'));
     await until(() => _key('cloud-find').evaluate().isNotEmpty);
     expect(tester.widget<Switch>(_key('cloud-enabled')).value, isFalse, reason: '接上已有的备份不会自动开始传');
+    // 进度文件读不出来：开关是关着的，也要看得到原因。
+    CloudBackupState.fileOf(media).writeAsStringSync('{"enabled":');
+    await tester.runAsync(() => container.read(cloudBackupProvider.notifier).refresh());
+    await tester.pumpAndSettle();
+    expect(tester.widget<Switch>(_key('cloud-enabled')).value, isFalse);
+    expect(find.text(CloudBackupState.unreadable), findsOneWidget);
     await tester.tap(_key('cloud-find'));
     await until(() => find.textContaining(' 笔 · ').evaluate().isNotEmpty);
     expect(tester.takeException(), isNull);
   });
+
+  Future<void> exerciseRestore(WidgetTester tester, {required bool history}) async {
+    HttpOverrides.global = null;
+    late FakeWebDav server;
+    late Directory tmp;
+    late AppDatabase source;
+    late AppDatabase target;
+    late MediaStore media;
+    late String uuid;
+    final key = BackupKey.generate();
+    await tester.runAsync(() async {
+      server = await FakeWebDav.start();
+      tmp = await Directory.systemTemp.createTemp('cloud_page_restore_');
+      media = MediaStore(Directory('${tmp.path}/a'));
+      await media.ensureDirectories();
+      source = AppDatabase(NativeDatabase.memory(), deviceId: 'a');
+      await seedIfNeeded(source, now: DateTime(2026, 12, 1));
+      uuid = (await source.select(source.ledgers).get()).single.uuid;
+      final dav = WebDavClient(baseUrl: server.url, username: 'u', password: 'p');
+      final cloud = CloudBackup(dav: dav, key: key);
+      final ledger = await source.select(source.ledgers).getSingle();
+      for (var day = 1; day <= (history ? 2 : 1); day++) {
+        final id = await BillRepository(source).createBill(
+          ledgerId: ledger.id,
+          type: BillType.expense,
+          amountCents: 1234 * day,
+          occurredAt: DateTime(2026, 12, day),
+        );
+        if (!history) {
+          final bytes = utf8.encode('虚构原图');
+          final sha = sha256.convert(bytes).toString();
+          final path = 'media/originals/${sha.substring(0, 2)}/$sha.png';
+          await MediaStore.writeFile(media.originalFile(path), bytes);
+          await AttachmentRepository(source).addAttachment(
+            ownerType: AttachmentOwnerType.bill, ownerId: id, sha256: sha,
+            originalPath: path, thumbPath: 'media/thumbs/$sha.jpg', kind: 'bill',
+          );
+        }
+        await cloud.backup(db: source, mediaStore: media, now: DateTime.utc(2026, 12, day, 12));
+      }
+      if (history) {
+        final latest = server.files.keys.singleWhere((k) => k.endsWith('20261202-120000.ogb'));
+        server.files[latest] = server.files[latest]!.sublist(0, 12);
+      } else {
+        final file = server.files.keys.singleWhere((k) => k.contains('/blobs/o/'));
+        server.files[file] = server.files[file]!.sublist(0, 12);
+        final attachment = await source.select(source.attachments).getSingle();
+        await media.originalFile(attachment.originalPath).delete();
+      }
+      dav.close();
+      target = AppDatabase(NativeDatabase.memory(), deviceId: 'b');
+    });
+    addTearDown(
+      () => tester.runAsync(() async {
+        await server.close();
+        await source.close();
+        await target.close();
+        tmp.deleteSync(recursive: true);
+      }),
+    );
+    final vault = _Vault()
+      ..value = CloudBackupConfig(url: server.url, username: 'u', password: 'p', code: key.code).toJson();
+    final manager = FakeLedgerManager([testLedger('a', '日常')]);
+    manager.runtimes
+      ..['a'] = LedgerRuntime(localId: 'a', db: source, mediaStore: media, backendFactory: (_) => LocalBackend())
+      ..['new'] = LedgerRuntime(
+        localId: 'new',
+        db: target,
+        mediaStore: MediaStore(Directory('${tmp.path}/b')),
+        backendFactory: (_) => LocalBackend(),
+      );
+    await pumpLedgerPage(
+      tester,
+      const CloudBackupPage(),
+      overrides: [
+        appDatabaseProvider.overrideWithValue(source),
+        mediaStoreProvider.overrideWithValue(media),
+        ledgerManagerProvider.overrideWithValue(manager),
+        cloudBackupVaultProvider.overrideWithValue(vault),
+        cloudBackupTempDirProvider.overrideWithValue(() async => tmp),
+        otherBackupsProvider.overrideWith((ref) => Stream.value(const [])),
+      ],
+    );
+    Future<void> until(Finder finder) async {
+      for (var i = 0; i < 300 && finder.evaluate().isEmpty; i++) {
+        await tester.runAsync(() => Future<void>.delayed(const Duration(milliseconds: 20)));
+        await tester.pump(const Duration(milliseconds: 100));
+      }
+      expect(finder, findsWidgets);
+    }
+
+    Future<void> tap(String k) async {
+      await until(_key(k));
+      await tester.pump(const Duration(seconds: 1));
+      await tester.ensureVisible(_key(k));
+      await tester.pump();
+      await tester.tap(_key(k));
+      await tester.pump(const Duration(milliseconds: 100));
+    }
+
+    if (!history) {
+      await tap('cloud-fill-images');
+      await until(find.textContaining('1 个文件已损坏'));
+      expect(find.textContaining('网盘缺少 1 张缩略图'), findsOneWidget);
+      expect(find.text('图片都在，不用补'), findsNothing);
+    }
+    await tap('cloud-find');
+    await tap('cloud-ledger-$uuid');
+    if (history) {
+      await until(_key('cloud-snapshot-cancel'));
+      final local = DateTime.utc(2026, 12, 2, 12).toLocal();
+      expect(find.text(local.toString().split('.').first), findsOneWidget);
+      await tap('cloud-snapshot-cancel');
+      expect(manager.ledgers, hasLength(1));
+      await tap('cloud-ledger-$uuid');
+      await tap('cloud-snapshot-20261202-120000.ogb');
+      await tap('name-ok');
+      await until(find.textContaining('这份备份无法读取'));
+      expect(manager.ledgers, hasLength(1));
+      expect(manager.calls.where((c) => c.startsWith('create ')), isEmpty);
+      await tap('cloud-ledger-$uuid');
+      await tap('cloud-snapshot-20261201-120000.ogb');
+    }
+    await tap('name-ok');
+    await until(_key('confirm-ok'));
+    manager.error = StateError('打不开');
+    await tap('confirm-ok');
+    await until(find.textContaining('没能打开'));
+    expect(find.textContaining('已恢复为新账本'), findsOneWidget);
+    expect(find.textContaining('1 笔账单'), findsOneWidget);
+    await tester.runAsync(() async {
+      expect((await target.select(target.bills).getSingle()).amount, 1234);
+      expect(await source.select(source.bills).get(), hasLength(history ? 2 : 1));
+    });
+    expect(find.text('没有成功，请再试一次'), findsNothing);
+    expect(manager.calls.last, 'activate new');
+    expect(manager.ledgers.map((l) => l.localId), ['a', 'new']);
+    // 收尾要删临时文件，是真的读写，得让它跑完。
+    for (var n = 0; n < 10; n++) {
+      await tester.runAsync(() => Future<void>.delayed(const Duration(milliseconds: 20)));
+      await tester.pump(const Duration(seconds: 1));
+    }
+    expect(find.text('没有成功，请再试一次'), findsNothing);
+    expect(tmp.listSync().where((f) => f.path.endsWith('.zip')), isEmpty);
+    expect(tester.takeException(), isNull);
+  }
+
+  testWidgets('从网盘恢复好了但打不开：账本留着，不说没有成功',
+      (tester) => exerciseRestore(tester, history: false));
+  testWidgets('网盘历史版本：取消或最新一份损坏不建账，改选旧版按实际笔数报告',
+      (tester) => exerciseRestore(tester, history: true));
 }

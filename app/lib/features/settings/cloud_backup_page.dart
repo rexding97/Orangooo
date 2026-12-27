@@ -10,6 +10,7 @@ import '../../core/router/app_router.dart';
 import '../../core/theme/app_colors.dart';
 import '../../core/theme/app_tints.dart';
 import '../../core/utils/format.dart';
+import '../../core/widgets/candy_widgets.dart';
 import '../../ai/ai_preferences.dart';
 import '../../data/backup/ledger_backup.dart';
 import '../../data/cloud_backup/backup_crypto.dart';
@@ -280,26 +281,72 @@ class _CloudBackupPageState extends ConsumerState<CloudBackupPage> {
     }
   });
 
-  Future<void> _restore(CloudBackupConfig config, CloudLedger ledger) async {
-    final name = await askName(
-      context,
-      title: '恢复为一本新账本',
-      confirmLabel: '恢复',
-      initial: '${ledger.name.isEmpty ? '我的账本' : ledger.name}（恢复）',
-      message: '会新建一本只存在本机的账本，现有账本都不受影响。先恢复账单，图片接着在后面补。',
-    );
-    if (name == null || !mounted) return;
-    final manager = ref.read(ledgerManagerProvider);
-    String? created;
-    await _do('正在取回账单…', () async {
+  String _snapshotLabel(String name) {
+    final time = CloudBackup.snapshotLocalTime(name);
+    if (time == null) return name;
+    return '${time.year}-${two(time.month)}-${two(time.day)} ${timeLabel(time)}:${two(time.second)}';
+  }
+
+  Future<String?> _chooseSnapshot(List<String> names) => showDialog<String>(
+    context: context,
+    builder: (ctx) => AlertDialog(
+      title: const Text('选择恢复时间'),
+      content: SizedBox(
+        width: double.maxFinite,
+        child: ListView.builder(
+          shrinkWrap: true,
+          itemCount: names.length,
+          itemBuilder: (_, i) => ListTile(
+            key: ValueKey('cloud-snapshot-${names[i]}'),
+            contentPadding: EdgeInsets.zero,
+            title: Text(_snapshotLabel(names[i])),
+            subtitle: i == 0 ? const Text('最新备份') : null,
+            onTap: () => Navigator.of(ctx).pop(names[i]),
+          ),
+        ),
+      ),
+      actions: [
+        TextButton(
+          key: const ValueKey('cloud-snapshot-cancel'),
+          onPressed: () => Navigator.of(ctx).pop(),
+          child: const Text('取消'),
+        ),
+      ],
+    ),
+  );
+
+  Future<void> _restore(CloudBackupConfig config, CloudLedger ledger) {
+    return _do('正在查看备份…', () async {
       final dav = config.dav();
       final cloud = config.open(dav);
-      final zip = File('${(await ref.read(cloudBackupTempDirProvider)()).path}/cloud-restore.zip');
+      final manager = ref.read(ledgerManagerProvider);
+      String? created;
+      File? zip;
       try {
         final snapshots = await cloud.snapshots(ledger.uuid);
         if (snapshots.isEmpty) throw const CloudBackupException('网盘上找不到这本账的备份');
-        await cloud.downloadSnapshot(ledger.uuid, snapshots.first, zip);
+        if (!mounted) return;
+        setState(() => _note = '');
+        final selected = snapshots.length == 1 ? snapshots.single : await _chooseSnapshot(snapshots);
+        if (selected == null || !mounted) return;
+        final name = await askName(
+          context,
+          title: '恢复为一本新账本',
+          confirmLabel: '恢复',
+          initial: '${ledger.name.isEmpty ? '我的账本' : ledger.name}（恢复）',
+          message: '将恢复 ${_snapshotLabel(selected)} 的备份。新账本只存在本机，现有账本不受影响。先恢复账单，再补图片。',
+        );
+        if (name == null || !mounted) return;
+        setState(() => _note = '正在取回账单…');
         final uuid = const Uuid().v4();
+        zip = File('${(await ref.read(cloudBackupTempDirProvider)()).path}/cloud-restore-$uuid.zip');
+        try {
+          await cloud.downloadSnapshot(ledger.uuid, selected, zip);
+        } on BackupCryptoException {
+          throw CloudBackupException(snapshots.length > 1
+              ? '这份备份无法读取，请核对恢复码或重新选择其他时间的备份'
+              : '这份备份无法读取，请核对恢复码和网盘文件');
+        }
         // 恢复完之前标成「正在加入」，中途被杀也不会当成一本完整的账。
         final made = await manager.create(
           name: name,
@@ -310,7 +357,7 @@ class _CloudBackupPageState extends ConsumerState<CloudBackupPage> {
         );
         created = made.localId;
         final runtime = await manager.open(made.localId);
-        await LedgerBackupService(
+        final imported = await LedgerBackupService(
           db: runtime.db,
           mediaStore: runtime.mediaStore,
         ).importFile(zip, asNew: RestoreAsNew(ledgerUuid: uuid, name: name));
@@ -337,10 +384,11 @@ class _CloudBackupPageState extends ConsumerState<CloudBackupPage> {
         if (!mounted) return;
         setState(() {
           _note = [
-            '已恢复为新账本「$name」：${ledger.bills} 笔账单。',
+            '已恢复为新账本「$name」：${imported.billCount} 笔账单。',
             if (imageError.isNotEmpty) '图片没有补完（$imageError），打开那本账后到这里点「补齐图片」。',
-            if (images.missing > 0) '有 ${images.missing} 张图片网盘上只有缩略图。',
-            if (images.damaged > 0) '有 ${images.damaged} 张图片已损坏，没有恢复。',
+            if (images.missing > 0) '网盘缺少 ${images.missing} 个原图或图标文件。',
+            if (images.missingThumbs > 0) '网盘缺少 ${images.missingThumbs} 张缩略图。',
+            if (images.damaged > 0) '有 ${images.damaged} 个图片文件已损坏，未能恢复。',
           ].join('');
         });
         final open = await confirmAction(
@@ -351,19 +399,24 @@ class _CloudBackupPageState extends ConsumerState<CloudBackupPage> {
           danger: false,
         );
         if (!open || !mounted) return;
-        await manager.activate(made.localId);
-        if (mounted) context.go(AppRoutes.home);
+        // 账本已经恢复好了，打不开不能报成恢复失败，不然会再恢复出一本。
+        try {
+          await manager.activate(made.localId);
+          if (mounted) context.go(AppRoutes.home);
+        } catch (_) {
+          if (mounted) showAppSnack(context, '没能打开，请到「我的账本」里再试');
+        }
       } catch (_) {
         if (created != null) {
           try {
-            await manager.deleteLocal(created!);
+            await manager.deleteLocal(created);
           } catch (_) {}
         }
         rethrow;
       } finally {
         dav.close();
         try {
-          await zip.delete();
+          await zip?.delete();
         } catch (_) {}
       }
     });
@@ -388,9 +441,14 @@ class _CloudBackupPageState extends ConsumerState<CloudBackupPage> {
           );
       if (mounted) {
         setState(
-          () => _note = r.restored == 0 && r.missing == 0
+          () => _note = r.restored == 0 && r.missing == 0 && r.missingThumbs == 0 && r.damaged == 0
               ? '图片都在，不用补'
-              : '补回 ${r.restored} 个文件${r.missing > 0 ? '，${r.missing} 张网盘上没有原图' : ''}',
+              : [
+                  '补回 ${r.restored} 个文件',
+                  if (r.missing > 0) '网盘缺少 ${r.missing} 个原图或图标文件',
+                  if (r.missingThumbs > 0) '网盘缺少 ${r.missingThumbs} 张缩略图',
+                  if (r.damaged > 0) '${r.damaged} 个文件已损坏，未能恢复',
+                ].join('，'),
         );
       }
     } finally {
@@ -660,11 +718,12 @@ class _CloudBackupPageState extends ConsumerState<CloudBackupPage> {
           const SizedBox(height: 8),
           _bar(c, status.progress?.fraction, const ValueKey('cloud-progress')),
         ],
-        if (!status.running && status.on && (s?.lastError ?? '').isNotEmpty)
+        // 没开着也要显示：备份记录读不出来时，开关就是关着的。
+        if (!status.running && (s?.lastError ?? '').isNotEmpty)
           Padding(
             padding: const EdgeInsets.only(top: 8),
             child: NoticeBox(
-              '上次没成功：${s!.lastError}',
+              status.on ? '上次没成功：${s!.lastError}' : s!.lastError,
               key: const ValueKey('cloud-error'),
               tone: NoticeTone.warning,
             ),

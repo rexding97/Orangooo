@@ -7,12 +7,71 @@ import '../database/tables.dart';
 import 'models.dart';
 import 'stream_utils.dart';
 
+/// 把账单金额改到低于「已退款 + 已报销」时抛出。
+class BillAmountLimitError extends StateError {
+  BillAmountLimitError({required this.refundedCents, required this.reimbursedCents})
+      : super('金额不能低于已退款和已报销的合计：已退款 ${formatCents(refundedCents, withSymbol: true)}，'
+            '已报销 ${formatCents(reimbursedCents, withSymbol: true)}');
+
+  /// 有效退款合计（分）。
+  final int refundedCents;
+
+  /// 已报销金额（分）。
+  final int reimbursedCents;
+}
+
+/// 一次删账单实际动了哪些记录（id → 删除后的版本号）。撤销时版本号对得上才恢复。
+class BillDeletion {
+  const BillDeletion({
+    required this.billId,
+    required this.rev,
+    this.refunds = const {},
+    this.attachments = const {},
+    this.tagLinks = const {},
+  });
+
+  factory BillDeletion.fromJson(Map<String, dynamic> json) {
+    Map<int, int> revs(String key) => {
+          for (final e in (json[key] as Map? ?? const {}).entries)
+            int.parse('${e.key}'): (e.value as num).toInt(),
+        };
+    return BillDeletion(
+      billId: (json['bill_id'] as num).toInt(),
+      rev: (json['rev'] as num).toInt(),
+      refunds: revs('refunds'),
+      attachments: revs('attachments'),
+      tagLinks: revs('tag_links'),
+    );
+  }
+
+  final int billId;
+  final int rev;
+  final Map<int, int> refunds;
+  final Map<int, int> attachments;
+  final Map<int, int> tagLinks;
+
+  Map<String, dynamic> toJson() {
+    Map<String, int> revs(Map<int, int> map) => {for (final e in map.entries) '${e.key}': e.value};
+    return {
+      'bill_id': billId,
+      'rev': rev,
+      'refunds': revs(refunds),
+      'attachments': revs(attachments),
+      'tag_links': revs(tagLinks),
+    };
+  }
+}
+
 /// 账单读写。净额统一通过 [computeNetAmountCents] 计算：原金额 − 累计退款 − 已报销金额。
 class BillRepository {
   BillRepository(this.db);
 
   final AppDatabase db;
   static const _uuid = Uuid();
+
+  /// 本次运行里最近的删除清单，按数据库分开，给界面上只带账单 id 的撤销用。
+  static final _recent = Expando<Map<int, BillDeletion>>();
+  static const _recentLimit = 2000;
 
   // ---------------------------------------------------------------------------
   // 写入
@@ -125,22 +184,31 @@ class BillRepository {
     if (amountCents <= 0) {
       throw ArgumentError.value(amountCents, 'amountCents', '金额必须大于 0');
     }
-    final current = await getBill(id);
-    if (current == null) {
-      throw StateError('账单不存在或已删除');
-    }
-    final rawDiscount = discountAmountCents ?? current.discountAmount;
-    final rawOriginal = originalAmountCents ?? current.originalAmount;
-    final discount = rawDiscount < 0 ? 0 : rawDiscount;
-    final original = discount > 0
-        ? (rawOriginal > amountCents ? rawOriginal : amountCents + discount)
-        : 0;
-    final accountText = await _resolveAccountText(
-      accountId: accountId,
-      account: account,
-    );
-    final now = DateTime.now();
+    // 读、校验、写在同一个事务里，期间插不进新的退款或报销。
     await db.transaction(() async {
+      final current = await getBill(id);
+      if (current == null) {
+        throw StateError('账单不存在或已删除');
+      }
+      // 只在这次确实把金额改低时拦：多端同步可能留下已经超额的账单，改备注、调高金额不能被卡住。
+      if (amountCents < current.amount) {
+        final refunded = await _refundedCents(id);
+        final reimbursed = _reimbursedOf(current);
+        if (amountCents < refunded + reimbursed) {
+          throw BillAmountLimitError(refundedCents: refunded, reimbursedCents: reimbursed);
+        }
+      }
+      final rawDiscount = discountAmountCents ?? current.discountAmount;
+      final rawOriginal = originalAmountCents ?? current.originalAmount;
+      final discount = rawDiscount < 0 ? 0 : rawDiscount;
+      final original = discount > 0
+          ? (rawOriginal > amountCents ? rawOriginal : amountCents + discount)
+          : 0;
+      final accountText = await _resolveAccountText(
+        accountId: accountId,
+        account: account,
+      );
+      final now = DateTime.now();
       await (db.update(db.bills)..where((b) => b.id.equals(id))).write(
         BillsCompanion(
           type: Value(type),
@@ -173,7 +241,7 @@ class BillRepository {
     int? reimbursedCents,
     DateTime? reimbursedAt,
     String reimburseNote = '',
-  }) async {
+  }) => db.transaction(() async {
     final current = await getBill(billId);
     if (current == null) {
       throw StateError('账单不存在或已删除');
@@ -188,7 +256,8 @@ class BillRepository {
       if (amount <= 0) {
         throw ArgumentError.value(amount, 'reimbursedCents', '报销金额必须大于 0');
       }
-      if (amount > current.amount - refunded) {
+      // 只拦报得比原来多的：同步留下的超额账单要能改低报销、改报销备注。
+      if (amount > current.amount - refunded && amount > _reimbursedOf(current)) {
         throw ArgumentError.value(
           amount,
           'reimbursedCents',
@@ -209,27 +278,25 @@ class BillRepository {
         rev: Value(current.rev + 1),
       ),
     );
-  }
+  });
 
   int _reimbursedOf(Bill bill) =>
       bill.reimburseStatus == ReimburseStatus.done ? bill.reimbursedAmount : 0;
 
-  Future<void> setBillTags(int billId, List<int> tagIds) async {
+  Future<void> setBillTags(int billId, List<int> tagIds) => db.transaction(() async {
     final current = await getBill(billId);
     if (current == null) {
       throw StateError('账单不存在或已删除');
     }
     final now = DateTime.now();
-    await db.transaction(() async {
-      await _replaceBillTags(billId, tagIds, now);
-      await (db.update(db.bills)..where((b) => b.id.equals(billId))).write(
-        BillsCompanion(
-          updatedAt: Value(now),
-          rev: Value(current.rev + 1),
-        ),
-      );
-    });
-  }
+    await _replaceBillTags(billId, tagIds, now);
+    await (db.update(db.bills)..where((b) => b.id.equals(billId))).write(
+      BillsCompanion(
+        updatedAt: Value(now),
+        rev: Value(current.rev + 1),
+      ),
+    );
+  });
 
   Future<void> _replaceBillTags(int billId, List<int> tagIds, DateTime now) async {
     final activeLinks = await (db.select(db.billTags)
@@ -258,6 +325,31 @@ class BillRepository {
     }
   }
 
+  /// 只留本次撤销会删除的行。关联的新增、移除或改动也算冲突。
+  /// 在保存事务结束前读取一次，撤销事务内再读取一次。Drift 行按字段比较。
+  Future<Set<Object>> deletionSnapshot(Iterable<int> bills, Iterable<int> refunds) async {
+    final ids = bills.toSet();
+    final standalone = refunds.toSet();
+    if (ids.isEmpty && standalone.isEmpty) return const {};
+    final related = await (db.select(db.refunds)
+          ..where((r) => r.deletedAt.isNull() & (r.billId.isIn(ids) | r.id.isIn(standalone))))
+        .get();
+    final refundIds = related.map((r) => r.id);
+    return {
+      ...await _activeBills(ids),
+      ...related,
+      if (ids.isNotEmpty)
+        ...await (db.select(db.billTags)
+              ..where((l) => l.deletedAt.isNull() & l.billId.isIn(ids)))
+            .get(),
+      ...await (db.select(db.attachments)
+            ..where((a) => a.deletedAt.isNull() &
+                ((a.ownerType.equalsValue(AttachmentOwnerType.bill) & a.ownerId.isIn(ids)) |
+                    (a.ownerType.equalsValue(AttachmentOwnerType.refund) & a.ownerId.isIn(refundIds)))))
+          .get(),
+    };
+  }
+
   /// 软删除账单，并级联软删除它的退款与全部图片附件（同步时作为墓碑推送）。
   Future<void> softDeleteBill(int id) async {
     final current = await getBill(id);
@@ -265,7 +357,7 @@ class BillRepository {
     await db.transaction(() => _softDeleteBillInTx(current));
   }
 
-  Future<void> _softDeleteBillInTx(Bill current) async {
+  Future<BillDeletion> _softDeleteBillInTx(Bill current) async {
     final id = current.id;
     final now = DateTime.now();
     final refunds = await (db.select(db.refunds)
@@ -295,10 +387,13 @@ class BillRepository {
     final tagLinks = await (db.select(db.billTags)
           ..where((bt) => bt.billId.equals(id) & bt.deletedAt.isNull()))
         .get();
+    // 时间只存到秒：和这笔账单下早先单独删掉的撞在同一秒就往后挪，
+    // 没有清单时还能按时间分开。updatedAt 参与同步合并，仍用当前时间。
+    final deletedAt = await _unusedDeleteTime(id, now);
     for (final link in tagLinks) {
       await (db.update(db.billTags)..where((bt) => bt.id.equals(link.id))).write(
         BillTagsCompanion(
-          deletedAt: Value(now),
+          deletedAt: Value(deletedAt),
           updatedAt: Value(now),
           rev: Value(link.rev + 1),
         ),
@@ -307,7 +402,7 @@ class BillRepository {
     for (final r in refunds) {
       await (db.update(db.refunds)..where((t) => t.id.equals(r.id))).write(
         RefundsCompanion(
-          deletedAt: Value(now),
+          deletedAt: Value(deletedAt),
           updatedAt: Value(now),
           rev: Value(r.rev + 1),
         ),
@@ -316,7 +411,7 @@ class BillRepository {
     for (final a in [...billAttachments, ...refundAttachments]) {
       await (db.update(db.attachments)..where((t) => t.id.equals(a.id))).write(
         AttachmentsCompanion(
-          deletedAt: Value(now),
+          deletedAt: Value(deletedAt),
           updatedAt: Value(now),
           rev: Value(a.rev + 1),
         ),
@@ -324,66 +419,175 @@ class BillRepository {
     }
     await (db.update(db.bills)..where((b) => b.id.equals(id))).write(
       BillsCompanion(
-        deletedAt: Value(now),
+        deletedAt: Value(deletedAt),
         updatedAt: Value(now),
         rev: Value(current.rev + 1),
       ),
     );
+    final deletion = BillDeletion(
+      billId: id,
+      rev: current.rev + 1,
+      refunds: {for (final r in refunds) r.id: r.rev + 1},
+      attachments: {for (final a in [...billAttachments, ...refundAttachments]) a.id: a.rev + 1},
+      tagLinks: {for (final l in tagLinks) l.id: l.rev + 1},
+    );
+    final recent = _recent[db] ??= <int, BillDeletion>{};
+    recent.remove(id);
+    recent[id] = deletion;
+    if (recent.length > _recentLimit) recent.remove(recent.keys.first);
+    return deletion;
+  }
+
+  Future<DateTime> _unusedDeleteTime(int billId, DateTime now) async {
+    final refunds = await (db.select(db.refunds)..where((r) => r.billId.equals(billId))).get();
+    final attachments = await (db.select(db.attachments)
+          ..where(
+            (a) =>
+                (a.ownerType.equalsValue(AttachmentOwnerType.bill) & a.ownerId.equals(billId)) |
+                (a.ownerType.equalsValue(AttachmentOwnerType.refund) &
+                    a.ownerId.isIn([for (final r in refunds) r.id])),
+          ))
+        .get();
+    final links = await (db.select(db.billTags)..where((t) => t.billId.equals(billId))).get();
+    int second(DateTime d) => d.millisecondsSinceEpoch ~/ 1000;
+    final taken = {
+      for (final d in [
+        ...refunds.map((r) => r.deletedAt),
+        ...attachments.map((a) => a.deletedAt),
+        ...links.map((l) => l.deletedAt),
+      ])
+        if (d != null) second(d),
+    };
+    var at = now;
+    while (taken.contains(second(at))) {
+      at = at.add(const Duration(seconds: 1));
+    }
+    return at;
   }
 
   /// 撤销 [softDeleteBill] / [batchDeleteBills]，返回恢复了几笔。
   ///
-  /// 跟着账单一起删的退款、图片、标签用的是同一个删除时间，照这个找回来；
-  /// 删账单之前就单独删掉的不动，标签本身已经删掉的也不再挂上。
-  Future<int> restoreBills(Iterable<int> billIds) => db.transaction(() async {
+  /// 优先用本次运行里记下的删除清单；没有的话（重启过、超出上限）按删除时间找回跟着账单一起删的
+  /// 退款、图片、标签。[deletedBy] 给旧版操作记录用：只恢复在那个时间点前后删掉的账单。
+  Future<int> restoreBills(Iterable<int> billIds, {DateTime? deletedBy}) => db.transaction(() async {
     var restored = 0;
     for (final id in billIds.toSet()) {
-      final bill = await (db.select(db.bills)..where((b) => b.id.equals(id))).getSingleOrNull();
-      final deletedAt = bill?.deletedAt;
-      if (bill == null || deletedAt == null) continue;
-      final now = DateTime.now();
-      final refunds = await (db.select(db.refunds)
-            ..where((r) => r.billId.equals(id) & r.deletedAt.equals(deletedAt)))
-          .get();
-      for (final r in refunds) {
+      var deletion = deletedBy == null ? (_recent[db]?[id]) : null;
+      if (deletion == null) {
+        final bill = await (db.select(db.bills)..where((b) => b.id.equals(id))).getSingleOrNull();
+        final deletedAt = bill?.deletedAt;
+        if (bill == null || deletedAt == null) continue;
+        if (deletedBy != null) {
+          final gap = deletedBy.difference(deletedAt).inSeconds;
+          if (gap < -2 || gap > 60) continue;
+        }
+        deletion = await _deletionByTime(bill, deletedAt);
+      }
+      if (await _restoreDeletion(deletion)) restored++;
+    }
+    return restored;
+  });
+
+  /// 按删除清单恢复；之后又恢复过、再删过或改过的记录不动。返回恢复了几笔账单。
+  Future<int> restoreDeletions(Iterable<BillDeletion> deletions) => db.transaction(() async {
+    var restored = 0;
+    for (final deletion in deletions) {
+      if (await _restoreDeletion(deletion)) restored++;
+    }
+    return restored;
+  });
+
+  Future<BillDeletion> _deletionByTime(Bill bill, DateTime deletedAt) async {
+    final refunds = await (db.select(db.refunds)
+          ..where((r) => r.billId.equals(bill.id) & r.deletedAt.equals(deletedAt)))
+        .get();
+    final attachments = await (db.select(db.attachments)
+          ..where(
+            (a) =>
+                a.deletedAt.equals(deletedAt) &
+                ((a.ownerType.equalsValue(AttachmentOwnerType.bill) & a.ownerId.equals(bill.id)) |
+                    (a.ownerType.equalsValue(AttachmentOwnerType.refund) &
+                        a.ownerId.isIn([for (final r in refunds) r.id]))),
+          ))
+        .get();
+    final links = await (db.select(db.billTags)
+          ..where((t) => t.billId.equals(bill.id) & t.deletedAt.equals(deletedAt)))
+        .get();
+    return BillDeletion(
+      billId: bill.id,
+      rev: bill.rev,
+      refunds: {for (final r in refunds) r.id: r.rev},
+      attachments: {for (final a in attachments) a.id: a.rev},
+      tagLinks: {for (final l in links) l.id: l.rev},
+    );
+  }
+
+  Future<bool> _restoreDeletion(BillDeletion deletion) async {
+    final id = deletion.billId;
+    final bill = await (db.select(db.bills)..where((b) => b.id.equals(id))).getSingleOrNull();
+    if (bill == null || bill.deletedAt == null || bill.rev != deletion.rev) return false;
+    final now = DateTime.now();
+    final refunds = await (db.select(db.refunds)..where((r) => r.billId.equals(id))).get();
+    final alive = <int>{};
+    for (final r in refunds) {
+      if (r.deletedAt == null) {
+        alive.add(r.id);
+      } else if (deletion.refunds[r.id] == r.rev) {
+        alive.add(r.id);
         await (db.update(db.refunds)..where((t) => t.id.equals(r.id))).write(
           RefundsCompanion(deletedAt: const Value(null), updatedAt: Value(now), rev: Value(r.rev + 1)),
         );
       }
-      final attachments = await (db.select(db.attachments)
-            ..where(
-              (a) =>
-                  a.deletedAt.equals(deletedAt) &
-                  ((a.ownerType.equalsValue(AttachmentOwnerType.bill) & a.ownerId.equals(id)) |
-                      (a.ownerType.equalsValue(AttachmentOwnerType.refund) &
-                          a.ownerId.isIn([for (final r in refunds) r.id]))),
-            ))
-          .get();
-      for (final a in attachments) {
-        await (db.update(db.attachments)..where((t) => t.id.equals(a.id))).write(
-          AttachmentsCompanion(deletedAt: const Value(null), updatedAt: Value(now), rev: Value(a.rev + 1)),
-        );
-      }
-      final links = await (db.select(db.billTags).join([
-        innerJoin(db.tags, db.tags.id.equalsExp(db.billTags.tagId)),
-      ])
-            ..where(
-              db.billTags.billId.equals(id) & db.billTags.deletedAt.equals(deletedAt) & db.tags.deletedAt.isNull(),
-            ))
-          .get();
-      for (final row in links) {
-        final link = row.readTable(db.billTags);
-        await (db.update(db.billTags)..where((t) => t.id.equals(link.id))).write(
-          BillTagsCompanion(deletedAt: const Value(null), updatedAt: Value(now), rev: Value(link.rev + 1)),
-        );
-      }
-      await (db.update(db.bills)..where((b) => b.id.equals(id))).write(
-        BillsCompanion(deletedAt: const Value(null), updatedAt: Value(now), rev: Value(bill.rev + 1)),
-      );
-      restored++;
     }
-    return restored;
-  });
+    final attachments = await (db.select(db.attachments)
+          ..where((a) => a.id.isIn(deletion.attachments.keys) & a.deletedAt.isNotNull()))
+        .get();
+    for (final a in attachments) {
+      if (deletion.attachments[a.id] != a.rev) continue;
+      if (a.ownerType == AttachmentOwnerType.refund && !alive.contains(a.ownerId)) continue;
+      await (db.update(db.attachments)..where((t) => t.id.equals(a.id))).write(
+        AttachmentsCompanion(deletedAt: const Value(null), updatedAt: Value(now), rev: Value(a.rev + 1)),
+      );
+    }
+    final links = await (db.select(db.billTags).join([
+      innerJoin(db.tags, db.tags.id.equalsExp(db.billTags.tagId)),
+    ])
+          ..where(
+            db.billTags.id.isIn(deletion.tagLinks.keys) &
+                db.billTags.deletedAt.isNotNull() &
+                db.tags.deletedAt.isNull(),
+          ))
+        .get();
+    for (final row in links) {
+      final link = row.readTable(db.billTags);
+      if (deletion.tagLinks[link.id] != link.rev) continue;
+      await (db.update(db.billTags)..where((t) => t.id.equals(link.id))).write(
+        BillTagsCompanion(deletedAt: const Value(null), updatedAt: Value(now), rev: Value(link.rev + 1)),
+      );
+    }
+    // 删除期间分类、账户可能已经删掉了，不能挂回去。账户名文字留着。
+    // 标签在上面恢复关联时已经滤掉了删掉的；成员照旧，和没删过的旧账一样算在「已删除」里。
+    final categoryId = bill.categoryId;
+    final accountId = bill.accountId;
+    final categoryGone = categoryId != null &&
+        await (db.select(db.categories)..where((c) => c.id.equals(categoryId) & c.deletedAt.isNull()))
+                .getSingleOrNull() ==
+            null;
+    final accountGone = accountId != null &&
+        await (db.select(db.accounts)..where((a) => a.id.equals(accountId) & a.deletedAt.isNull()))
+                .getSingleOrNull() ==
+            null;
+    await (db.update(db.bills)..where((b) => b.id.equals(id))).write(
+      BillsCompanion(
+        categoryId: categoryGone ? const Value(null) : const Value.absent(),
+        accountId: accountGone ? const Value(null) : const Value.absent(),
+        deletedAt: const Value(null),
+        updatedAt: Value(now),
+        rev: Value(bill.rev + 1),
+      ),
+    );
+    return true;
+  }
 
   // ---------------------------------------------------------------------------
   // 批量编辑：都在同一个事务里完成，所有写入自动进入同步队列
@@ -407,11 +611,13 @@ class BillRepository {
   Future<List<Bill>> getBillsByIds(Iterable<int> billIds) => _activeBills(billIds);
 
   Future<List<Bill>> _activeBills(Iterable<int> billIds) async {
-    final ids = billIds.toSet().toList();
+    final ids = billIds.toSet();
     if (ids.isEmpty) return const [];
-    return (db.select(db.bills)
-          ..where((b) => b.id.isIn(ids) & b.deletedAt.isNull()))
+    final rows = await (db.select(db.bills)
+          ..where((b) => _among(b.id, ids.toList()) & b.deletedAt.isNull()))
         .get();
+    // 太多时上面没按编号筛，这里补上。
+    return [for (final b in rows) if (ids.contains(b.id)) b];
   }
 
   Future<void> batchAddTags(Iterable<int> billIds, List<int> tagIds) async {
@@ -538,6 +744,14 @@ class BillRepository {
     return refunds.fold<int>(0, (sum, r) => sum + r.amount);
   }
 
+  /// 批量改成 [status] 时这笔为什么不动；null 表示会改。助手的预览和这里的执行用同一处判断。
+  Future<String?> reimburseSkipReason(Bill bill, ReimburseStatus status) async {
+    if (status != ReimburseStatus.done) return null;
+    if (bill.reimburseStatus == ReimburseStatus.done && bill.reimbursedAmount > 0) return '已经报销过';
+    if (bill.amount - await _refundedCents(bill.id) <= 0) return '已全额退款';
+    return null;
+  }
+
   Future<void> batchSetReimbursement(
     Iterable<int> billIds,
     ReimburseStatus status,
@@ -546,14 +760,10 @@ class BillRepository {
     await db.transaction(() async {
       final bills = await _activeBills(billIds);
       for (final bill in bills) {
+        if (await reimburseSkipReason(bill, status) != null) continue;
         if (status == ReimburseStatus.done) {
-          if (bill.reimburseStatus == ReimburseStatus.done &&
-              bill.reimbursedAmount > 0) {
-            continue;
-          }
-          // 报销金额 = 账单金额 − 已退款；已经全额退款的账单不用报销，跳过。
+          // 报销金额 = 账单金额 − 已退款。
           final reimbursable = bill.amount - await _refundedCents(bill.id);
-          if (reimbursable <= 0) continue;
           await (db.update(db.bills)..where((b) => b.id.equals(bill.id))).write(
             BillsCompanion(
               reimburseStatus: const Value(ReimburseStatus.done),
@@ -580,15 +790,18 @@ class BillRepository {
     });
   }
 
-  Future<void> batchDeleteBills(Iterable<int> billIds) async {
+  /// 返回实际删掉的每一笔的清单，撤销时交给 [restoreDeletions]。
+  Future<List<BillDeletion>> batchDeleteBills(Iterable<int> billIds) async {
     final ids = billIds.toSet().toList();
-    if (ids.isEmpty) return;
-    await db.transaction(() async {
+    if (ids.isEmpty) return const [];
+    return db.transaction(() async {
+      final deletions = <BillDeletion>[];
       for (final id in ids) {
         final current = await getBill(id);
         if (current == null) continue;
-        await _softDeleteBillInTx(current);
+        deletions.add(await _softDeleteBillInTx(current));
       }
+      return deletions;
     });
   }
 
@@ -622,17 +835,49 @@ class BillRepository {
   }
 
   Future<List<Bill>> getBills({
+    int? accountId,
+    Set<int>? amounts,
     DateTime? start,
     DateTime? end,
     int? memberId,
-  }) {
+  }) async {
     final query = db.select(db.bills)
       ..where((b) => _billFilter(b, start: start, end: end, memberId: memberId))
       ..orderBy([
         (b) => OrderingTerm.desc(b.occurredAt),
         (b) => OrderingTerm.desc(b.id),
       ]);
+    if (amounts != null) {
+      if (amounts.isEmpty) return const [];
+      query.where((b) => b.amount.isIn(amounts));
+    }
+    if (accountId != null) {
+      final account = await (db.select(db.accounts)..where((a) => a.id.equals(accountId))).getSingleOrNull();
+      if (account == null) return const [];
+      // 先过滤其他账户。旧数据保留 Dart trim 的 Unicode 空白语义。
+      query.where((b) => b.accountId.equals(accountId) | b.accountId.isNull());
+      return (await query.get())
+          .where((b) => b.accountId != null || b.account.trim() == account.name)
+          .toList();
+    }
     return query.get();
+  }
+
+  /// 导入时仅为每个商户最近一条有分类的账单加载标签和其他关联。
+  Future<List<BillListItem>> merchantExamples({required int limit}) async {
+    final query = db.select(db.bills)
+      ..where((row) => _billFilter(row, start: DateTime(2000), end: DateTime(2101)) &
+          row.merchant.equals('').not() & row.categoryId.isNotNull())
+      ..orderBy([(b) => OrderingTerm.desc(b.occurredAt), (b) => OrderingTerm.desc(b.id)]);
+    final categories = (await db.select(db.categories).get()).map((c) => c.id).toSet();
+    final seen = <String>{};
+    final chosen = <Bill>[];
+    for (final bill in await query.get()) {
+      if (chosen.length >= limit) break;
+      final name = bill.merchant.trim();
+      if (name.isNotEmpty && categories.contains(bill.categoryId) && seen.add(name)) chosen.add(bill);
+    }
+    return _buildItems(chosen);
   }
 
   /// 默认账本里有没有账单，不管哪个月。
@@ -666,21 +911,6 @@ class BillRepository {
         (b) => OrderingTerm.desc(b.id),
       ]);
     return query.watch();
-  }
-
-  Future<List<Bill>> _filterByAccount(List<Bill> bills, int? accountId) async {
-    if (accountId == null) return bills;
-    final account = await (db.select(db.accounts)
-          ..where((a) => a.id.equals(accountId)))
-        .getSingleOrNull();
-    if (account == null) return const [];
-    return bills
-        .where(
-          (b) =>
-              b.accountId == accountId ||
-              (b.accountId == null && b.account.trim() == account.name),
-        )
-        .toList();
   }
 
   /// 只取 [ids] 里的。太多时不筛：SQLite 一条语句最多带三万多个参数，
@@ -736,14 +966,19 @@ class BillRepository {
     int? tagId,
     int? accountId,
   }) async {
-    var bills = await getBills(start: start, end: end, memberId: memberId);
+    var bills = await getBills(start: start, end: end, memberId: memberId, accountId: accountId);
     if (tagId != null) {
       final allowed = await _billIdsHavingTag(tagId);
       bills = bills.where((b) => allowed.contains(b.id)).toList();
     }
-    bills = await _filterByAccount(bills, accountId);
     return _buildItems(bills);
   }
+
+  // 与 _buildItems、标签和账户筛选的读取范围保持一致。
+  TableUpdateQuery get _listChanges => TableUpdateQuery.onAllTables([
+        db.bills, db.accounts, db.categories, db.members, db.tags,
+        db.billTags, db.attachments, db.refunds,
+      ]);
 
   Stream<List<BillListItem>> watchBillList({
     required DateTime start,
@@ -761,13 +996,33 @@ class BillRepository {
         tagId: tagId,
         accountId: accountId,
       ),
+      query: _listChanges,
     );
   }
 
   /// 整本账，搜索页和选原账单时一次读好，再用 [filterBills] 边输边找。
   Future<List<BillListItem>> getAllItems() async => _buildItems(await getBills());
 
-  Stream<List<BillListItem>> watchAllItems() => watchWithTableUpdates(db, getAllItems);
+  /// 退款加报销超过账单金额、等着核对的账单（不限月份，转账不算），新的在前。
+  /// 在 SQL 里筛出来，不把全部账单读进内存。
+  Future<List<BillListItem>> getOverBills() async {
+    final rows = await db.customSelect(
+      'SELECT b.id FROM bills b '
+      'LEFT JOIN refunds r ON r.bill_id = b.id AND r.deleted_at IS NULL '
+      'WHERE b.deleted_at IS NULL AND b.type <> ? '
+      'GROUP BY b.id '
+      'HAVING COALESCE(SUM(r.amount), 0) '
+      '+ CASE WHEN b.reimburse_status = ? THEN b.reimbursed_amount ELSE 0 END > b.amount',
+      variables: [Variable(BillType.transfer.name), Variable(ReimburseStatus.done.name)],
+    ).get();
+    final bills = [...await _activeBills([for (final row in rows) row.read<int>('id')])];
+    bills.sort((a, b) => b.occurredAt.compareTo(a.occurredAt));
+    return _buildItems(bills);
+  }
+
+  Stream<List<BillListItem>> watchOverBills() => watchWithTableUpdates(db, getOverBills);
+
+  Stream<List<BillListItem>> watchAllItems() => watchWithTableUpdates(db, getAllItems, query: _listChanges);
 
   /// 标签筛选命中的账单 id：一级标签自动带上它的二级标签。
   Future<Set<int>> _billIdsHavingTag(int tagId) async {

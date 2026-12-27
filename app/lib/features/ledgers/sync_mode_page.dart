@@ -81,6 +81,9 @@ class _SyncModePageState extends ConsumerState<SyncModePage> {
   ConvertProgress? _progress;
   String _error = '';
   bool _acceptMissing = false;
+
+  /// 上次转化时发现坏了、又没取到完好原图的张数；估算查不出来，重新检查时要带着。
+  int _damaged = 0;
   bool _abandoning = false;
 
   final _ledgerName = TextEditingController();
@@ -107,6 +110,7 @@ class _SyncModePageState extends ConsumerState<SyncModePage> {
 
   Future<void> _inspect(LocalLedger ledger, LedgerMode to) async {
     setState(() {
+      if (to != _to) _damaged = 0;
       _stage = _Stage.planning;
       _to = to;
       _plan = null;
@@ -161,6 +165,7 @@ class _SyncModePageState extends ConsumerState<SyncModePage> {
     void fail(Object e) {
       if (!mounted) return;
       setState(() {
+        if (e is ConvertException) _damaged = e.damagedImages;
         _error = friendlyError(e, '转化没有完成，请重试。');
         _stage = _Stage.failed;
       });
@@ -446,7 +451,7 @@ class _SyncModePageState extends ConsumerState<SyncModePage> {
   };
 
   List<Widget> _review(LocalLedger ledger, ConvertPlan plan) {
-    final needAccept = plan.unsyncedDevices.isNotEmpty || plan.missingOriginals > 0;
+    final needAccept = plan.unsyncedDevices.isNotEmpty || plan.missingOriginals > 0 || _damaged > 0;
     return [
       LedgerCard(
         child: Column(
@@ -471,6 +476,7 @@ class _SyncModePageState extends ConsumerState<SyncModePage> {
               [
                 if (plan.pendingCount > 0) '本机还有 ${plan.pendingCount} 条改动没同步，会先同步完再转。',
                 if (plan.missingOriginals > 0) '有 ${plan.missingOriginals} 张图片本机没有原图，会先去取。',
+                if (_damaged > 0) '上次转化时发现 $_damaged 张图片的文件坏了，没能取到完好的；再转会重新取一次。',
                 if (plan.unsyncedDevices.isNotEmpty)
                   '连不上这些设备，它们可能还有改动没传过来：${plan.unsyncedDevices.map(deviceName).join('、')}。',
                 if (plan.pendingCount == 0 && !needAccept) '都同步好了。',
@@ -498,7 +504,7 @@ class _SyncModePageState extends ConsumerState<SyncModePage> {
               title: BodyText(
                 [
                   if (plan.unsyncedDevices.isNotEmpty) '上面这些设备没传过来的改动，不等了。',
-                  if (plan.missingOriginals > 0) '取不到的原图也继续，只保留缩略图。',
+                  if (plan.missingOriginals > 0 || _damaged > 0) '取不到的原图也继续，只保留缩略图。',
                 ].join(),
                 strong: true,
               ),

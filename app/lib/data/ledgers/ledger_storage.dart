@@ -77,5 +77,8 @@ Future<void> deleteMediaFiles(Directory support, String mediaRoot) async {
       final outside = Directory(p.join(support.path, folder));
       if (await outside.exists()) await outside.delete(recursive: true);
     }
+    // 自动备份开没开、传过哪些图也记在外面，留着会让以后用这个位置的账本误以为已经备份过。
+    final backupState = File(p.join(support.path, 'cloud_backup.json'));
+    if (await backupState.exists()) await backupState.delete();
   }
 }

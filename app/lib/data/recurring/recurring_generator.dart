@@ -38,14 +38,41 @@ class RecurringGenerator {
 
   final AppDatabase db;
 
+  /// 每本账最后一次补齐成功的日子，按数据库实例记；关库重开自然清空。
+  /// 启动、同步、直连和回到前台都看这一份，失败当天回前台才会重试。
+  static final Expando<DateTime> _doneDay = Expando<DateTime>('recurringDueDone');
+
+  /// 这本账最后一次补齐成功的日子；没成功过是 null。
+  static DateTime? doneDayFor(AppDatabase db) => _doneDay[db];
+
   Future<RecurringGenerationResult> generateDue({DateTime? now}) async {
     final timestamp = now ?? DateTime.now();
     final today = dateOnly(timestamp);
+    try {
+      final result = await _generateDue(timestamp, today);
+      _doneDay[db] = today;
+      return result;
+    } catch (_) {
+      _doneDay[db] = null;
+      rethrow;
+    }
+  }
+
+  Future<RecurringGenerationResult> _generateDue(DateTime timestamp, DateTime today) async {
     await _removeDuplicateTags(timestamp);
     final rules = await (db.select(db.recurringRules)
           ..where((r) => r.deletedAt.isNull() & r.enabled.equals(true)))
         .get();
     if (rules.isEmpty) return RecurringGenerationResult.empty;
+
+    // 分类、账户一次查出来：别的手机删掉后同步过来的规则可能还指着它们，
+    // 新生成的账单按恢复账单的规则处理，不挂回已删的分类和账户。
+    final activeCategoryIds = {
+      for (final c in await (db.select(db.categories)..where((c) => c.deletedAt.isNull())).get()) c.id,
+    };
+    final activeAccountIds = {
+      for (final a in await (db.select(db.accounts)..where((a) => a.deletedAt.isNull())).get()) a.id,
+    };
 
     final generatedIds = <int>[];
     // 自动生成的账单不能盖掉别的设备上已经改过的同一期。
@@ -55,6 +82,17 @@ class RecurringGenerator {
         final start = dateOnly(rule.startDate);
         final end = rule.endDate == null ? null : dateOnly(rule.endDate!);
 
+        // 只读索引中的有效期次，避免为已有账单重复计算 UUID 和加载整行。
+        // 空缺仍走下方的 UUID、软删除和直连删除记录检查。
+        final bills = db.bills;
+        final active = await (db.selectOnly(bills)
+              ..addColumns([bills.recurringOccurrence])
+              ..where(bills.recurringRuleId.equals(rule.id) &
+                  bills.deletedAt.isNull() &
+                  bills.recurringOccurrence.isNotNull()))
+            .get();
+        final covered = {for (final row in active) row.read(bills.recurringOccurrence)};
+        final last = rule.lastOccurrence?.trim() ?? '';
         final due = <_DueOccurrence>[];
         // 上限保护：每天一期的规则也覆盖 270 年。
         for (var index = 0; index < 100000; index++) {
@@ -68,7 +106,7 @@ class RecurringGenerator {
           if (end != null && occ.isAfter(end)) break;
           final key = occurrenceDateKey(occ);
           // last_occurrence 只是优化：它之前的期次不再重复扫描。
-          final last = rule.lastOccurrence?.trim() ?? '';
+          if (covered.contains(key)) continue;
           if (last.isNotEmpty && key.compareTo(last) <= 0) continue;
           due.add(_DueOccurrence(key, occ, recurringBillUuid(rule.uuid, key)));
         }
@@ -136,15 +174,22 @@ class RecurringGenerator {
           // 自动生成的数据，更新时间记那一期的日子：别的手机后来的删改一定比它新，
           // 这台晚打开也不会把删掉的账又推回去。
           final stamp = item.date.isBefore(timestamp) ? item.date : timestamp;
+          // 分类已删就归为未分类；账户已删就只留名字。成员归属和标签照旧。
+          final categoryId = rule.categoryId != null && activeCategoryIds.contains(rule.categoryId)
+              ? rule.categoryId
+              : null;
+          final accountId = rule.accountId != null && activeAccountIds.contains(rule.accountId)
+              ? rule.accountId
+              : null;
           final billId = await db.into(db.bills).insert(
                 BillsCompanion.insert(
                   uuid: item.uuid,
                   ledgerId: rule.ledgerId,
                   type: rule.type,
                   amount: rule.amount,
-                  categoryId: Value(rule.categoryId),
+                  categoryId: Value(categoryId),
                   account: Value(rule.account),
-                  accountId: Value(rule.accountId),
+                  accountId: Value(accountId),
                   occurredAt: item.date,
                   note: Value(rule.note),
                   merchant: Value(rule.merchant),

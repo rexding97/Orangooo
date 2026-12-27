@@ -27,6 +27,7 @@ import '../categories/category_grid_picker.dart';
 import '../home/widgets/bill_card.dart' show CategoryIconBox;
 import '../image_order/image_order_sheet.dart';
 import '../image_viewer/fullscreen_image_viewer.dart';
+import '../ledgers/ledger_widgets.dart';
 import '../ledgers/ledger_writable.dart';
 import '../reimburse/reimburse_editor.dart';
 import 'bill_detail_providers.dart';
@@ -231,6 +232,7 @@ class _BillDetailPageState extends ConsumerState<BillDetailPage> {
                       child: Column(
                         crossAxisAlignment: CrossAxisAlignment.stretch,
                         children: [
+                          if (detail.overCents > 0) _buildOverNotice(detail),
                           _buildCarousel(context, detail, mediaStore),
                           if (detail.attachments.isNotEmpty)
                             _buildCarouselMeta(context, detail, mediaStore),
@@ -746,9 +748,29 @@ class _BillDetailPageState extends ConsumerState<BillDetailPage> {
             reimburseNote: done ? draft.note : '',
           );
       if (mounted) showAppSnack(context, '报销设置已保存');
+    } on ArgumentError catch (e) {
+      if (mounted) showAppSnack(context, '保存失败：${e.message}');
     } catch (e) {
       if (mounted) showAppSnack(context, '保存失败：$e');
     }
+  }
+
+  /// 多端合并后退款（和报销）超过了原金额：说清多了多少、现在按多少算、该怎么办。
+  Widget _buildOverNotice(BillDetail detail) {
+    final what = !detail.hasReimbursement
+        ? '退款'
+        : (detail.hasRefund ? '退款和报销加起来' : '报销');
+    final fix = !detail.hasReimbursement ? '退款' : (detail.hasRefund ? '退款或报销' : '报销');
+    final base = detail.bill.type == BillType.income ? '原金额' : '原价';
+    return Padding(
+      padding: const EdgeInsets.fromLTRB(16, 2, 16, 6),
+      child: NoticeBox(
+        '$what比$base多 ${formatCents(detail.overCents, withSymbol: true)}，待核对。'
+        '这笔先按 0 元计入收支，请改掉多余的一笔$fix。',
+        key: const ValueKey('bill-detail-over'),
+        tone: NoticeTone.warning,
+      ),
+    );
   }
 
   Widget _buildReimburseCard(BuildContext context, BillDetail detail) {
@@ -1305,6 +1327,22 @@ class _BillDetailPageState extends ConsumerState<BillDetailPage> {
     );
   }
 
+  /// 删掉这笔退款后净额怎么变：超额账单上删掉多余的一笔，净额可能还是 0。
+  String _refundDeleteHint(Refund r) {
+    final detail = ref.read(billDetailProvider(widget.billId)).value;
+    final back = detail == null
+        ? r.amount
+        : computeNetAmountCents(
+              amountCents: detail.bill.amount,
+              refundedCents: detail.refundedCents - r.amount,
+              reimbursedCents: detail.reimbursedCents,
+            ) -
+            detail.netAmountCents;
+    return back > 0
+        ? '删除后这笔账单的净额会加回 ${formatCents(back, withSymbol: true)}。'
+        : '删除后这笔账单的净额仍是 ${formatCents(0, withSymbol: true)}。';
+  }
+
   /// 点退款记录：看完整原因和全部附图；记错了可以修改，或删掉（需要确认）。
   Future<void> _showRefundSheet(RefundWithAttachments item, MediaStore mediaStore) async {
     final r = item.refund;
@@ -1403,7 +1441,7 @@ class _BillDetailPageState extends ConsumerState<BillDetailPage> {
           shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(20)),
           title: Text('删除这笔退款？', style: TextStyle(fontSize: 15, fontWeight: FontWeight.w800, color: c.text)),
           content: Text(
-            '删除后这笔账单的净额会加回 ${formatCents(r.amount, withSymbol: true)}。',
+            _refundDeleteHint(r),
             style: TextStyle(fontSize: 12, color: c.text2),
           ),
           actions: [

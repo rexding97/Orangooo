@@ -163,65 +163,78 @@ class _ItemEditPageState extends ConsumerState<ItemEditPage> {
       final repo = ref.read(itemRepositoryProvider);
       final mediaStore = ref.read(mediaStoreProvider);
       final attachRepo = ref.read(attachmentRepositoryProvider);
+      final db = ref.read(appDatabaseProvider);
+      // 新图片先存进图库，主记录和附件关联在同一个事务里：图片写失败时物品也回滚，重试不会多出一条。
+      final imported = await importDraftImages(
+        mediaStore: mediaStore,
+        drafts: _images,
+        kind: 'item',
+      );
       if (_isEdit) {
         final itemId = widget.editItemId!;
-        await repo.updateItem(
-          id: itemId,
-          typeId: _typeId,
-          name: name,
-          brand: _brandCtrl.text,
-          spec: _specCtrl.text,
-          unit: _unitCtrl.text,
-          quantity: qty,
-          totalCostCents: cost ?? 0,
-          purchasedAt: _purchasedAt,
-          channel: _channelCtrl.text,
-          location: _locationCtrl.text,
-          expiryAt: _expiryAt,
-          trackingMode: _trackingMode,
-          targetCostCents: target ?? 0,
-        );
-        await syncDraftAttachments(
-          repo: attachRepo,
-          mediaStore: mediaStore,
-          ownerType: AttachmentOwnerType.item,
-          ownerId: itemId,
-          originals: _originalAttachments,
-          drafts: _images,
-          kind: 'item',
-        );
+        await db.transaction(() async {
+          await repo.updateItem(
+            id: itemId,
+            typeId: _typeId,
+            name: name,
+            brand: _brandCtrl.text,
+            spec: _specCtrl.text,
+            unit: _unitCtrl.text,
+            quantity: qty,
+            totalCostCents: cost ?? 0,
+            purchasedAt: _purchasedAt,
+            channel: _channelCtrl.text,
+            location: _locationCtrl.text,
+            expiryAt: _expiryAt,
+            trackingMode: _trackingMode,
+            targetCostCents: target ?? 0,
+          );
+          await syncDraftAttachments(
+            repo: attachRepo,
+            mediaStore: mediaStore,
+            ownerType: AttachmentOwnerType.item,
+            ownerId: itemId,
+            originals: _originalAttachments,
+            drafts: _images,
+            kind: 'item',
+            imported: imported,
+          );
+        });
         if (mounted) {
           Navigator.of(context).pop(true);
         }
       } else {
         final ledger = await ref.read(ledgerRepositoryProvider).getDefaultLedger();
         final existing = ref.read(itemsProvider).value ?? const <ItemDetail>[];
-        final itemId = await repo.createItem(
-          ledgerId: ledger.id,
-          typeId: _typeId,
-          name: name,
-          brand: _brandCtrl.text,
-          spec: _specCtrl.text,
-          unit: _unitCtrl.text,
-          quantity: qty,
-          totalCostCents: cost ?? 0,
-          purchasedAt: _purchasedAt,
-          channel: _channelCtrl.text,
-          location: _locationCtrl.text,
-          expiryAt: _expiryAt,
-          trackingMode: _trackingMode,
-          targetCostCents: target ?? 0,
-          colorSlot: existing.length % 4,
-        );
-        await syncDraftAttachments(
-          repo: attachRepo,
-          mediaStore: mediaStore,
-          ownerType: AttachmentOwnerType.item,
-          ownerId: itemId,
-          originals: const [],
-          drafts: _images,
-          kind: 'item',
-        );
+        await db.transaction(() async {
+          final itemId = await repo.createItem(
+            ledgerId: ledger.id,
+            typeId: _typeId,
+            name: name,
+            brand: _brandCtrl.text,
+            spec: _specCtrl.text,
+            unit: _unitCtrl.text,
+            quantity: qty,
+            totalCostCents: cost ?? 0,
+            purchasedAt: _purchasedAt,
+            channel: _channelCtrl.text,
+            location: _locationCtrl.text,
+            expiryAt: _expiryAt,
+            trackingMode: _trackingMode,
+            targetCostCents: target ?? 0,
+            colorSlot: existing.length % 4,
+          );
+          await syncDraftAttachments(
+            repo: attachRepo,
+            mediaStore: mediaStore,
+            ownerType: AttachmentOwnerType.item,
+            ownerId: itemId,
+            originals: const [],
+            drafts: _images,
+            kind: 'item',
+            imported: imported,
+          );
+        });
         if (!mounted) return;
         showAppSnack(context, '已添加物品「$name」');
         Navigator.of(context).pop(true);

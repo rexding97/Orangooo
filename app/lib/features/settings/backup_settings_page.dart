@@ -107,7 +107,7 @@ class _BackupSettingsPageState extends ConsumerState<BackupSettingsPage> {
         return;
       }
       final missing = exported.missingOriginals;
-      if (includeImages) {
+      if (includeImages && missing == 0) {
         await saveLastFullBackup(ref.read(appDatabaseProvider), now);
         if (!mounted) return;
         ref.invalidate(lastFullBackupProvider);
@@ -116,7 +116,7 @@ class _BackupSettingsPageState extends ConsumerState<BackupSettingsPage> {
         _status = '已导出 ${exported.recordCount} 条记录'
             '${includeImages ? '、${exported.imageCount} 张图片' : '（不含图片）'}'
             '，共 ${(exported.bytes / 1024 / 1024).toStringAsFixed(1)} MB。'
-            '${missing > 0 ? '\n有 $missing 张图没拿到原图，只备份了缩略图；${devices == null ? '连上家里的服务器' : '等有原图的手机上线后'}再导一次就能补全。' : ''}';
+            '${missing > 0 ? '\n有 $missing 张图没拿到原图，只备份了缩略图，这次不算完整备份；${devices == null ? '连上家里的服务器' : '等有原图的手机上线后'}再导一次就能补全。' : ''}';
       });
       showAppSnack(context, missing > 0 ? '备份已保存，但有 $missing 张缺原图' : '备份已保存');
     } catch (e) {
@@ -248,6 +248,7 @@ class _BackupSettingsPageState extends ConsumerState<BackupSettingsPage> {
 
   Future<void> _restoreInto(LedgerManager manager, File file, String name) async {
     String? created;
+    final LedgerBackupImportResult result;
     try {
       final uuid = const Uuid().v4();
       // 恢复完之前标成「正在加入」，中途被杀也不会当成一本完整的账。
@@ -260,32 +261,12 @@ class _BackupSettingsPageState extends ConsumerState<BackupSettingsPage> {
       );
       created = ledger.localId;
       final runtime = await manager.open(ledger.localId);
-      final result = await LedgerBackupService(db: runtime.db, mediaStore: runtime.mediaStore).importFile(
+      result = await LedgerBackupService(db: runtime.db, mediaStore: runtime.mediaStore).importFile(
         file,
         asNew: RestoreAsNew(ledgerUuid: uuid, name: name),
         onProgress: (done, total) => _progress('正在恢复图片', done, total),
       );
       await manager.setState(ledger.localId, LedgerState.ready);
-      created = null;
-      if (!mounted) return;
-      setState(() {
-        _status = '已恢复为新账本「$name」：${result.recordCount} 条记录、${result.imageCount} 张图片。'
-            '${result.damagedImages > 0 ? '有 ${result.damagedImages} 个图片文件已损坏，没有恢复。' : ''}';
-      });
-      final open = await confirmAction(
-        context,
-        title: '现在打开「$name」？',
-        message: '以后也可以在「我的账本」里切换。',
-        confirmLabel: '打开',
-        danger: false,
-      );
-      if (!open || !mounted) return;
-      try {
-        await manager.activate(ledger.localId);
-        if (mounted) context.go(AppRoutes.home);
-      } catch (_) {
-        if (mounted) showAppSnack(context, '没能打开，请到「我的账本」里再试');
-      }
     } catch (e) {
       if (created != null) {
         try {
@@ -296,6 +277,27 @@ class _BackupSettingsPageState extends ConsumerState<BackupSettingsPage> {
       final reason = e is LedgerBackupFormatException ? e.message : '请确认文件完整、手机还有空间，再试一次';
       setState(() => _status = '恢复失败：$reason。现有账本没有变化。');
       showAppSnack(context, '恢复失败：$reason');
+      return;
+    }
+    // 到这里账本已经恢复好了：后面再出什么错，都不能删掉它，也不能说恢复失败。
+    if (!mounted) return;
+    setState(() {
+      _status = '已恢复为新账本「$name」：${result.recordCount} 条记录、${result.imageCount} 张图片。'
+          '${result.damagedImages > 0 ? '有 ${result.damagedImages} 个图片文件已损坏，没有恢复。' : ''}';
+    });
+    final open = await confirmAction(
+      context,
+      title: '现在打开「$name」？',
+      message: '以后也可以在「我的账本」里切换。',
+      confirmLabel: '打开',
+      danger: false,
+    );
+    if (!open || !mounted) return;
+    try {
+      await manager.activate(created);
+      if (mounted) context.go(AppRoutes.home);
+    } catch (_) {
+      if (mounted) showAppSnack(context, '没能打开，请到「我的账本」里再试');
     }
   }
 
@@ -355,33 +357,37 @@ class _BackupSettingsPageState extends ConsumerState<BackupSettingsPage> {
       _busy = true;
       _status = '正在恢复备份…';
     });
+    // 只有 importFile 本身出错才算导入失败：它返回时账本已经换掉了。
+    final LedgerBackupImportResult result;
     try {
-      final result = await _service().importFile(
+      result = await _service().importFile(
         File(picked.path),
         onProgress: (done, total) => _progress('正在恢复图片', done, total),
       );
-      try {
-        await File(picked.path).delete();
-      } catch (_) {}
-      if (!mounted) return;
-      setState(() {
-        _status = '已恢复 ${result.recordCount} 条记录、${result.imageCount} 张图片。'
-            '${result.damagedImages > 0 ? '有 ${result.damagedImages} 个图片文件已损坏，没有恢复。' : ''}';
-      });
-      showAppSnack(context, '备份导入完成');
-      context.go(AppRoutes.home);
     } on LedgerBackupFormatException catch (e) {
       if (!mounted) return;
       setState(() => _status = '导入失败：${e.message}');
       showAppSnack(context, '导入失败：${e.message}');
+      return;
     } catch (e) {
       if (mounted) {
         setState(() => _status = '导入失败：$e');
         showAppSnack(context, '导入失败：$e');
       }
+      return;
     } finally {
       if (mounted) setState(() => _busy = false);
     }
+    try {
+      await File(picked.path).delete();
+    } catch (_) {}
+    if (!mounted) return;
+    setState(() {
+      _status = '已恢复 ${result.recordCount} 条记录、${result.imageCount} 张图片。'
+          '${result.damagedImages > 0 ? '有 ${result.damagedImages} 个图片文件已损坏，没有恢复。' : ''}';
+    });
+    showAppSnack(context, '备份导入完成');
+    context.go(AppRoutes.home);
   }
 
   Widget _card(AppColors c, Widget child) => Container(

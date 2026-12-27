@@ -1001,15 +1001,7 @@ open class AutoBillAccessibilityService : AccessibilityService() {
                 object : TakeScreenshotCallback {
                     override fun onSuccess(screenshot: ScreenshotResult) {
                         val shotAt = android.os.SystemClock.uptimeMillis()
-                        var bitmap: Bitmap? = null
-                        try {
-                            val buffer = screenshot.hardwareBuffer
-                            val hardware = Bitmap.wrapHardwareBuffer(buffer, screenshot.colorSpace)
-                            bitmap = hardware?.copy(Bitmap.Config.ARGB_8888, false)
-                            buffer.close()
-                        } catch (_: Exception) {
-                            bitmap = null
-                        }
+                        val bitmap = copyScreenshot(screenshot)
                         if (bitmap == null || isBlockedScreen(bitmap)) {
                             bitmap?.recycle()
                             finishOcrFallback(pkg, activity, baseText, "", requestAt, shotAt, shotAt, 0L, evalStartedAt, "截图失败或被禁止")
@@ -1064,6 +1056,7 @@ open class AutoBillAccessibilityService : AccessibilityService() {
         evalStartedAt: Long,
         error: String,
     ) {
+        if (instance !== this) return
         ocrInFlight = false
         if (!isOcrOnly(this)) {
             val activePkg = try {
@@ -2146,6 +2139,20 @@ open class AutoBillAccessibilityService : AccessibilityService() {
         if (curtainFrom == 0L) overlayView?.visibility = View.VISIBLE
     }
 
+    @androidx.annotation.RequiresApi(Build.VERSION_CODES.R)
+    private fun copyScreenshot(screenshot: ScreenshotResult): Bitmap? = try {
+        copyAndClose(screenshot.hardwareBuffer) { buffer ->
+            val hardware = Bitmap.wrapHardwareBuffer(buffer, screenshot.colorSpace)
+            try {
+                hardware?.copy(Bitmap.Config.ARGB_8888, false)
+            } finally {
+                hardware?.recycle()
+            }
+        }
+    } catch (_: Exception) {
+        null
+    }
+
     /**
      * 截一张。系统偶尔截了却不回话（日志里是 ScreenCaptureListenerWrapper consumer not alive），
      * 等不到就按 [SHOT_LOST] 算失败，不然会一直等下去。
@@ -2155,7 +2162,7 @@ open class AutoBillAccessibilityService : AccessibilityService() {
         var answered = false
         val lost = Runnable {
             answered = true
-            callback.onFailure(SHOT_LOST)
+            if (instance === this) callback.onFailure(SHOT_LOST)
         }
         mainHandler.postDelayed(lost, SHOT_TIMEOUT_MS)
         try {
@@ -2164,13 +2171,15 @@ open class AutoBillAccessibilityService : AccessibilityService() {
                 mainExecutor,
                 object : TakeScreenshotCallback {
                     override fun onSuccess(screenshot: ScreenshotResult) {
-                        if (answered) return screenshot.hardwareBuffer.close()
+                        if (answered || instance !== this@AutoBillAccessibilityService) return screenshot.hardwareBuffer.close()
+                        answered = true
                         mainHandler.removeCallbacks(lost)
                         callback.onSuccess(screenshot)
                     }
 
                     override fun onFailure(errorCode: Int) {
-                        if (answered) return
+                        if (answered || instance !== this@AutoBillAccessibilityService) return
+                        answered = true
                         mainHandler.removeCallbacks(lost)
                         callback.onFailure(errorCode)
                     }
@@ -2189,26 +2198,22 @@ open class AutoBillAccessibilityService : AccessibilityService() {
                 object : TakeScreenshotCallback {
                     override fun onSuccess(screenshot: ScreenshotResult) {
                         captureEnded()
-                        var bitmap: Bitmap? = null
-                        try {
-                            val buffer = screenshot.hardwareBuffer
-                            val hardware = Bitmap.wrapHardwareBuffer(buffer, screenshot.colorSpace)
-                            bitmap = hardware?.copy(Bitmap.Config.ARGB_8888, false)
-                            buffer.close()
-                        } catch (_: Exception) {
-                            bitmap = null
-                        }
+                        val bitmap = copyScreenshot(screenshot)
                         if (bitmap == null) {
                             toast("截屏失败，请重试")
                             scheduleAutoHide()
                             return
                         }
-                        if (isBlockedScreen(bitmap)) {
-                            toast("当前页面禁止截屏（如支付密码页），请换到账单页面再截")
-                            scheduleAutoHide()
-                            return
+                        val file = try {
+                            if (isBlockedScreen(bitmap)) {
+                                toast("当前页面禁止截屏（如支付密码页），请换到账单页面再截")
+                                scheduleAutoHide()
+                                return
+                            }
+                            saveCapture(bitmap)
+                        } finally {
+                            bitmap.recycle()
                         }
-                        val file = saveCapture(bitmap)
                         if (file == null) {
                             toast("保存截图失败，请重试")
                             scheduleAutoHide()

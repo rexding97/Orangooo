@@ -187,6 +187,45 @@ END
     return rows.any((r) => r.read<String>('name') == column);
   }
 
+  /// 老版本的升级不在事务里，中途失败会留下加了一半的列，重来时要跳过。
+  Future<void> _addColumnIfMissing(Migrator m, TableInfo table, GeneratedColumn column) async {
+    if (!await _hasColumn(table.actualTableName, column.name)) await m.addColumn(table, column);
+  }
+
+  /// 旧库里同一周期可能有不止一条有效预算，会让唯一索引建不起来。
+  /// 规则和同步裁决一样：留编号小的，其余软删除并进同步队列；
+  /// 各设备各自升级选出的是同一条，服务器上的那条也一并删掉。
+  Future<void> _removeDuplicateBudgets() async {
+    if (!(await _existingTables()).contains('budgets')) return;
+    final losers = await customSelect(
+      'SELECT b.uuid FROM budgets b WHERE b.deleted_at IS NULL AND EXISTS ('
+      'SELECT 1 FROM budgets w WHERE w.deleted_at IS NULL AND w.ledger_id = b.ledger_id '
+      'AND w.period = b.period AND COALESCE(w.category_id, -1) = COALESCE(b.category_id, -1) '
+      'AND w.uuid < b.uuid)',
+    ).get();
+    final now = DateTime.now().millisecondsSinceEpoch ~/ 1000;
+    for (final row in losers) {
+      final uuid = row.read<String>('uuid');
+      await customStatement(
+        'UPDATE budgets SET deleted_at = MAX(?, updated_at + 1), updated_at = MAX(?, updated_at + 1), '
+        'rev = rev + 1, device_id = ? WHERE uuid = ?',
+        [now, now, deviceId, uuid],
+      );
+      // 不能只靠触发器：旧版本可能留下了 applying_remote 标记。
+      await customStatement(
+        "INSERT OR IGNORE INTO sync_outbox (table_name, row_uuid) VALUES ('budgets', ?)",
+        [uuid],
+      );
+    }
+  }
+
+  /// 建库、升级整个放进一个事务，版本号在里面一起写：中途失败或被杀全部回滚，下次从原版本重来。
+  /// drift 在事务之后还会再写一次同样的版本号。
+  Future<void> _atomically(int version, Future<void> Function() body) => transaction(() async {
+    await body();
+    await customStatement('PRAGMA user_version = $version');
+  });
+
   Future<void> _createV5Indexes() async {
     final existing = await _existingTables();
     if (existing.contains('accounts')) {
@@ -323,7 +362,7 @@ END
 
   @override
   MigrationStrategy get migration => MigrationStrategy(
-    onCreate: (m) async {
+    onCreate: (m) => _atomically(schemaVersion, () async {
       await m.createAll();
       await customStatement(
         'CREATE INDEX IF NOT EXISTS idx_bills_occurred_at ON bills (occurred_at)',
@@ -363,13 +402,15 @@ END
       await _createV14Indexes();
       await _createSyncTriggers();
       await _createP2pTriggers();
-    },
-    onUpgrade: (m, from, to) async {
+    }),
+    onUpgrade: (m, from, to) => _atomically(to, () async {
       if (from < 2) {
         // v1 → v2：分类区分支出 / 收入。
-        await customStatement(
-          "ALTER TABLE categories ADD COLUMN kind TEXT NOT NULL DEFAULT 'expense'",
-        );
+        if (!await _hasColumn('categories', 'kind')) {
+          await customStatement(
+            "ALTER TABLE categories ADD COLUMN kind TEXT NOT NULL DEFAULT 'expense'",
+          );
+        }
         await customStatement(
           "UPDATE categories SET kind = 'income' WHERE parent_id IS NULL AND icon_ref IN ('salary', 'finance', 'refund')",
         );
@@ -388,14 +429,18 @@ END
         // v3 → v4：两级标签、报销字段、周期记账。
         // 极老/不完整的库可能缺表（同 _createSyncTriggers 的处理），只改确实存在的表。
         final existing = await _existingTables();
-        if (existing.contains('tags')) await m.addColumn(tags, tags.parentId);
+        if (existing.contains('tags')) await _addColumnIfMissing(m, tags, tags.parentId);
         if (existing.contains('bills')) {
-          await m.addColumn(bills, bills.reimburseStatus);
-          await m.addColumn(bills, bills.reimbursedAmount);
-          await m.addColumn(bills, bills.reimbursedAt);
-          await m.addColumn(bills, bills.reimburseNote);
-          await m.addColumn(bills, bills.recurringRuleId);
-          await m.addColumn(bills, bills.recurringOccurrence);
+          for (final column in <GeneratedColumn>[
+            bills.reimburseStatus,
+            bills.reimbursedAmount,
+            bills.reimbursedAt,
+            bills.reimburseNote,
+            bills.recurringRuleId,
+            bills.recurringOccurrence,
+          ]) {
+            await _addColumnIfMissing(m, bills, column);
+          }
         }
         await m.createTable(recurringRules);
         await _createV4Indexes();
@@ -479,6 +524,7 @@ END
       }
       if (from < 11) {
         // v10 → v11：常用复合索引 + 活跃预算唯一约束（防止多设备重复预算）。
+        await _removeDuplicateBudgets();
         await _createV11Indexes();
       }
       if (from < 12) {
@@ -510,7 +556,7 @@ END
         await _createV14Indexes();
         await _createP2pTriggers();
       }
-    },
+    }),
     beforeOpen: (details) async {
       await customStatement('PRAGMA foreign_keys = ON');
       // 旧版本在事务外写这个标记，写入途中被杀会留下来，之后的修改就再也不同步了。

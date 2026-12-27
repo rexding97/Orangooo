@@ -12,6 +12,7 @@ import 'package:chengtuan_ledger/app.dart';
 import 'package:chengtuan_ledger/core/services/screenshot_capture_service.dart';
 import 'package:chengtuan_ledger/core/theme/theme_controller.dart';
 import 'package:chengtuan_ledger/data/database/app_database.dart';
+import 'package:chengtuan_ledger/data/ledgers/ledger_storage.dart' show aiDraftsFolder;
 import 'package:chengtuan_ledger/data/media/media_store.dart';
 import 'package:chengtuan_ledger/data/providers.dart';
 import 'package:chengtuan_ledger/data/seed/seed_data.dart';
@@ -235,6 +236,32 @@ void main() {
       expect(reports.last['state'], 'none');
     });
 
+    for (final cancel in [true, false]) {
+      test('团子归最后一次截图：旧任务${cancel ? '取消' : '做完'}不能改它', () async {
+        await run();
+        capture.start();
+        await until(() => api.calls == 1);
+        pending = [File('assets/demo/demo_2.png').copySync('${tmp.path}/cap_2.png').path];
+        submitted = true;
+        await capture.check();
+        await until(() => reports.isNotEmpty && reports.last['ticket'] == 'one#2' && api.calls == 2);
+        final before = reports.length;
+        final jobs = container.read(aiJobsProvider.notifier);
+        if (cancel) {
+          jobs.remove(1);
+          await Future<void>.delayed(const Duration(milliseconds: 100));
+          expect(reports.sublist(before), isEmpty);
+          expect(jobs.byId(2)?.active, isTrue);
+        }
+        api.answer.complete(_response([
+          {'type': 'expense', 'amount_cents': 2350, 'merchant': '橙子水果店', 'image_indexes': [0]},
+        ]));
+        await until(() => reports.last['state'] == 'ready');
+        await Future<void>.delayed(const Duration(milliseconds: 100));
+        expect([for (final r in reports.sublist(before)) (r['state'], r['ticket'])], [('ready', 'one#2')]);
+      });
+    }
+
     test('还没同意用 AI：不发送，截图留着等用户点开', () async {
       await run(consent: false);
       capture.start();
@@ -282,6 +309,35 @@ void main() {
       final job = (await reopen()).single;
       expect(job.status, AiJobStatus.failed);
       expect(File(job.imagePaths.single).existsSync(), isTrue);
+    });
+
+    test('说明没写成：不说截图留着了，腾出空间后重试能存好', () async {
+      await run();
+      final jobs = container.read(aiJobsProvider.notifier);
+      // 读回旧草稿时会清掉没存完的目录，等它做完再设障碍。
+      await jobs.restored;
+      final id = jobs.start(List.of(pending), hold: true);
+      final job = jobs.byId(id)!;
+      // 图能复制进去，写说明这一步失败。
+      final block = Directory(
+        '${tmp.path}/support/$aiDraftsFolder/${job.createdAt.microsecondsSinceEpoch}/draft.json.tmp',
+      )..createSync(recursive: true);
+      await until(() => job.errorMessage.contains('没能保存'));
+      expect(job.stored, isFalse);
+      expect(job.errorMessage, isNot(contains('留着了')));
+
+      // 还是存不下时识别失败，提示里也要说。
+      jobs.retry(id);
+      await until(() => api.calls == 1);
+      api.answer.completeError(const AiImportException('断网', code: 'timeout'));
+      await until(() => job.status == AiJobStatus.failed);
+      expect(job.errorMessage, contains('没能保存'));
+
+      block.deleteSync();
+      api.answer = Completer()..future.ignore();
+      jobs.retry(id);
+      await until(() => job.stored);
+      expect((await reopen()), hasLength(1));
     });
 
     test('丢弃的识别不会在下次打开时回来', () async {

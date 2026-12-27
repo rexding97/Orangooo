@@ -1,5 +1,6 @@
 import 'dart:io';
 
+import 'package:drift/drift.dart' show Value;
 import 'package:flutter/services.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:go_router/go_router.dart';
@@ -14,11 +15,13 @@ import '../../core/router/app_router.dart';
 import '../../core/services/image_picker_service.dart';
 import '../../core/theme/app_colors.dart';
 import '../../core/theme/app_tints.dart';
+import '../../core/utils/money.dart';
 import '../../core/widgets/candy_widgets.dart';
 import '../../core/widgets/drag_effects.dart';
 import '../../data/database/app_database.dart';
 import '../../data/database/tables.dart';
 import '../../data/providers.dart';
+import '../../data/repositories/budget_repository.dart';
 import '../../data/repositories/category_repository.dart';
 import 'category_grid_picker.dart';
 import 'custom_icon_editor_page.dart';
@@ -43,10 +46,21 @@ class CategoryManagementPage extends ConsumerStatefulWidget {
 
 /// 待执行的删除：[id] 这棵分类树删掉，账单迁到 [target]（没有账单时为 null）。
 class _PendingDelete {
-  _PendingDelete(this.id, this.target);
+  _PendingDelete(this.id, this.target, this.treeIds);
 
   final int id;
   int? target;
+
+  /// 删除时一起删掉的分类（自己加当时的二级分类），模拟预算用。
+  final Set<int> treeIds;
+}
+
+/// 模拟一次删除：删哪棵树、迁到哪。
+class _DeleteOp {
+  const _DeleteOp(this.treeIds, this.target);
+
+  final Set<int> treeIds;
+  final int? target;
 }
 
 class _IconPick {
@@ -505,6 +519,57 @@ class _CategoryManagementPageState
     return n;
   }
 
+  /// 模拟一次删除对预算的影响：判断规则走仓储的 [planBudgetMove]，只用于确认提示，不改库。
+  ({List<Budget> left, List<Budget> disabled}) _applyBudgetDelete(
+    List<Budget> budgets,
+    _DeleteOp op,
+  ) {
+    final from = budgets.where((b) => op.treeIds.contains(b.categoryId)).toList();
+    if (from.isEmpty) return (left: budgets, disabled: const <Budget>[]);
+    final targetId = op.target;
+    final targetCat = targetId == null ? null : (_cats[targetId] ?? _orig[targetId]);
+    final targetBudgets = targetId == null || targetCat == null
+        ? const <Budget>[]
+        : budgets.where((b) => b.categoryId == targetId).toList();
+    final plan = planBudgetMove(
+      fromBudgets: from,
+      targetBudgets: targetBudgets,
+      target: targetCat,
+    );
+    final movedIds = {for (final b in plan.moved) b.id};
+    final disabledIds = {for (final b in plan.disabled) b.id};
+    return (
+      left: [
+        for (final b in budgets)
+          if (!disabledIds.contains(b.id))
+            movedIds.contains(b.id)
+                ? b.copyWith(categoryId: Value(targetId))
+                : b,
+      ],
+      disabled: plan.disabled,
+    );
+  }
+
+  ({List<Budget> left, List<Budget> disabled}) _runBudgetDeletes(
+    List<Budget> budgets,
+    List<_DeleteOp> ops,
+  ) {
+    var left = budgets;
+    final disabled = <Budget>[];
+    for (final op in ops) {
+      final r = _applyBudgetDelete(left, op);
+      left = r.left;
+      disabled.addAll(r.disabled);
+    }
+    return (left: left, disabled: disabled);
+  }
+
+  /// 「完成」时先删有已有目标的，再删目标还没保存的新分类。
+  List<_DeleteOp> _saveOrder(List<_DeleteOp> ops) => [
+        ...ops.where((o) => o.target == null || o.target! > 0),
+        ...ops.where((o) => o.target != null && o.target! < 0),
+      ];
+
   Future<void> _delete(Category cat) async {
     final kids = _children(cat.id);
     final tree = <int>{cat.id, for (final k in kids) k.id};
@@ -518,6 +583,52 @@ class _CategoryManagementPageState
       return;
     }
     if (!mounted) return;
+    List<Budget> activeBudgets;
+    try {
+      activeBudgets = (await ref.read(budgetRepositoryProvider).getBudgets())
+          .where((b) => b.ledgerId == _ledgerId)
+          .toList()
+        ..sort((a, b) => a.id.compareTo(b.id));
+    } catch (e) {
+      if (mounted) showAppSnack(context, '读取预算失败：${_err(e)}');
+      return;
+    }
+    if (!mounted) return;
+    final ownerById = {for (final b in activeBudgets) b.id: b.categoryId};
+
+    // 这次删除会让哪些预算停用：按保存顺序模拟，扣掉之前待删项已经会停用的。
+    List<Budget> newlyDisabled(int? target) {
+      final before = _runBudgetDeletes(
+        activeBudgets,
+        _saveOrder([for (final d in _deletes) _DeleteOp(d.treeIds, d.target)]),
+      ).disabled.map((b) => b.id).toSet();
+      final after = _runBudgetDeletes(
+        activeBudgets,
+        _saveOrder([
+          for (final d in _deletes)
+            _DeleteOp(
+              d.treeIds,
+              d.target != null && tree.contains(d.target) ? target : d.target,
+            ),
+          if (cat.id > 0) _DeleteOp(tree, target),
+        ]),
+      ).disabled;
+      return [
+        for (final b in after)
+          if (!before.contains(b.id)) b,
+      ];
+    }
+
+    String budgetStopLine(Budget b) {
+      final ownerId = ownerById[b.id] ?? b.categoryId;
+      final owner = ownerId == null ? null : (_orig[ownerId] ?? _cats[ownerId]);
+      final name = owner == null
+          ? '已删除分类'
+          : categoryPathName(owner, [..._cats.values, ..._orig.values]);
+      final period = b.period == BudgetPeriod.yearly.name ? '每年' : '每月';
+      return '「$name」$period ${formatCents(b.amount, withSymbol: true)} 的预算将停用。';
+    }
+
     final what = kids.isEmpty ? '「${cat.name}」' : '「${cat.name}」和它下面的 ${kids.length} 个小类';
     int? target;
     if (bills > 0) {
@@ -543,7 +654,44 @@ class _CategoryManagementPageState
       );
       if (!mounted || picked == null) return;
       target = picked.id;
+      final disabled = newlyDisabled(target);
+      if (disabled.isNotEmpty) {
+        final targetPath = _pathOf(_cats[target]!);
+        final stopText = disabled.map(budgetStopLine).join('\n');
+        final ok = await showDialog<bool>(
+          context: context,
+          builder: (ctx) {
+            final c = ctx.colors;
+            return AlertDialog(
+              backgroundColor: c.surface,
+              shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(20)),
+              title: Text('确认删除$what？',
+                  style: TextStyle(fontSize: 15, fontWeight: FontWeight.w800, color: c.text)),
+              content: Text(
+                '$bills 笔账单会迁到「$targetPath」。\n$stopText\n目标分类的预算不变。',
+                style: TextStyle(fontSize: 13, color: c.text2),
+              ),
+              actions: [
+                TextButton(
+                  key: const ValueKey('category-delete-budget-cancel'),
+                  onPressed: () => Navigator.of(ctx).pop(false),
+                  child: Text('取消', style: TextStyle(color: c.text2)),
+                ),
+                TextButton(
+                  key: const ValueKey('category-delete-budget-confirm'),
+                  onPressed: () => Navigator.of(ctx).pop(true),
+                  child: Text('迁移并删除',
+                      style: TextStyle(color: c.dangerInk, fontWeight: FontWeight.w800)),
+                ),
+              ],
+            );
+          },
+        );
+        if (ok != true || !mounted) return;
+      }
     } else {
+      final disabled = newlyDisabled(null);
+      final stopText = disabled.map(budgetStopLine).join('\n');
       final ok = await showDialog<bool>(
         context: context,
         builder: (ctx) {
@@ -553,8 +701,11 @@ class _CategoryManagementPageState
             shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(20)),
             title: Text('删除$what？',
                 style: TextStyle(fontSize: 15, fontWeight: FontWeight.w800, color: c.text)),
-            content: Text('这里面没有账单。点「完成」后才会真正删除。',
-                style: TextStyle(fontSize: 13, color: c.text2)),
+            content: Text(
+              '这里面没有账单。点「完成」后才会真正删除。'
+              '${stopText.isEmpty ? '' : '\n$stopText'}',
+              style: TextStyle(fontSize: 13, color: c.text2),
+            ),
             actions: [
               TextButton(
                 onPressed: () => Navigator.of(ctx).pop(false),
@@ -583,7 +734,7 @@ class _CategoryManagementPageState
         _incoming.remove(id);
       }
       if (cat.id > 0) {
-        _deletes.add(_PendingDelete(cat.id, target));
+        _deletes.add(_PendingDelete(cat.id, target, tree));
       } else {
         // 新建的大类被删：下面已有的小类不存在（新建大类只能有新建小类），不需要写库。
       }

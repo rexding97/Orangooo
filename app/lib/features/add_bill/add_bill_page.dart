@@ -28,6 +28,7 @@ import '../../data/database/app_database.dart';
 import '../../data/database/tables.dart';
 import '../../data/ledgers/ledger_providers.dart';
 import '../../data/providers.dart';
+import '../../data/repositories/bill_repository.dart';
 import '../../data/recurring/recurring_schedule.dart';
 import '../../data/repositories/models.dart';
 import '../../sync/member_label.dart';
@@ -90,7 +91,11 @@ class BillPrefill {
     this.amountReview,
     this.amountConfirmed = false,
     this.sentToAi = const [],
+    this.draftId,
   });
+
+  /// 识别草稿的编号，保证这份草稿只记一次。
+  final String? draftId;
 
   /// 用户点了「拆成多笔」时页面关闭并返回这个值，由 AI 确认流程重新识别。
   static const splitResult = 'ai-split';
@@ -1245,6 +1250,10 @@ class _AddBillPageState extends ConsumerState<AddBillPage> {
   }
 
   Future<void> _editReimburse() async {
+    if (_amount.trim().isNotEmpty && parseYuanToCents(_amount) == null) {
+      showAppSnack(context, '请输入正确的金额');
+      return;
+    }
     final typedAmount = parseYuanToCents(_amount) ?? 0;
     final fallbackBillAmount = _editingDetail?.bill.amount ?? 0;
     final billCents = typedAmount > 0 ? typedAmount : fallbackBillAmount;
@@ -1418,6 +1427,13 @@ class _AddBillPageState extends ConsumerState<AddBillPage> {
                     final orig = parseYuanToCents(origCtrl.text);
                     final disc = parseYuanToCents(discCtrl.text);
                     final paid = parseYuanToCents(paidCtrl.text);
+                    final bad = (origCtrl.text.trim().isNotEmpty && orig == null) ||
+                        (discCtrl.text.trim().isNotEmpty && disc == null) ||
+                        (paidCtrl.text.trim().isNotEmpty && paid == null);
+                    if (bad) {
+                      setDialogState(() => error = '请输入正确的金额');
+                      return;
+                    }
                     if (orig == null && disc == null && paid == null) {
                       Navigator.of(ctx).pop(const _DiscountResult(0, 0, true));
                       return;
@@ -1546,15 +1562,23 @@ class _AddBillPageState extends ConsumerState<AddBillPage> {
       final refundedSoFar = _isEdit
           ? (_editingDetail?.refundedCents ?? 0)
           : (_type == _EntryMode.expense ? _refundedCents : 0);
-      if (cents < refundedSoFar) {
+      // 编辑时只拦这次弄出来的超额：同步留下的超额账单照样能改备注、调高金额。
+      final saved = _isEdit ? _editingDetail?.bill : null;
+      final lowered = saved == null || cents < saved.amount;
+      final reimbursementTouched = saved == null ||
+          saved.reimburseStatus != _reimburseStatus ||
+          saved.reimbursedAmount != _reimburseCents;
+      if (lowered && cents < refundedSoFar) {
         throw _ValidationError(
           '这笔已经退款 ${formatCents(refundedSoFar, withSymbol: true)}，金额不能比它少',
         );
       }
-      if (_reimburseStatus == ReimburseStatus.done) {
+      final oldReimbursed = saved?.reimburseStatus == ReimburseStatus.done ? saved!.reimbursedAmount : 0;
+      if (_reimburseStatus == ReimburseStatus.done && (lowered || reimbursementTouched)) {
         final eff = _reimburseCents > 0 ? _reimburseCents : cents - refundedSoFar;
         if (eff <= 0) throw _ValidationError('请填写报销金额');
-        if (eff > cents - refundedSoFar) {
+        // 已经超额的账单，报销改低、只改备注照样能存。
+        if (eff > cents - refundedSoFar && (lowered || eff > oldReimbursed)) {
           throw _ValidationError(
             refundedSoFar > 0
                 ? '报销金额不能超过账单金额扣掉退款后的 ${formatCents(cents - refundedSoFar, withSymbol: true)}'
@@ -1567,14 +1591,12 @@ class _AddBillPageState extends ConsumerState<AddBillPage> {
       final db = ref.read(appDatabaseProvider);
       final ledger = await ref.read(ledgerRepositoryProvider).getDefaultLedger();
 
+      final draftId = widget.prefill?.draftId;
       if (_isRefund) {
         final target = _refundBill;
         if (target == null) throw _ValidationError('先选择要退款的原账单');
         final remaining =
             target.bill.amount - target.refundedCents - target.reimbursedCents;
-        if (cents > remaining) {
-          throw _ValidationError('退款金额不能超过可退金额 ${formatCents(remaining, withSymbol: true)}');
-        }
         final items = await importPickedImages(
           mediaStore,
           _images,
@@ -1582,7 +1604,15 @@ class _AddBillPageState extends ConsumerState<AddBillPage> {
           reuseExisting: true,
         );
         await db.transaction(() async {
+          // 同一条草稿记过了（按账单或按退款），不再记一遍。
+          final record = draftId == null ? null : await draftRecord(db, draftId, refund: true);
+          if (record?.id != null) return;
+          if (draftId != null && (await draftRecord(db, draftId)).id != null) return;
+          if (cents > remaining) {
+            throw _ValidationError('退款金额不能超过可退金额 ${formatCents(remaining, withSymbol: true)}');
+          }
           final refundId = await ref.read(refundRepositoryProvider).addRefund(
+                uuid: record?.uuid,
                 billId: target.bill.id,
                 amountCents: cents,
                 occurredAt: _occurredAt,
@@ -1628,6 +1658,15 @@ class _AddBillPageState extends ConsumerState<AddBillPage> {
           reuseExisting: true,
         );
         final billId = await db.transaction(() async {
+          // 记完没来得及清掉草稿就被关了的，不再记一遍。
+          final record = draftId == null ? null : await draftRecord(db, draftId);
+          if (record?.id case final id?) return id;
+          if (draftId != null) {
+            if (await draftRefundedBill(db, draftId) case final id?) return id;
+          }
+          for (final stale in record?.staleRules ?? const <int>[]) {
+            await ref.read(recurringRepositoryProvider).softDeleteRule(stale);
+          }
           if (_recurringEnabled) {
             final end = _recurringEndDate;
             if (end != null && end.isBefore(_recurringStartDate)) {
@@ -1635,6 +1674,7 @@ class _AddBillPageState extends ConsumerState<AddBillPage> {
             }
             final startKey = occurrenceDateKey(_recurringStartDate);
             final rule = await ref.read(recurringRepositoryProvider).createRule(
+                  uuid: record?.ruleUuid,
                   ledgerId: ledger.id,
                   frequency: _recurringFrequency,
                   everyN: _recurringEveryN,
@@ -1676,7 +1716,7 @@ class _AddBillPageState extends ConsumerState<AddBillPage> {
                 merchant: widget.prefill?.merchant ?? _copiedMerchant,
                 memberId: effectiveMember?.id,
                 tagIds: tagIds,
-                uuid: billUuid,
+                uuid: billUuid ?? record?.uuid,
                 recurringRuleId: recurringRuleId,
                 recurringOccurrence: recurringOccurrence,
                 originalAmountCents: _discountCents > 0 ? _originalCents : 0,
@@ -1743,7 +1783,10 @@ class _AddBillPageState extends ConsumerState<AddBillPage> {
       final attachRepo = ref.read(attachmentRepositoryProvider);
       final newImages = await importPickedImages(mediaStore, _images, kind: 'bill');
       await db.transaction(() async {
-        await billRepo.updateBill(
+        // 金额和报销一起改时两边都要过校验：改低金额先存报销（腾出额度），否则先存金额。
+        final current = await billRepo.getBill(billId);
+        final lowering = current != null && cents < current.amount;
+        Future<void> saveBill() => billRepo.updateBill(
           id: billId,
           type: billType,
           amountCents: cents,
@@ -1759,6 +1802,7 @@ class _AddBillPageState extends ConsumerState<AddBillPage> {
           originalAmountCents: _discountCents > 0 ? _originalCents : 0,
           discountAmountCents: _discountCents,
         );
+        if (!lowering) await saveBill();
         final originalBill = _editingDetail?.bill;
         final done = _reimburseStatus == ReimburseStatus.done;
         final nextReimbCents = done ? (_reimburseCents > 0 ? _reimburseCents : cents) : 0;
@@ -1779,6 +1823,7 @@ class _AddBillPageState extends ConsumerState<AddBillPage> {
             reimburseNote: nextNote,
           );
         }
+        if (lowering) await saveBill();
         await saveEditedImages(
           attachments: attachRepo,
           mediaStore: mediaStore,
@@ -1793,6 +1838,11 @@ class _AddBillPageState extends ConsumerState<AddBillPage> {
       if (!mounted) return;
       Navigator.of(context).pop(true);
     } on _ValidationError catch (e) {
+      if (mounted) showAppSnack(context, e.message);
+    } on ArgumentError catch (e) {
+      if (mounted) showAppSnack(context, '保存失败：${e.message}');
+    } on BillAmountLimitError catch (e) {
+      // 打开页面之后又有了新的退款或报销。
       if (mounted) showAppSnack(context, e.message);
     } catch (e) {
       if (mounted) showAppSnack(context, '保存失败：$e');
@@ -1842,6 +1892,15 @@ class _AddBillPageState extends ConsumerState<AddBillPage> {
     padding: const EdgeInsets.symmetric(horizontal: 16),
     child: Column(
       children: [
+        // 识别结果没存到手机上：只认出一笔时直接到这一页，也要说一声。
+        if (p.draftId != null &&
+            ref.watch(aiJobsProvider).any(
+              (j) => j.draftUnsaved && (j.drafts?.any((d) => d.id == p.draftId) ?? false),
+            ))
+          const Padding(
+            padding: EdgeInsets.only(top: 8),
+            child: NoticeBox(aiDraftUnsavedNotice, tone: NoticeTone.warning),
+          ),
         if (_duplicates.isNotEmpty)
           Padding(
             padding: const EdgeInsets.only(top: 8),

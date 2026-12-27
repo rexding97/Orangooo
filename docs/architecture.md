@@ -9,15 +9,16 @@ Android App（Flutter）
   ├─ 本地 SQLite（Drift）：ledgers / members / accounts / categories / tags / bills / ...
   ├─ 本地图片目录 + 内容寻址缩略图
   ├─ 多账本：一本账一个数据库和图片目录，登记在 app_registry；各自选同步方式
+  ├─ 备份：本地 ZIP 导出与恢复，或加密后上传 WebDAV（可选）
   ├─ 服务器同步：outbox / sync_meta / tombstones → HTTP /v1/sync/*
   ├─ 设备直连：row_versions / conflict_history → WebRTC 数据通道（只直连，不中转）
-  └─ AI：本地 OCR → 脱敏并拼提示词 → 家庭服务器转发，或直连自己的 OpenAI 兼容渠道 → 检查结果
+  └─ AI：本地 OCR → 脱敏并拼提示词 → 服务器转发（账号或试用），或直连自己的 OpenAI 兼容渠道 → 检查结果
 
 自托管服务端（Go，ledgerd）
   ├─ SQLite：users / devices / ledgers / ledger_members / ledger_invites / records / ledger_blobs
   ├─ blobs/：按 sha256 分目录存原图与缩略图
   ├─ 同步接口：/v1/sync/push, /v1/sync/pull, /v1/blobs/*
-  └─ AI 接口（可选）：/v1/ai/complete（转发） /v1/ai/ocr（手机认不出文字时）；其余 /v1/ai/* 只供旧版 App 使用
+  └─ AI 接口（可选）：/v1/ai/complete（转发）、/v1/trial/complete（试用）、/v1/ai/ocr（图片识字）；其余 /v1/ai/* 只供旧版 App 使用
 
 发现服务（Go，signald，可选）
   └─ 设备直连跨网络时用：在线状态、交换连接信息、STUN；没有数据库，不经手账单和图片
@@ -29,14 +30,17 @@ Android App（Flutter）
 - 每张需要同步的表带 `uuid / created_at / updated_at / device_id / rev / deleted_at`。
 - SQLite 触发器把写入行加入 `sync_outbox`，删除或墓碑进入 `sync_tombstones`。
 - 同步时上传记录的 `data` 使用 uuid 表示外键，避免两台设备的自增 id 冲突。
+- 本地库的建库和升级整个在一个事务里，版本号一起提交：中途失败或被杀会退回原样，下次重来。每一步仍可重复执行，用来救回旧版本升到一半的库。升级时同一周期有多条有效预算的，留 uuid 小的一条，其余软删除并同步出去。
 
-## 3. 同步流程
+## 3. 服务器同步流程
 
 1. 客户端登录获得 token（服务端只存 token 哈希）。
-2. Push：按表依赖顺序上传 outbox；服务端对同一记录按 `rev / updated_at` 接受或拒绝。
-3. Pull：按服务端全局递增 `seq` 增量拉取；客户端应用到本地 SQLite。
+2. Push：按表依赖顺序上传 outbox；服务端对同一记录依次比较 `updated_at`、`device_id`、`rev`，较大者优先。
+3. Pull：按账本内递增 `seq` 增量拉取；客户端应用到本地 SQLite。
 4. 图片：附件元数据作为同步记录；内容通过 sha256 寻址，缺失时从 `/v1/blobs/<sha>` 下载；上传时按当前账本关联访问权限。
 5. 详细字段和接口见 [sync-protocol.md](sync-protocol.md)。
+
+设备直连通过 [p2p](../app/lib/p2p/) 交换版本和记录，独立于上述 HTTP 流程。网盘备份由 [cloud_backup](../app/lib/data/cloud_backup/) 实现，恢复步骤见[备份与恢复](backup-restore.md)。
 
 ## 4. 服务端数据表
 
@@ -49,6 +53,10 @@ Android App（Flutter）
 | `ledger_invites` | 加入账本的邀请码 |
 | `records` | 每个账本的同步记录 `(ledger_id, uuid)` |
 | `ledger_blobs` | 每个账本引用的 blob sha256（访问控制） |
+| `ledger_past_members` | 退出后重新加入时复用成员身份 |
+| `register_invites` | 注册邀请码，与账本邀请码分开 |
+| `ai_usage` / `trial_devices` | AI 用量和试用设备记录 |
+| `server_meta` | 服务端元数据 |
 | `schema_migrations` | 服务端数据库迁移版本 |
 
 ## 5. 客户端 AI 数据
@@ -56,7 +64,7 @@ Android App（Flutter）
 - `ai_profiles` / `ai_rules` / `ai_memories` 随账本同步（个人规则按 owner 过滤，`scope=ledger` 两人共用）；规则的分类/标签/账户同时存名称与稳定 UUID，改名后按 UUID 解析最新名称。
 - `ai_rule_versions` / `ai_action_logs` 只存在本机。
 - 识别偏好和规则由 App 写进提示词，服务端只转发，不保存。
-- 本地 OCR 直接在手机识别文字；正常情况下服务器只收到脱敏后的文字；本地认不出文字时，图片会临时上传到你自己的服务器识别，用完即删。自己的 AI 渠道由客户端直连。
+- 本地 OCR 直接在手机识别文字；整批无文字和识别报错走不同分支，是否上传图片取决于渠道，详见[截图识别](ai-import.md#截图识别)。
 
 ## 6. 选型说明
 

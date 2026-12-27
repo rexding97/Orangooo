@@ -101,11 +101,7 @@ class _AssistantPageState extends ConsumerState<AssistantPage> {
       context,
       '记好了 ${saved.count} 笔${saved.held > 0 ? '，还有 ${saved.held} 笔待核对' : ''}',
       actionLabel: undo == null ? null : '撤销',
-      onAction: undo == null
-          ? null
-          : () => undo().catchError((Object e) {
-              if (mounted) showAppSnack(context, '没撤销成：$e');
-            }),
+      onAction: undo == null ? null : () => saved.undoWithFeedback(context),
     );
   }
 
@@ -806,6 +802,15 @@ class _AssistantPageState extends ConsumerState<AssistantPage> {
               ),
             ),
           ],
+          // 撤销没成功：还是「已完成」，原因另起一行。
+          if (done && a.error.isNotEmpty) ...[
+            const SizedBox(height: 4),
+            Text(
+              a.error,
+              key: ValueKey('$keyBase-error'),
+              style: TextStyle(fontSize: 12, fontWeight: FontWeight.w600, color: c.dangerInk),
+            ),
+          ],
           if (pending || a.canUndo || a.status == AgentCardStatus.executing) const SizedBox(height: 4),
           Row(
             mainAxisAlignment: MainAxisAlignment.end,
@@ -1248,6 +1253,7 @@ class _AssistantPageState extends ConsumerState<AssistantPage> {
             note: d.note,
             merchant: d.merchant,
             tagIds: d.tagIds,
+            draftId: d.id,
           ),
           onCreated: (billId) => ctrl.markSaved(m.id, i, billId),
         ),

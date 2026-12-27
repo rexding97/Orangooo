@@ -446,6 +446,105 @@ void main() {
     expect(cats.any((c) => c.id == s.dining.id || c.parentId == s.dining.id), isFalse);
   });
 
+  test('二级分类上的预算：budget.delete 按「父/子」能找到并删除', () async {
+    final s = await _setup();
+    addTearDown(s.db.close);
+    final budgets = BudgetRepository(s.db);
+    final executor = AgentActionExecutor(s.db);
+    final movedId = await budgets.createBudget(
+      ledgerId: s.ledgerId,
+      categoryId: s.entertainment.id,
+      period: BudgetPeriod.monthly,
+      amountCents: 5000,
+    );
+    await executor.execute(await executor.prepare(_action('config.update', {
+      'changes': [
+        {'do': 'category.move', 'category': '娱乐', 'parent': '购物'},
+      ],
+    })));
+
+    final prep = await executor.prepare(_action('config.update', {
+      'changes': [
+        {'do': 'budget.delete', 'period': 'monthly', 'category': '购物/娱乐'},
+      ],
+    }));
+    expect(prep.summary, '调整预算（1 项）');
+    expect(prep.diff.single.label, '删除预算');
+    expect(prep.diff.single.before, '月度 购物/娱乐 ¥50.00');
+    await executor.execute(prep);
+    expect((await budgets.getBudgets()).any((b) => b.id == movedId), isFalse);
+
+    // 原本就挂在二级分类上的预算（比如手动设的）同样能删。
+    await budgets.createBudget(
+      ledgerId: s.ledgerId,
+      categoryId: s.milkTea.id,
+      period: BudgetPeriod.yearly,
+      amountCents: 12000,
+    );
+    final prep2 = await executor.prepare(_action('config.update', {
+      'changes': [
+        {'do': 'budget.delete', 'period': 'yearly', 'category': '餐饮/奶茶'},
+      ],
+    }));
+    expect(prep2.diff.single.before, '年度 餐饮/奶茶 ¥120.00');
+    await executor.execute(prep2);
+    expect(await budgets.getBudgets(), isEmpty);
+  });
+
+  test('删除分类的确认卡片提前列出将停用的预算，目标已有预算不相加', () async {
+    final s = await _setup();
+    addTearDown(s.db.close);
+    final executor = AgentActionExecutor(s.db);
+    final budgets = BudgetRepository(s.db);
+    final oldBudget = await budgets.createBudget(
+      ledgerId: s.ledgerId,
+      categoryId: s.entertainment.id,
+      period: BudgetPeriod.monthly,
+      amountCents: 5000,
+    );
+    final keptBudget = await budgets.createBudget(
+      ledgerId: s.ledgerId,
+      categoryId: s.shopping.id,
+      period: BudgetPeriod.monthly,
+      amountCents: 8000,
+    );
+    await _createBill(
+      s.db,
+      ledgerId: s.ledgerId,
+      categoryId: s.entertainment.id,
+      accountId: s.wechat.id,
+    );
+
+    final prep = await executor.prepare(_action('config.update', {
+      'changes': [
+        {'do': 'category.delete', 'category': '娱乐', 'move_to': '购物'},
+      ],
+    }));
+    expect(prep.diff.map((d) => d.label), ['删除分类', '停用预算']);
+    final stop = prep.diff.last;
+    expect(stop.before, '娱乐 每月 ¥50.00');
+    expect(stop.after, '停用');
+    expect(prep.toPreviewJson()['diff'].toString(), contains('停用预算'));
+    // 确认前只是预演，预算还在原分类上。
+    expect(
+      (await budgets.getBudgets()).map((b) => [b.id, b.categoryId]).toSet(),
+      {
+        [oldBudget, s.entertainment.id],
+        [keptBudget, s.shopping.id],
+      },
+    );
+
+    await executor.execute(prep);
+    final active = await budgets.getBudgets();
+    expect(active.map((b) => [b.id, b.categoryId, b.amount]).toList(), [
+      [keptBudget, s.shopping.id, 8000],
+    ]);
+    final storedOld = (await s.db.select(s.db.budgets).get())
+        .firstWhere((b) => b.id == oldBudget);
+    expect(storedOld.deletedAt, isNotNull);
+    expect(storedOld.rev, 2);
+  });
+
   test('标签合并：不出现重复关联，只有旧标签的账单换成新标签；不带 move_to 直接删', () async {
     final s = await _setup();
     addTearDown(s.db.close);

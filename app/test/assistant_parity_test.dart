@@ -119,7 +119,6 @@ const _byFile = {
     'account_page.dart': '',
     'cloud_backup_page.dart': '',
     'ai_advanced_settings_page.dart': '',
-    'fullscreen_image_viewer.dart': '',
     'migration_page.dart': '',
   },
   'setEnabled': {
@@ -190,7 +189,7 @@ const _notActions = {
   // 启动、等待、只是看，或和集合操作同名
   'add', 'bill', 'merge',
   'init', 'visit', 'cancel', 'close', 'delete', 'push', 'refresh', 'leave', 'start', 'send', 'watch',
-  'ensureOriginal', 'fetchOriginal', 'plan', 'following', 'setState', 'openUrl', 'saveImageToAlbum',
+  'ensureOriginal', 'fetchOriginal', 'writeFile', 'plan', 'following', 'setState', 'openUrl', 'saveImageToAlbum',
   'complete', 'inspect', 'setInt', 'saveFileFromPath',
 };
 

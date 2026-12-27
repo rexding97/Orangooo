@@ -78,7 +78,7 @@ class BudgetRepository {
     required int amountCents,
     String name = '',
     int colorSlot = 0,
-  }) async {
+  }) => db.transaction(() async {
     if (amountCents <= 0) {
       throw ArgumentError.value(amountCents, 'amountCents', '预算金额必须大于 0');
     }
@@ -109,7 +109,7 @@ class BudgetRepository {
             deviceId: Value(db.deviceId),
           ),
         );
-  }
+  });
 
   Future<void> updateBudget({
     required int id,
@@ -117,7 +117,7 @@ class BudgetRepository {
     required BudgetPeriod period,
     required int amountCents,
     String name = '',
-  }) async {
+  }) => db.transaction(() async {
     if (amountCents <= 0) {
       throw ArgumentError.value(amountCents, 'amountCents', '预算金额必须大于 0');
     }
@@ -142,9 +142,9 @@ class BudgetRepository {
         rev: Value(current.rev + 1),
       ),
     );
-  }
+  });
 
-  Future<void> deleteBudget(int id) async {
+  Future<void> deleteBudget(int id) => db.transaction(() async {
     final current = await (db.select(db.budgets)
           ..where((b) => b.id.equals(id) & b.deletedAt.isNull()))
         .getSingleOrNull();
@@ -157,5 +157,5 @@ class BudgetRepository {
         rev: Value(current.rev + 1),
       ),
     );
-  }
+  });
 }

@@ -155,7 +155,7 @@ class KindBreakdown {
   /// 每天（月模式）/ 每月（年模式）的净额。
   final List<int> buckets;
 
-  /// 用于占比的分母：只算正数金额（超额退款的分类不参与占比）。
+  /// 用于占比的分母：只算正数金额（扣完是 0 的分类不参与占比）。
   int get positiveTotal =>
       categories.fold(0, (sum, c) => sum + (c.cents > 0 ? c.cents : 0));
 
@@ -172,10 +172,14 @@ class MemberShare {
     required this.member,
     required this.expenseCents,
     required this.incomeCents,
+    this.removed = false,
   });
 
-  /// 为 null 表示「未指定」成员。
+  /// 为 null 表示「未指定」成员，[removed] 时是删掉的成员。
   final Member? member;
+
+  /// 成员已经删掉的账单合成一行，分摊合计才对得上总额。
+  final bool removed;
   final int expenseCents;
   final int incomeCents;
 }
@@ -330,6 +334,8 @@ StatsSnapshot computeStatsSnapshot({
         break;
     }
   }
+  final removed = seen.difference({0, for (final m in members) m.id});
+  int sumOf(Map<int, int> by) => removed.fold(0, (sum, id) => sum + (by[id] ?? 0));
   final memberShares = <MemberShare>[
     for (final m in members)
       MemberShare(
@@ -342,6 +348,13 @@ StatsSnapshot computeStatsSnapshot({
         member: null,
         expenseCents: memberExpense[0] ?? 0,
         incomeCents: memberIncome[0] ?? 0,
+      ),
+    if (removed.isNotEmpty)
+      MemberShare(
+        member: null,
+        removed: true,
+        expenseCents: sumOf(memberExpense),
+        incomeCents: sumOf(memberIncome),
       ),
   ];
 

@@ -55,6 +55,13 @@ class _BillCollectionViewState extends ConsumerState<BillCollectionView> {
   List<BillListItem> _shown = const [];
   bool _allTime = false;
 
+  /// 同一个组件换了标签或账户：上一个的明细不能留着占位。
+  @override
+  void didUpdateWidget(BillCollectionView oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    if (oldWidget.tagId != widget.tagId || oldWidget.accountId != widget.accountId) _shown = const [];
+  }
+
   @override
   Widget build(BuildContext context) {
     final c = context.colors;

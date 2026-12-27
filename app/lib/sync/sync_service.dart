@@ -2,6 +2,7 @@ import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
 
+import 'package:crypto/crypto.dart';
 import 'package:flutter/foundation.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
@@ -607,9 +608,11 @@ class SyncService extends ChangeNotifier {
     if (token == null || token.isEmpty) return;
     final client = _client(_serverUrl, token);
     _storageFull = false;
-    _skippedBlobs.clear();
+    _damagedBlobs.clear();
     try {
       await _ensureSameLedger(client);
+      // 以前没传上去的接着记着：这一轮中途断了也不能丢。
+      await _loadSkippedBlobs();
       // 1) 推送 outbox（每批 ≤ 500）
       final pending = await engine.pendingRecords();
       final checkedBlobs = <String>{};
@@ -622,6 +625,8 @@ class SyncService extends ChangeNotifier {
         // 先让「推送之后没再改过」的出队，再应用服务器退回来的版本：
         // 还留在队列里的都是刚又改过的，不能被退回来的旧版本盖掉。
         final answered = {...result.accepted, for (final r in result.rejected) r.uuid};
+        // 出队以后就没人再提这些图了，补传清单要先落盘。
+        await _saveSkippedBlobs();
         await engine.clearPushed([for (final r in batch) if (answered.contains(r.uuid)) r]);
         if (result.rejected.isNotEmpty) {
           rejectedDeferred.addAll(await engine.applyRemoteRecords(
@@ -635,11 +640,7 @@ class SyncService extends ChangeNotifier {
       // 1.5) 升级过的高清缩略图：强制 PUT 覆盖服务端旧缩略图。
       await _uploadPendingThumbs(client);
       await _retrySkippedBlobs(client);
-      if (_skippedBlobs.isEmpty) {
-        await engine.metaDelete(_skippedBlobsKey);
-      } else {
-        await engine.metaSet(_skippedBlobsKey, jsonEncode(_skippedBlobs));
-      }
+      await _saveSkippedBlobs();
 
       // 2) 拉取（按 seq 分页）
       var since = _since;
@@ -715,10 +716,14 @@ class SyncService extends ChangeNotifier {
         // 周期账单生成失败不影响本轮同步结果，下次同步或启动会重试。
       }
 
+      final damaged = _skippedBlobs.where((b) => b['kind'] != 't' && _damagedBlobs.contains(b['sha'])).length;
+      final full = _skippedBlobs.length - damaged;
       _lastError = deferred.isNotEmpty
           ? '${deferred.length} 条远端记录缺少依赖，下次同步重试'
-          : _skippedBlobs.isNotEmpty
-          ? '服务器上的图片空间用完了，有 ${_skippedBlobs.length} 张图片只留在这台手机上。账单照常同步，腾出空间后会自动补传。'
+          : full > 0
+          ? '服务器上的图片空间用完了，有 $full 张图片只留在这台手机上。账单照常同步，腾出空间后会自动补传。'
+          : damaged > 0
+          ? '有 $damaged 张图片在这台手机上的文件已损坏，没有传到服务器。账单照常同步。'
           : null;
       _lastSyncAt = DateTime.now();
       await engine.metaSet('last_sync_at', isoUtc(_lastSyncAt!));
@@ -778,7 +783,12 @@ class SyncService extends ChangeNotifier {
 
   /// 服务器说图片空间满了时，这一轮后面的图都不再试，记下来以后补传；账单照常同步。
   bool _storageFull = false;
+
+  /// 还没传上去的图，和 [_skippedBlobsKey] 里存的是同一份；传成功或图删掉了才拿掉。
   final List<Map<String, String>> _skippedBlobs = [];
+
+  /// 这一轮发现本机文件已经坏了的图。
+  final Set<String> _damagedBlobs = {};
   static const _skippedBlobsKey = 'blobs_waiting_for_space';
 
   Future<void> _put(
@@ -790,20 +800,33 @@ class SyncService extends ChangeNotifier {
     bool icon = false,
   }) async {
     final entry = {'sha': sha, 'path': path, 'kind': icon ? 'i' : (thumb ? 't' : 'o')};
+    bool same(Map<String, String> b) => b['sha'] == sha && b['kind'] == entry['kind'];
     if (!_storageFull) {
-      try {
-        await client.putBlob(sha, await file.readAsBytes(), thumb: thumb);
-        return;
-      } on SyncException catch (e) {
-        if (!e.storageFull) rethrow;
-        _storageFull = true;
+      final bytes = await file.readAsBytes();
+      // 服务器会核对原图和图标的摘要，坏文件每次都被拒，整本账就一直卡在这里：跳过并记下，修好了再传。
+      if (!thumb && sha256.convert(bytes).toString() != sha.toLowerCase()) {
+        // 别的设备已经传过完好的，就不用再惦记了。
+        if (await client.blobExists(sha)) {
+          _skippedBlobs.removeWhere(same);
+          return;
+        }
+        _damagedBlobs.add(sha);
+      } else {
+        try {
+          await client.putBlob(sha, bytes, thumb: thumb);
+          _skippedBlobs.removeWhere(same);
+          return;
+        } on SyncException catch (e) {
+          if (!e.storageFull) rethrow;
+          _storageFull = true;
+        }
       }
     }
-    if (!_skippedBlobs.any((b) => b['sha'] == sha && b['kind'] == entry['kind'])) _skippedBlobs.add(entry);
+    if (!_skippedBlobs.any(same)) _skippedBlobs.add(entry);
   }
 
-  /// 上次因为空间满没传上去的图，这次再试；还是满的就接着留着。
-  Future<void> _retrySkippedBlobs(SyncApiClient client) async {
+  Future<void> _loadSkippedBlobs() async {
+    _skippedBlobs.clear();
     final raw = await engine.metaGet(_skippedBlobsKey);
     if (raw == null || raw.isEmpty) return;
     try {
@@ -813,19 +836,34 @@ class SyncService extends ChangeNotifier {
         if (item is! Map) continue;
         final sha = '${item['sha'] ?? ''}';
         final path = '${item['path'] ?? ''}';
-        final kind = '${item['kind'] ?? ''}';
         if (sha.isEmpty || path.isEmpty) continue;
-        final file = switch (kind) {
-          'i' => mediaStore.iconFile(path),
-          't' => mediaStore.thumbFile(path),
-          _ => mediaStore.originalFile(path),
-        };
-        // 图已经被删掉的不用再传。
-        if (!await file.exists()) continue;
-        await _put(client, sha, file, path, thumb: kind == 't', icon: kind == 'i');
+        _skippedBlobs.add({'sha': sha, 'path': path, 'kind': '${item['kind'] ?? ''}'});
       }
     } on FormatException {
       // 记坏了就当没有。
+    }
+  }
+
+  Future<void> _saveSkippedBlobs() => _skippedBlobs.isEmpty
+      ? engine.metaDelete(_skippedBlobsKey)
+      : engine.metaSet(_skippedBlobsKey, jsonEncode(_skippedBlobs));
+
+  /// 上次因为空间满没传上去的图，这次再试；还是满的就接着留着。
+  Future<void> _retrySkippedBlobs(SyncApiClient client) async {
+    for (final entry in [..._skippedBlobs]) {
+      final path = entry['path']!;
+      final kind = entry['kind']!;
+      final file = switch (kind) {
+        'i' => mediaStore.iconFile(path),
+        't' => mediaStore.thumbFile(path),
+        _ => mediaStore.originalFile(path),
+      };
+      // 图已经被删掉的不用再传。
+      if (!await file.exists()) {
+        _skippedBlobs.remove(entry);
+        continue;
+      }
+      await _put(client, entry['sha']!, file, path, thumb: kind == 't', icon: kind == 'i');
     }
   }
 
@@ -936,20 +974,36 @@ class SyncService extends ChangeNotifier {
     );
   }
 
+  /// 保证手机上有一份完好的原图：没有或坏了就从服务器下载。
+  /// 下回来的内容对不上按失败算，原来的文件原样留着。
   Future<void> ensureOriginal(Attachment attachment) async {
     final target = mediaStore.originalFile(attachment.originalPath);
-    if (await target.exists()) return;
-    if (!loggedIn) throw const SyncException('未开启服务器同步，无法下载原图');
+    final sha = attachment.sha256;
+    if (await MediaStore.isIntact(target, sha)) return;
+    final damaged = await target.exists();
+    const noGoodCopy = '这张图片的文件坏了，服务器上也没有完整的';
+    if (!loggedIn) {
+      throw SyncException(
+        !damaged
+            ? '未开启服务器同步，无法下载原图'
+            : state == SyncState.unauthorized
+            ? '这张图片在手机上的文件坏了，重新登录后再打开才能下载'
+            : '这张图片在手机上的文件坏了，没有别的副本',
+      );
+    }
     final client = _client(_serverUrl, _token);
     try {
-      final bytes = await client.getBlob(attachment.sha256);
-      await target.parent.create(recursive: true);
-      await target.writeAsBytes(bytes, flush: true);
+      final bytes = await client.getBlob(sha);
+      if (sha.isNotEmpty && sha256.convert(bytes).toString() != sha.toLowerCase()) {
+        throw SyncException(damaged ? noGoodCopy : '下载到的原图不完整');
+      }
+      await MediaStore.writeFile(target, bytes);
     } on SyncException catch (e) {
       if (e.statusCode == 404 && !e.unauthorized) {
-        throw const SyncException('服务器上没有这张原图');
+        throw SyncException(damaged ? noGoodCopy : '服务器上没有这张原图');
       }
-      rethrow;
+      if (!damaged || e.message == noGoodCopy) rethrow;
+      throw SyncException('这张图片的文件坏了，重新下载没成功：${e.message}', statusCode: e.statusCode);
     } finally {
       client.close();
     }

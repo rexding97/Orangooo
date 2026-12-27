@@ -69,7 +69,8 @@ void main() {
       expect(computeNetAmountCents(amountCents: 1800, refundedCents: 0), 1800);
       expect(computeNetAmountCents(amountCents: 1800, refundedCents: 500), 1300);
       expect(computeNetAmountCents(amountCents: 1800, refundedCents: 1800), 0);
-      expect(computeNetAmountCents(amountCents: 1800, refundedCents: 2000), -200);
+      expect(computeNetAmountCents(amountCents: 1800, refundedCents: 2000), 0);
+      // 2026-12-27 规则变更：扣超了按 0 计（原来是 -200），超出部分另行标「待核对」。
     });
 
     test('多次部分退款后，详情、列表和月度汇总的净额一致', () async {

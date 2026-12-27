@@ -179,7 +179,7 @@ extension AgentAppActions on AgentActionExecutor {
     }
 
     Future<Bill> bill(String key) async {
-      final id = int.tryParse(text(key));
+      final id = readAgentInt(args[key]);
       final row = id == null
           ? null
           : await (db.select(db.bills)..where((b) => b.id.equals(id) & b.deletedAt.isNull())).getSingleOrNull();

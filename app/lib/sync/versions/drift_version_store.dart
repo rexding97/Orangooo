@@ -7,6 +7,7 @@ import '../../data/database/app_database.dart' hide RowVersion;
 import '../../data/database/write_marks.dart';
 import '../../data/ledgers/ledger_contracts.dart';
 import '../../data/media/media_store.dart';
+import '../item_recount.dart';
 import '../sync_engine.dart';
 import '../sync_models.dart';
 import '../sync_time.dart';
@@ -229,7 +230,7 @@ class DriftVersionStore implements VersionStore {
   Future<void> reconcileDerived() => _write('', (batch) async {
     await batch.resolveAllDeferred();
     await batch.breakLoops();
-    await batch.recountItems(null);
+    await batch.recount(null);
   });
 
   Future<ApplyReport> _write(
@@ -244,7 +245,7 @@ class DriftVersionStore implements VersionStore {
       }
       batch.clock = await _loadClock();
       await body(batch);
-      await batch.recountItems(batch.touchedItems);
+      await batch.recount(batch.touchedItems);
       await _saveClock(batch.clock);
       deferred = (await _query('SELECT COUNT(*) AS c FROM p2p_deferred')).first['c'] as int;
     });
@@ -774,6 +775,10 @@ class _Batch {
 
   // --- 冲突与库存 -------------------------------------------------------------
 
+  Future<void> recount(Set<String>? uuids) async {
+    if (await recountItems(db, uuids)) touchedTables.add('items');
+  }
+
   /// [mine]：输的是本机现有的那一版。
   Future<void> _archive(VersionedRecord lost, VersionedRecord kept, {required bool mine}) async {
     if (lost.record == null) return;
@@ -802,40 +807,5 @@ class _Batch {
     if (rows.isNotEmpty) return rows.first['device_id'] as String;
     if (mine && author == DriftVersionStore.baselineReplica) return '';
     return mine || fromDevice.isEmpty ? 'replica:$author' : fromDevice;
-  }
-
-  /// 两人同时「用掉一个」只会留下一边的库存，日志却是两条，所以按日志重算。
-  ///
-  /// 结果只由日志决定，每台设备算出来都一样，因此不算一次修改、不产生新版本，
-  /// 也就不会盖掉别人同时改的名字等内容。没有「创建」日志的物品无从算起，保持原样。
-  Future<void> recountItems(Set<String>? uuids) async {
-    if (uuids != null && uuids.isEmpty) return;
-    final rows = await store._query(
-      'SELECT i.id, i.quantity, i.used_count, l.kind, l.delta_quantity '
-      'FROM items i JOIN item_logs l ON l.item_id = i.id '
-      'WHERE i.deleted_at IS NULL AND l.deleted_at IS NULL '
-      '${uuids == null ? '' : 'AND i.uuid IN (SELECT value FROM json_each(?)) '}'
-      // 时间只到秒：同一秒里先加后减，避免库存被错误地压到 0。
-      "ORDER BY i.id, l.kind <> 'create', l.created_at, l.delta_quantity < 0, l.uuid",
-      [if (uuids != null) jsonEncode(uuids.toList())],
-    );
-    for (var i = 0; i < rows.length;) {
-      final item = rows[i];
-      var quantity = 0, used = 0;
-      final counted = item['kind'] == 'create';
-      for (; i < rows.length && rows[i]['id'] == item['id']; i++) {
-        final delta = rows[i]['delta_quantity'] as int;
-        // 和记录使用时一样，库存不会小于 0。
-        quantity = math.max(0, quantity + delta);
-        if (rows[i]['kind'] == 'use') used -= delta;
-      }
-      if (!counted || quantity == item['quantity'] && used == item['used_count']) continue;
-      await db.customStatement('UPDATE items SET quantity = ?, used_count = ? WHERE id = ?', [
-        quantity,
-        used,
-        item['id'],
-      ]);
-      touchedTables.add('items');
-    }
   }
 }

@@ -1,5 +1,6 @@
 import 'dart:async';
 
+import 'package:flutter/foundation.dart' show kProfileMode;
 import 'package:material_ui/material_ui.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
@@ -27,22 +28,38 @@ Future<void> main() async {
 }
 
 Future<void> _start() async {
+  // 仅在显式启用的 profile 包里记录累计耗时，不输出账本和账号信息。
+  const trace = kProfileMode && bool.fromEnvironment('LEDGER_STARTUP_TIMING');
+  final watch = trace ? (Stopwatch()..start()) : null;
+  void mark(String stage) {
+    if (trace) debugPrint('ledger_startup $stage us=${watch!.elapsedMicroseconds}');
+  }
+
   final prefs = await SharedPreferences.getInstance();
+  mark('prefs');
   final node = P2pNode(prefs: prefs);
   await node.loadSettings();
+  mark('node');
   final account = ServerAccount(prefs: prefs, deviceName: node.deviceName);
   await account.load();
+  mark('account');
   final manager = await bootstrapLedgers(
     prefs: prefs,
     backendFactory: (runtime, mode) =>
         createLedgerBackend(runtime, mode, prefs: prefs, node: node, account: account),
     onCreated: (manager) => node.manager = manager,
   );
+  mark('ledger');
   // 老版本的账号记在账本里，接过来。当前这本已经打开了，不会拖慢启动。
   await account.adoptFrom(manager, onlyActive: true);
+  mark('adopt');
   // 预加载 26 个 SVG（约 30KB），之后图标同步绘制，列表滚动不闪空白。
   await SvgAssetCache.preload();
+  mark('svg');
 
+  if (trace) {
+    WidgetsBinding.instance.addPostFrameCallback((_) => mark('frame'));
+  }
   runApp(
     LedgerScope(
       manager: manager,

@@ -63,10 +63,16 @@ class RefundRepository {
     required int amountCents,
     required DateTime occurredAt,
     String reason = '',
+    String? uuid,
   }) async {
     if (amountCents <= 0) {
       throw ArgumentError.value(amountCents, 'amountCents', '退款金额必须大于 0');
     }
+    // 查余额和写入在同一个事务里，否则两次并发都能通过校验（下面两个写入口同理）。
+    return db.transaction(() => _addRefundInTx(billId, amountCents, occurredAt, reason, uuid));
+  }
+
+  Future<int> _addRefundInTx(int billId, int amountCents, DateTime occurredAt, String reason, String? uuid) async {
     final bill = await (db.select(db.bills)
           ..where((b) => b.id.equals(billId) & b.deletedAt.isNull()))
         .getSingleOrNull();
@@ -78,7 +84,7 @@ class RefundRepository {
     final now = DateTime.now();
     return db.into(db.refunds).insert(
           RefundsCompanion.insert(
-            uuid: _uuid.v4(),
+            uuid: uuid ?? _uuid.v4(),
             billId: billId,
             amount: amountCents,
             occurredAt: occurredAt,
@@ -99,6 +105,10 @@ class RefundRepository {
     if (amountCents <= 0) {
       throw ArgumentError.value(amountCents, 'amountCents', '退款金额必须大于 0');
     }
+    await db.transaction(() => _updateRefundInTx(id, amountCents, occurredAt, reason));
+  }
+
+  Future<void> _updateRefundInTx(int id, int amountCents, DateTime occurredAt, String reason) async {
     final current = await (db.select(db.refunds)
           ..where((r) => r.id.equals(id) & r.deletedAt.isNull()))
         .getSingleOrNull();
@@ -106,7 +116,10 @@ class RefundRepository {
       throw StateError('退款记录不存在或已删除');
     }
     final max = await refundableCents(current.billId, excludeRefundId: id);
-    if (amountCents > max) throw RefundLimitError(max);
+    // 只拦改高后超额的：同步留下的超额账单要能改低退款、改备注和日期。
+    if (amountCents > max && amountCents > current.amount) {
+      throw RefundLimitError(max > current.amount ? max : current.amount);
+    }
     final now = DateTime.now();
     await (db.update(db.refunds)..where((r) => r.id.equals(id))).write(
       RefundsCompanion(
@@ -120,7 +133,7 @@ class RefundRepository {
   }
 
   /// 撤销删除；期间又记了别的退款、加起来超过可退金额时不恢复。
-  Future<void> restoreRefund(int id) async {
+  Future<void> restoreRefund(int id) => db.transaction(() async {
     final row = await (db.select(db.refunds)..where((r) => r.id.equals(id))).getSingleOrNull();
     if (row == null || row.deletedAt == null) return;
     final max = await refundableCents(row.billId);
@@ -132,7 +145,7 @@ class RefundRepository {
         rev: Value(row.rev + 1),
       ),
     );
-  }
+  });
 
   Future<void> softDeleteRefund(int id) async {
     final current = await (db.select(db.refunds)

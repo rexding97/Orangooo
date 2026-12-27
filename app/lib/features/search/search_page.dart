@@ -2,6 +2,7 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:go_router/go_router.dart';
 import 'package:material_ui/material_ui.dart';
 
+import '../../core/utils/dates.dart';
 import '../../core/router/app_router.dart';
 import '../../core/theme/app_colors.dart';
 import '../../core/theme/app_tints.dart';
@@ -129,11 +130,7 @@ class _SearchPageState extends ConsumerState<SearchPage> {
       start = _start;
       end = _end == null
           ? null
-          : DateTime(
-              _end!.year,
-              _end!.month,
-              _end!.day,
-            ).add(const Duration(days: 1));
+          : nextDay(_end!);
     }
     final resultAsync = ref.watch(allBillItemsProvider);
     final categories =

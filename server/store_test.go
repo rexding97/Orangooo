@@ -480,3 +480,35 @@ func TestRequireMountedVolume(t *testing.T) {
 		t.Fatal("missing volume should be rejected")
 	}
 }
+
+func TestPushMixedBatchRollbackAndRetry(t *testing.T) {
+	st := newTestStore(t)
+	_, l := mustAddUser(t, st, "demo", "Demo", "home", "pw")
+	a := mustRecord("bills", "a", 1, "2026-12-18T12:00:00.000Z", "phone", nil, map[string]any{"amount": 1200})
+	newer := a
+	newer.UpdatedAt = "2026-12-18T12:01:00.000Z"
+	b := a
+	b.UUID = "b"
+	batch := []Record{a, a, newer, a, b}
+	if _, err := st.db.Exec("CREATE TRIGGER fail_cursor BEFORE UPDATE OF max_seq ON ledgers BEGIN SELECT RAISE(ABORT, 'cursor failure'); END"); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := st.Push(l.ID, batch); err == nil {
+		t.Fatal("expected cursor failure")
+	}
+	rows, next, _, err := st.Pull(l.ID, l.MaxSeq, 10)
+	if err != nil || len(rows) != 0 || next != l.MaxSeq {
+		t.Fatalf("partial push after rollback: %v %d %v", rows, next, err)
+	}
+	if _, err := st.db.Exec("DROP TRIGGER fail_cursor"); err != nil {
+		t.Fatal(err)
+	}
+	res, err := st.Push(l.ID, batch)
+	if err != nil || len(res.Accepted) != 4 || len(res.Rejected) != 1 || res.Rejected[0].UpdatedAt != newer.UpdatedAt || res.ServerSeq != l.MaxSeq+3 {
+		t.Fatalf("retry: %+v %v", res, err)
+	}
+	rows, next, _, err = st.Pull(l.ID, l.MaxSeq, 10)
+	if err != nil || len(rows) != 2 || rows[0].UUID != "a" || rows[0].Seq != l.MaxSeq+2 || rows[1].UUID != "b" || next != res.ServerSeq {
+		t.Fatalf("unexpected rows: %v %d %v", rows, next, err)
+	}
+}

@@ -441,6 +441,11 @@ class _BillReviewPageState extends ConsumerState<BillReviewPage> {
                               _group(c, [for (final e in order) _row(c, e, order)]),
                             ]
                           : [
+                              if (widget.jobs.any((job) => job.draftUnsaved))
+                                const Padding(
+                                  padding: EdgeInsets.only(bottom: 8),
+                                  child: NoticeBox(aiDraftUnsavedNotice, tone: NoticeTone.warning),
+                                ),
                               _summary(c, all),
                               if (_unread case final n when n > 0)
                                 Padding(

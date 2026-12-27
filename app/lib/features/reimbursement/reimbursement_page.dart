@@ -68,6 +68,8 @@ class _ReimbursementPageState extends ConsumerState<ReimbursementPage> {
               : (draft.status == ReimburseStatus.pending ? '已改为待报销' : '已取消报销'),
         );
       }
+    } on ArgumentError catch (e) {
+      if (mounted) showAppSnack(context, '保存失败：${e.message}');
     } catch (e) {
       if (mounted) showAppSnack(context, '保存失败：$e');
     }

@@ -1,5 +1,6 @@
 import 'dart:io';
 
+import 'package:chengtuan_ledger/data/database/app_database.dart';
 import 'package:chengtuan_ledger/data/database/write_marks.dart';
 import 'package:chengtuan_ledger/data/ledgers/ledger_contracts.dart';
 import 'package:chengtuan_ledger/data/repositories/bill_repository.dart';
@@ -274,6 +275,85 @@ void main() {
       noSecret();
       // 自动备份只留最近两份。
       expect(AutoBackup.directory(phone.manager.active).listSync(), hasLength(2));
+    });
+  });
+
+  group('坏掉的原图', () {
+    /// 把第一张图的原图截断，返回它的记录、文件和坏内容。
+    Future<(Attachment, File, List<int>)> truncate() async {
+      final pic = (await phone.db.select(phone.db.attachments).get()).first;
+      final file = phone.manager.active.mediaStore.originalFile(pic.originalPath);
+      final bad = file.readAsBytesSync().sublist(0, 100);
+      file.writeAsBytesSync(bad);
+      return (pic, file, bad);
+    }
+
+    Matcher refusal() => throwsA(
+      isA<ConvertException>()
+          .having((e) => e.message, 'message', allOf(contains('1 张图片的文件坏了'), contains('只保留缩略图')))
+          .having((e) => e.damagedImages, 'damagedImages', 1),
+    );
+
+    test('直连 → 服务器：取不到完好的要先确认，确认后跳过坏图转完，坏文件不动', () async {
+      await startAs(LedgerMode.p2p);
+      final (pic, file, bad) = await truncate();
+      // 估算只看文件在不在。
+      expect((await converter().plan('main', LedgerMode.server)).missingOriginals, 0);
+      final target = serverTarget();
+      await expectLater(run(LedgerMode.server, target: target), refusal());
+      expect((phone.ledger.mode, phone.ledger.state), (LedgerMode.p2p, LedgerState.ready));
+      expect(server.books, hasLength(1));
+
+      await run(LedgerMode.server, target: target, acceptMissing: true);
+      expect(phone.ledger.mode, LedgerMode.server);
+      expect(file.readAsBytesSync(), bad);
+      final blobs = server.books.values.last.blobs;
+      expect(blobs.containsKey(pic.sha256), isFalse);
+      expect(blobs.containsKey('${pic.sha256}#thumb'), isTrue);
+      expect(blobs, hasLength(3));
+    });
+
+    test('直连 → 服务器：别的设备有完好的，取回来换上再传', () async {
+      await startAs(LedgerMode.p2p);
+      final (pic, file, _) = await truncate();
+      phone.originals[pic.sha256] = photo;
+      await run(LedgerMode.server, target: serverTarget());
+      expect(file.readAsBytesSync(), photo);
+      expect(server.books.values.last.blobs[pic.sha256], photo);
+    });
+
+    for (final to in [LedgerMode.local, LedgerMode.p2p]) {
+      test('服务器 → ${to.name}：趁还连着服务器换回完好的', () async {
+        await startAs(LedgerMode.server);
+        final (_, file, _) = await truncate();
+        await run(to);
+        expect(file.readAsBytesSync(), photo);
+      });
+
+      test('服务器 → ${to.name}：服务器上也没有，确认后才转，坏文件不动', () async {
+        await startAs(LedgerMode.server);
+        final (pic, file, bad) = await truncate();
+        server.books.values.single.blobs.remove(pic.sha256);
+        await expectLater(run(to), refusal());
+        expect(phone.ledger.mode, LedgerMode.server);
+        expect(file.readAsBytesSync(), bad);
+        await run(to, acceptMissing: true);
+        expect(phone.ledger.mode, to);
+        expect(file.readAsBytesSync(), bad);
+      });
+    }
+
+    test('仅本机 → 服务器（直接上传）：坏图跳过并说明，账单照常传', () async {
+      await startAs(LedgerMode.local);
+      final (pic, file, bad) = await truncate();
+      await phone.service.login(serverUrl: _url, username: 'demo', password: 'pass');
+      expect(phone.service.state, SyncState.idle);
+      expect(phone.service.pendingCount, 0);
+      expect(phone.service.lastError, contains('已损坏'));
+      final book = server.books.values.single;
+      expect(book.recordsForTable('bills'), isNotEmpty);
+      expect(book.blobs.containsKey(pic.sha256), isFalse);
+      expect(file.readAsBytesSync(), bad);
     });
   });
 

@@ -1,11 +1,14 @@
 import 'dart:io';
 
 import 'package:chengtuan_ledger/data/database/app_database.dart' hide RowVersion;
+import 'package:chengtuan_ledger/data/database/tables.dart';
 import 'package:chengtuan_ledger/data/demo_cleanup.dart';
 import 'package:chengtuan_ledger/data/ledgers/ledger_contracts.dart';
 import 'package:chengtuan_ledger/data/ledgers/ledger_manager.dart';
 import 'package:chengtuan_ledger/data/ledgers/ledger_preferences.dart';
 import 'package:chengtuan_ledger/data/ledgers/ledger_storage.dart';
+import 'package:chengtuan_ledger/data/recurring/recurring_generator.dart';
+import 'package:chengtuan_ledger/data/repositories/recurring_repository.dart';
 import 'package:chengtuan_ledger/data/seed/seed_data.dart';
 import 'package:chengtuan_ledger/sync/sync_backend.dart';
 import 'package:chengtuan_ledger/sync/versions/drift_version_store.dart';
@@ -109,6 +112,87 @@ void main() {
       await shut(m);
     }
     await tmp.delete(recursive: true);
+  });
+
+  test('周期补账失败的账本下次接着补，补成功的当天不再重复；删掉的那一期不回来', () async {
+    Future<List<String>> occurrences(AppDatabase db) async => [
+      for (final r in await q(db, 'SELECT recurring_occurrence o FROM bills WHERE recurring_occurrence IS NOT NULL ORDER BY o'))
+        r['o']! as String,
+    ];
+    Future<void> rule(AppDatabase db, DateTime start, DateTime end) async {
+      await RecurringRepository(db).createRule(
+        ledgerId: (await db.select(db.ledgers).get()).single.id,
+        frequency: RecurringFrequency.monthly,
+        startDate: start,
+        endDate: end,
+        type: BillType.expense,
+        amountCents: 100,
+      );
+    }
+
+    final m = await boot();
+    final a = m.active;
+    final b = await m.open((await m.create(name: '团子的账本', mode: LedgerMode.local)).localId);
+    await m.generateDue();
+    // 闰年的月末：1 月 31 日起，2 月取 29 日。
+    await rule(b.db, DateTime(2024, 1, 31), DateTime(2024, 3, 31));
+    await b.db.customStatement("CREATE TRIGGER block_due BEFORE INSERT ON bills BEGIN SELECT RAISE(ABORT,'stop'); END");
+    await m.generateDue();
+    expect(await occurrences(b.db), isEmpty);
+    await rule(a.db, DateTime(2024, 2, 29), DateTime(2024, 2, 29));
+    await b.db.customStatement('DROP TRIGGER block_due');
+
+    await Future.wait([m.generateDue(pendingOnly: true), m.generateDue(pendingOnly: true)]);
+    expect(await occurrences(b.db), ['2024-01-31', '2024-02-29', '2024-03-31']);
+    expect(await occurrences(a.db), isEmpty, reason: '这本今天补成功过了');
+
+    await b.db.customStatement("UPDATE bills SET deleted_at = updated_at WHERE recurring_occurrence = '2024-02-29'");
+    await b.db.customStatement('UPDATE recurring_rules SET last_occurrence = NULL');
+    await m.generateDue();
+    expect(await occurrences(b.db), hasLength(3));
+    expect(await occurrences(a.db), ['2024-02-29']);
+  });
+
+  test('同步里直接补账失败，当天回前台会重试；补成功后当天不重复扫', () async {
+    Future<List<String>> occurrences(AppDatabase db) async => [
+      for (final r in await q(db, "SELECT recurring_occurrence o FROM bills WHERE recurring_occurrence IS NOT NULL ORDER BY o"))
+        r['o']! as String,
+    ];
+    final m = await boot();
+    final a = m.active;
+    await RecurringRepository(a.db).createRule(
+      ledgerId: (await a.db.select(a.db.ledgers).get()).single.id,
+      frequency: RecurringFrequency.daily,
+      startDate: DateTime(2024, 2, 29),
+      endDate: DateTime(2024, 2, 29),
+      type: BillType.expense,
+      amountCents: 100,
+    );
+    // 同步/直连走的是 RecurringGenerator(db).generateDue()，不走 manager。
+    await a.db.customStatement("CREATE TRIGGER block_due BEFORE INSERT ON bills BEGIN SELECT RAISE(ABORT,'stop'); END");
+    await expectLater(RecurringGenerator(a.db).generateDue(), throwsA(anything));
+    expect(await occurrences(a.db), isEmpty);
+    await a.db.customStatement('DROP TRIGGER block_due');
+
+    // 启动时记过今天补成功，但刚才失败要清掉，回前台才会重试。
+    await m.generateDue(pendingOnly: true);
+    expect(await occurrences(a.db), ['2024-02-29']);
+    // 同一天再回前台、再直接补都不重复生成。
+    await m.generateDue(pendingOnly: true);
+    await RecurringGenerator(a.db).generateDue();
+    expect(await occurrences(a.db), ['2024-02-29']);
+
+    // 今天已经补成功过：新加的到期规则回前台不再扫，等下次启动或直接补。
+    await RecurringRepository(a.db).createRule(
+      ledgerId: (await a.db.select(a.db.ledgers).get()).single.id,
+      frequency: RecurringFrequency.daily,
+      startDate: DateTime(2024, 3, 1),
+      endDate: DateTime(2024, 3, 1),
+      type: BillType.expense,
+      amountCents: 100,
+    );
+    await m.generateDue(pendingOnly: true);
+    expect(await occurrences(a.db), ['2024-02-29']);
   });
 
   group('启动与老账本', () {

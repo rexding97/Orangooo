@@ -3,17 +3,17 @@
 ## 1. 服务端表
 
 - `ledger_members(ledger_id, user_id, member_uuid, role, joined_at)`：用户与账本的多对多关系；`member_uuid` 是该用户在这本账本里的成员记录 uuid（每本账本不同）。启动时会把老 `users` 的账本关系回填进来。
-- `ledger_invites(code, ledger_id, created_by, created_at)`：账本邀请码；同一账本重复 `/v1/ledgers/share` 返回同一个 8 位码。
+- `ledger_invites(code, ledger_id, created_by, created_at, expires_at)`：账本邀请码；新生成的 8 位码有效期为 7 天。重复分享复用有效码，过期后重新生成。
 - `users.ledger_id` / `users.member_uuid` 继续表示「当前激活账本」及其成员，登录返回与同步接口（push/pull/blob/ai）都按激活账本工作；切换账本只更新这两列，token 不变。请求带 `X-Ledger-Uuid` 时以它为准，见第 2 节。
 
 ## 2. HTTP 接口
 
-- `POST /v1/auth/register` `{username, display, password, ledger_name, device_id, device_name}` → 200 同登录响应 `{token, user, ledger}`。账本重名会自动变成 `名字 (2)`，不会加入别人的账本。用户名重复 409 `username_taken`。
+- `POST /v1/auth/register` `{username, display, password, ledger_name, device_id, device_name}` → 200 同登录响应 `{token, user, ledger}`。账本重名会自动变成 `名字 (2)`，不会加入别人的账本。用户名重复 409 `username_taken`。关闭注册时优先返回 403 `registration_closed`。开放注册且启用 `require_invite` 时，还需传注册邀请码 `invite_code`，缺失或无效分别返回 403 `invite_required` 或 `invalid_invite`。注册邀请码与账本邀请码不能混用。
 - `GET /v1/ledgers` → `{ledgers:[{uuid,name,member_uuid,role,member_count,active}]}`（需 Bearer）。
 - `POST /v1/ledgers` `{name}` → `{user, ledger}`：新建账本并切换为当前，同时在该账本写入成员记录、插入 `ledger_members(role=owner)`。
 - `POST /v1/ledgers/switch` `{ledger_uuid}` → `{user, ledger}`：必须是该账本成员，否则 404 `ledger_not_found`。
 - `POST /v1/ledgers/share` → `{code, ledger_uuid}`：为当前账本生成/获取邀请码。
-- `POST /v1/ledgers/join` `{code}` → `{user, ledger}`：按邀请码加入账本（已加入则直接切过去）；无效邀请码 404 `invalid_invite`。新成员会在账本里新建一条 members 记录（带新 member_uuid，记入同步日志 seq）。
+- `POST /v1/ledgers/join` `{code}` → `{user, ledger}`：按邀请码加入账本（已加入则直接切过去）；无效或过期的邀请码返回 404 `invalid_invite`。新成员会在账本里新建一条 members 记录（带新 member_uuid，记入同步日志 seq）。
 - `POST /v1/ledgers/delete` `{ledger_uuid}`：删除只有自己一个成员的账本。服务端只打 `deleted_at` 标记并解除成员关系，记录和图片保留。正在用的 409 `ledger_active`，还有别人的 409 `ledger_has_members`。
 - `POST /v1/ledgers/leave` `{ledger_uuid}`：退出还有其他成员的账本；创建者退出后移交给最早加入的人，再次加入沿用原来的 member_uuid。只剩自己时 409 `last_member`。
 
@@ -33,7 +33,7 @@
 
 一台手机可以有多本账，同一账号的多台手机也可能打开着不同的账本，所以按账本处理的接口（`/v1/sync/push`、`/v1/sync/pull`、图片、AI、`/v1/ledgers/share`）接受请求头 `X-Ledger-Uuid`：
 
-- 有这个头：核对账号是该账本的成员后，按它处理，并在响应头里原样返回；不是成员或账本不存在时返回 404 `ledger_not_found`。
+- 有这个头：核对账号是该账本的成员后，按它处理，并在响应头里返回该账本的 UUID；请求头为空、重复、不是成员或账本不存在时返回 404 `ledger_not_found`。
 - 没有这个头：按「当前激活账本」处理，旧客户端不受影响。
 - 账号级接口（登录、账本列表、新建、切换、加入、删除、退出）不看也不返回这个头。
 

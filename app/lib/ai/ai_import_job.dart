@@ -2,11 +2,14 @@ import 'dart:async';
 
 import 'dart:ui' show Rect;
 
+import 'package:drift/drift.dart' show OrderingTerm;
 import 'package:flutter/services.dart' show PlatformException;
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 
 import 'package:path/path.dart' as p;
+import 'package:uuid/uuid.dart';
 
+import '../data/database/app_database.dart' show AppDatabase;
 import '../data/database/tables.dart' show ReimburseStatus;
 import '../data/ledgers/ledger_providers.dart';
 import '../data/providers.dart';
@@ -111,6 +114,59 @@ class AmountShot {
   };
 }
 
+const _draftNamespace = 'b3f0c9a4-5d1e-4c7b-9a62-8e4f1d2c7a90';
+
+/// 这条草稿在账本里记过没有（[refund] 查退款）：[id] 非空是记过了，否则新记时用 [uuid]。
+/// 账单编号由草稿编号算出，重放旧的草稿文件也不会记两遍。
+/// 记过又被删掉（撤销保存、用户自己删）的换下一个编号，换法也是固定的。
+///
+/// 按周期记的账单编号跟着规则走，所以规则编号（新记时用 [ruleUuid]）也由草稿编号算出，
+/// 用它认第一期那笔。[staleRules] 是第一期已经删掉、规则还在的，重记时要停掉。
+Future<({String uuid, int? id, String ruleUuid, List<int> staleRules})> draftRecord(
+  AppDatabase db,
+  String draftId, {
+  bool refund = false,
+}) async {
+  final staleRules = <int>[];
+  for (var n = 0; ; n++) {
+    final uuid = const Uuid().v5(_draftNamespace, '$draftId|$n');
+    final ruleUuid = const Uuid().v5(_draftNamespace, '$draftId|$n|rule');
+    ({String uuid, int? id, String ruleUuid, List<int> staleRules}) result(int? id) =>
+        (uuid: uuid, id: id, ruleUuid: ruleUuid, staleRules: staleRules);
+    if (!refund) {
+      final rule = await (db.select(db.recurringRules)..where((r) => r.uuid.equals(ruleUuid)))
+          .getSingleOrNull();
+      if (rule != null) {
+        // 第一期和规则一起建，是这条规则下最早的一笔。
+        final first = await (db.select(db.bills)
+              ..where((b) => b.recurringRuleId.equals(rule.id))
+              ..orderBy([(b) => OrderingTerm.asc(b.id)])
+              ..limit(1))
+            .getSingleOrNull();
+        if (first != null && first.deletedAt == null) return result(first.id);
+        if (rule.deletedAt == null) staleRules.add(rule.id);
+        continue;
+      }
+    }
+    final row = refund
+        ? await (db.select(db.refunds)..where((r) => r.uuid.equals(uuid)))
+              .map((r) => (id: r.id, deletedAt: r.deletedAt))
+              .getSingleOrNull()
+        : await (db.select(db.bills)..where((b) => b.uuid.equals(uuid)))
+              .map((b) => (id: b.id, deletedAt: b.deletedAt))
+              .getSingleOrNull();
+    if (row == null) return result(null);
+    if (row.deletedAt == null) return result(row.id);
+  }
+}
+
+/// 这条草稿在「记一笔」页面改成退款记过的话，返回原账单。
+Future<int?> draftRefundedBill(AppDatabase db, String draftId) async {
+  final id = (await draftRecord(db, draftId, refund: true)).id;
+  if (id == null) return null;
+  return (await (db.select(db.refunds)..where((r) => r.id.equals(id))).getSingle()).billId;
+}
+
 /// 一条可编辑的草稿（识别结果解析到本地分类/账户后的状态）。
 class AiDraftState {
   AiDraftState({
@@ -138,6 +194,9 @@ class AiDraftState {
     this.amountCheck,
     this.original = const {},
   });
+
+  /// 草稿自己的编号，跟着草稿文件走，记账时用它认出记过没有。
+  String id = const Uuid().v4();
 
   String type;
   int amountCents;
@@ -221,6 +280,7 @@ class AiDraftState {
   /// 照现在的样子留一份，撤销时用 [restore] 换回来。
   AiDraftState copy() =>
       AiDraftState(type: type, amountCents: amountCents, amountCheck: amountCheck, original: original)
+        ..id = id
         ..restore(this);
 
   void restore(AiDraftState from) {
@@ -259,6 +319,7 @@ class AiDraftState {
   /// 存到本机用，[batch] 是同一次识别里的全部草稿。
   /// 分类、账户等只存名字，读回来时重新对上本地的；重复账单也重新查。
   Map<String, dynamic> toJson(List<AiDraftState> batch) => {
+    'id': id,
     'type': type,
     'amount_cents': amountCents,
     'original_amount_cents': originalAmountCents,
@@ -362,6 +423,12 @@ class AiJob {
   /// 已经存到本机，重启不丢。
   bool stored = false;
 
+  /// 识别结果现在的样子没能写到手机上（多半是空间不够），界面要提示。
+  bool draftUnsaved = false;
+
+  /// 因为没存下而排着的那一次重试，同时只要一个。
+  bool _retrying = false;
+
   /// 「先存其他的」时已经存下的账单，查重时不算。
   Set<int> savedBillIds = {};
 
@@ -389,6 +456,9 @@ class AiJob {
   AiImportApi? _api;
   bool _cancelled = false;
 }
+
+/// [AiJob.draftUnsaved] 时给用户看的话。
+const aiDraftUnsavedNotice = '手机空间可能不够，这次识别的结果还没存下来。先核对记账，或腾出空间，别关掉 App。';
 
 /// 识别任务事件：任务完成/失败时通知界面（主页据此弹提示）。
 class AiJobEvent {
@@ -461,8 +531,14 @@ class AiJobsController extends Notifier<List<AiJob>> {
         final job = await _readJob(key, json);
         if (_disposed) return;
         if (state.any((j) => j._key == key)) continue;
+        if (job.drafts!.isEmpty) {
+          _store!.delete(key);
+          continue;
+        }
         _tracked.add(job);
         state = [...state, job];
+        // 去掉了记过的，文件跟着改。
+        if (job.drafts!.length < (json['drafts'] as List).length) save(job.id);
       } catch (_) {
         // 这一份读不出来，不影响其他的。
       }
@@ -493,20 +569,52 @@ class AiJobsController extends Notifier<List<AiJob>> {
       if (_disposed) return;
       if (byId(job.id) == null) return _forget(job);
       job.imagePaths = List.unmodifiable(paths);
-      job.stored = true;
       _store!.write(job._key, {
         'pending': true,
         'mode': job.mode.name,
         'images': [for (final path in paths) p.basename(path)],
         'originals': [for (final o in job.originals) o?.toJson()],
       });
+      // 图和说明都写成功才算存好：少了说明，下次打开会当成没存完清掉。
+      job.stored = true;
+      _tellHeld(job, '截图留着了，还没识别，点这里重试');
     } catch (_) {
       // 存不下（空间不够、图打不开）就只留在内存里，打不开的图识别时会报错。
+      if (_disposed || byId(job.id) == null) return;
+      _tellHeld(job, '没能保存到本机，关掉 App 就没了；点这里重试');
     }
   }
 
+  static String _unsaved(AiJob job) => job.stored ? '' : '\n截图没能保存到本机，关掉 App 就没了';
+
+  /// 还在等用户点重试的，按存没存好改提示。
+  void _tellHeld(AiJob job, String message) {
+    if (job.status == AiJobStatus.failed && job.errorCode == heldCode) job.errorMessage = message;
+    _touch();
+  }
+
   Future<AiJob> _readJob(String key, Map<String, dynamic> json) async {
-    final raw = [for (final d in json['drafts'] as List) Map<String, dynamic>.from(d as Map)];
+    final db = ref.read(appDatabaseProvider);
+    final saved = [for (final d in json['drafts'] as List) Map<String, dynamic>.from(d as Map)];
+    // 账记进去了、草稿文件还没来得及改就被关掉的：记过的拿掉，不让用户再核对。
+    final done = <int, int>{};
+    for (final (i, d) in saved.indexed) {
+      // 旧版草稿文件没有编号：按在文件里的位置推一个固定的，下次写文件时存进去。
+      d['id'] ??= const Uuid().v5(_draftNamespace, '${db.deviceId}|$key|$i');
+      final draftId = d['id'] as String;
+      // 在「记一笔」里可以把账单改成退款、退款改成账单，两边都要查；值是账单编号，给下面改挂用。
+      final id = (await draftRecord(db, draftId)).id ?? await draftRefundedBill(db, draftId);
+      if (id != null) done[i] = id;
+    }
+    final left = [for (var i = 0; i < saved.length; i++) if (!done.containsKey(i)) i];
+    for (final i in left) {
+      // 拿掉几条后序号变了；退款要退到的那笔记过了，改挂到账单上。
+      if (saved[i]['refund_of'] case final int to) {
+        if (done[to] case final id?) saved[i]['refund_bill_id'] = id;
+        saved[i]['refund_of'] = left.contains(to) ? left.indexOf(to) : null;
+      }
+    }
+    final raw = [for (final i in left) saved[i]];
     final job = AiJob(
       id: _nextId++,
       imagePaths: [for (final n in json['images'] as List) _store!.imagePath(key, '$n')],
@@ -514,15 +622,19 @@ class AiJobsController extends Notifier<List<AiJob>> {
       createdAt: DateTime.fromMicrosecondsSinceEpoch(int.parse(key)),
       originals: (json['originals'] as List?)?.map(OriginalImage.fromJson).toList(),
     );
-    final drafts = await resolveAiDrafts(
-      ref.read(appDatabaseProvider),
-      [for (final d in raw) AiRecognizeDraft.fromJson(d)],
-      myMemberUuid: ref.read(ledgerIdentityProvider).memberUuid,
-      imageCount: job.imagePaths.length,
-      foldRefunds: false,
-    );
+    // 全记过了就不用解析了。
+    final drafts = raw.isEmpty
+        ? <AiDraftState>[]
+        : await resolveAiDrafts(
+            db,
+            [for (final d in raw) AiRecognizeDraft.fromJson(d)],
+            myMemberUuid: ref.read(ledgerIdentityProvider).memberUuid,
+            imageCount: job.imagePaths.length,
+            foldRefunds: false,
+          );
     for (final (i, d) in drafts.indexed) {
       d
+        ..id = raw[i]['id'] as String
         ..amountShots = [
           for (final s in raw[i]['amount_shots'] as List? ?? const []) ?AmountShot.fromJson(s),
         ]
@@ -541,33 +653,56 @@ class AiJobsController extends Notifier<List<AiJob>> {
       ..parked = true
       ..stored = true
       ..zeroAmountDrafts = json['zero_amount_drafts'] as int? ?? 0
-      ..savedBillIds = {...(json['saved_bill_ids'] as List? ?? const []).cast<int>()}
+      ..savedBillIds = {
+        ...(json['saved_bill_ids'] as List? ?? const []).cast<int>(),
+        for (final MapEntry(key: i, value: id) in done.entries)
+          if (saved[i]['type'] != 'refund') id,
+      }
       ..drafts = drafts
       ..unassigned = [...(json['unassigned'] as List? ?? const []).cast<int>()];
   }
 
-  /// 刚识别好：截图另存一份，再把草稿写下来。
-  Future<void> _keep(AiJob job, int gen) async {
-    if (job.drafts?.isEmpty ?? true) return save(job.id);
+  /// 刚识别好：截图另存一份，再把草稿写下来。和 [_stash] 排一条队，不会两个一起复制。
+  Future<void> _keep(AiJob job, int gen) => job._stashed = job._stashed.then((_) => _keepNow(job, gen));
+
+  Future<void> _keepNow(AiJob job, int gen) async {
+    if (_stale(job, gen)) return;
+    if (job.drafts?.isEmpty ?? true) {
+      _markUnsaved(job, false);
+      return save(job.id);
+    }
     try {
-      final paths = await _store!.keepImages(job._key, job.imagePaths);
-      if (_stale(job, gen)) {
-        if (byId(job.id) == null) _store!.delete(job._key);
-        return;
-      }
+      List<String> source, paths;
+      do {
+        source = job.imagePaths;
+        paths = await _store!.keepImages(job._key, source);
+        if (_stale(job, gen)) {
+          if (!_disposed && byId(job.id) == null) _store!.delete(job._key);
+          return;
+        }
+        // 复制途中又加了图的，连新的一起再来。
+      } while (!identical(source, job.imagePaths));
       job.imagePaths = List.unmodifiable(paths);
       job.stored = true;
       save(job.id);
     } catch (_) {
-      // 存不下（空间不够等）就和以前一样只留在内存里。
+      // 存不下（空间不够等）就先留在内存里，提示用户，之后再试。
+      if (!_stale(job, gen)) _markUnsaved(job, true);
     }
   }
 
-  /// 把草稿现在的样子写到本机；草稿页每次改动后调用。
+  /// 把草稿现在的样子写到本机；草稿页每次改动后调用。上次没存下的从存图开始再来一遍。
   void save(int id) {
     final job = byId(id);
     final drafts = job?.drafts;
-    if (job == null || drafts == null || !job.stored) return;
+    if (job == null || drafts == null) return;
+    if (!job.stored) {
+      if (job.draftUnsaved && !job._retrying) {
+        job._retrying = true;
+        unawaited(_keep(job, job._generation).whenComplete(() => job._retrying = false));
+      }
+      return;
+    }
     try {
       _store!.write(job._key, {
         'mode': job.mode.name,
@@ -578,9 +713,24 @@ class AiJobsController extends Notifier<List<AiJob>> {
         'unassigned': job.unassigned ?? const [],
         'drafts': [for (final d in drafts) d.toJson(drafts)],
       });
+      _markUnsaved(job, false);
     } catch (_) {
       // 空间不够等：内存里的草稿照常用。
+      _markUnsaved(job, true);
     }
+  }
+
+  /// 没存下的再试一次：回到前台、打开核对页时调用。
+  void retryUnsaved() {
+    for (final job in state) {
+      if (job.draftUnsaved) save(job.id);
+    }
+  }
+
+  void _markUnsaved(AiJob job, bool unsaved) {
+    if (job.draftUnsaved == unsaved) return;
+    job.draftUnsaved = unsaved;
+    _touch();
   }
 
   void _forget(AiJob job) {
@@ -670,7 +820,7 @@ class AiJobsController extends Notifier<List<AiJob>> {
       job
         ..status = AiJobStatus.failed
         ..errorCode = heldCode
-        ..errorMessage = '截图留着了，还没识别，点这里重试';
+        ..errorMessage = '还没识别，点这里重试';
     }
     _tracked.add(job);
     state = [...state, job];
@@ -695,7 +845,12 @@ class AiJobsController extends Notifier<List<AiJob>> {
     job.ocrImages = const [];
     job.drafts = null;
     job.unassigned = null;
+    job.draftUnsaved = false;
     job.parked = false;
+    // 上次没存下的再存一次，可能已经腾出空间了。
+    job._stashed = job._stashed.then((_) async {
+      if (!job.stored && byId(job.id) != null) await _stash(job);
+    });
     _touch();
     _pump();
   }
@@ -971,7 +1126,7 @@ class AiJobsController extends Notifier<List<AiJob>> {
       _update(job, gen, () {
         job.status = AiJobStatus.failed;
         job.errorCode = e.code;
-        job.errorMessage = aiErrorMessageFor(e);
+        job.errorMessage = '${aiErrorMessageFor(e)}${_unsaved(job)}';
         job.ocrImages = e.ocrImages;
         job.progressValue = null;
       });
@@ -982,7 +1137,7 @@ class AiJobsController extends Notifier<List<AiJob>> {
       _update(job, gen, () {
         job.status = AiJobStatus.failed;
         job.errorCode = 'unknown';
-        job.errorMessage = '识别失败：$e';
+        job.errorMessage = '识别失败：$e${_unsaved(job)}';
         job.progressValue = null;
       });
       _emit(job, AiJobStatus.failed);

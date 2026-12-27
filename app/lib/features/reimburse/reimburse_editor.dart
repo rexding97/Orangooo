@@ -97,6 +97,12 @@ class _ReimburseDialogState extends State<_ReimburseDialog> {
     return max < 0 ? 0 : max;
   }
 
+  /// 能填的上限：已经超额的账单，保持原来的报销金额或改低都可以。
+  int get _limitCents {
+    final kept = widget.initialStatus == ReimburseStatus.done ? widget.initialAmountCents : 0;
+    return kept > _maxCents ? kept : _maxCents;
+  }
+
   @override
   void dispose() {
     _amountCtrl.dispose();
@@ -136,10 +142,10 @@ class _ReimburseDialogState extends State<_ReimburseDialog> {
         setState(() => _error = '请输入正确的报销金额');
         return;
       }
-      if (widget.billAmountCents > 0 && cents > _maxCents) {
+      if (widget.billAmountCents > 0 && cents > _limitCents) {
         setState(
           () => _error = widget.refundedCents > 0
-              ? '已退款 ${formatCents(widget.refundedCents, withSymbol: true)}，最多还能报销 ${formatCents(_maxCents, withSymbol: true)}'
+              ? '已退款 ${formatCents(widget.refundedCents, withSymbol: true)}，最多还能报销 ${formatCents(_limitCents, withSymbol: true)}'
               : '报销金额不能超过账单金额',
         );
         return;

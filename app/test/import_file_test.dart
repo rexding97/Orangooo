@@ -12,7 +12,10 @@ import 'package:chengtuan_ledger/ai/import/import_workspace.dart';
 import 'package:chengtuan_ledger/data/database/app_database.dart';
 import 'package:chengtuan_ledger/data/database/tables.dart';
 import 'package:chengtuan_ledger/data/media/media_store.dart';
+import 'package:chengtuan_ledger/data/repositories/attachment_repository.dart';
 import 'package:chengtuan_ledger/data/repositories/bill_repository.dart';
+import 'package:chengtuan_ledger/data/repositories/refund_repository.dart';
+import 'package:chengtuan_ledger/data/repositories/tag_repository.dart';
 import 'package:chengtuan_ledger/data/seed/seed_data.dart';
 
 /// 造一个最小的旧版 .xls：一张表，含文字、日期、小数、整数。
@@ -328,6 +331,92 @@ void main() {
       await expectLater(ex.prepare(act({'file': 'f1'})), throwsA(isA<AgentActionException>()));
       expect(await ex.undo(jsonDecode(jsonEncode(done.undo)) as Map<String, dynamic>), '已撤销，删掉了这次导入的 2 笔');
       expect(await repo.getBillList(start: DateTime(2026, 12), end: DateTime(2027)), isEmpty);
+    });
+
+    /// 导入 [amounts] 这几笔（元），金额 100 的自带一笔退款和标签，200 的已报销。
+    Future<(AgentActionExecutor, Map<String, dynamic>, Map<int, int>)> imported(List<int> amounts) async {
+      final ledger = (await db.select(db.ledgers).get()).single.id;
+      if ((await TagRepository(db).getTags()).isEmpty) {
+        await TagRepository(db).createTag(ledgerId: ledger, name: '团子');
+      }
+      final w = await workspace('日期,金额\n${[for (final n in amounts) '2026-12-01,$n'].join('\n')}\n');
+      await w.run('''
+        draft = objects(tables[0], 0).map((o) => {
+          const bill = { row: o._row, time: o["日期"], type: "expense", amount: Number(o["金额"]) };
+          if (bill.amount === 100) Object.assign(bill, { refund: 20, tags: ["团子"] });
+          if (bill.amount === 200) bill.reimburse = "done";
+          return bill;
+        });
+      ''');
+      final ex = AgentActionExecutor(db, fileOf: (_) => w, saveImport: (f) => f.commit());
+      final done = await ex.execute(
+        await ex.prepare(AgentAction(id: 'a', name: 'import.preview', risk: 'L2', arguments: {'file': 'f1'})),
+      );
+      final ids = {for (final b in await repo.getBills()) b.amount ~/ 100: b.id};
+      return (ex, jsonDecode(jsonEncode(done.undo)) as Map<String, dynamic>, ids);
+    }
+
+    Future<List<int>> left() async => [for (final b in await repo.getBills()) b.amount ~/ 100]..sort();
+
+    test('撤销导入：后来改过账单、退款、图片、标签的留下，导入时自带的不算', () async {
+      final (ex, undo, ids) = await imported([100, 200, 300, 400, 500, 600, 700, 800, 900]);
+      final refunds = RefundRepository(db);
+      final at = DateTime(2026, 12, 2);
+      await repo.updateTexts(ids[300]!, note: '橙子改的');
+      await refunds.addRefund(billId: ids[400]!, amountCents: 100, occurredAt: at);
+      await repo.batchAddTags([ids[500]!], [(await TagRepository(db).getTags()).single.id]);
+      await AttachmentRepository(db).addAttachments(
+        ownerType: AttachmentOwnerType.bill,
+        ownerId: ids[600]!,
+        items: [NewAttachment(sha256: 'x', originalPath: 'o', thumbPath: 't')],
+      );
+      // 加了又删掉的退款也算动过。
+      await refunds.softDeleteRefund(await refunds.addRefund(billId: ids[700]!, amountCents: 100, occurredAt: at));
+      await repo.softDeleteBill(ids[800]!);
+      expect(await ex.undo(undo), '已撤销，删掉了这次导入的 3 笔，5 笔后来改过，没有动');
+      expect(await left(), [300, 400, 500, 600, 700]);
+    });
+
+    test('撤销导入：自带退款改过或删掉的留下；删掉整个标签不算改账单', () async {
+      final (ex, undo, ids) = await imported([100, 300]);
+      final refunds = RefundRepository(db);
+      await refunds.softDeleteRefund((await refunds.getRefunds(ids[100]!)).single.id);
+      expect(await ex.undo(undo), '已撤销，删掉了这次导入的 1 笔，1 笔后来改过，没有动');
+      expect(await left(), [100]);
+
+      await repo.batchDeleteBills([for (final b in await repo.getBills()) b.id]);
+      final (again, second, _) = await imported([100]);
+      await TagRepository(db).deleteTag((await TagRepository(db).getTags()).single.id);
+      expect(await again.undo(second), '已撤销，删掉了这次导入的 1 笔');
+    });
+
+    test('撤销导入：编号和退款撞上的物品、存钱目标图片不算', () async {
+      final (ex, undo, ids) = await imported([100, 300]);
+      final refund = (await RefundRepository(db).getRefunds(ids[100]!)).single.id;
+      for (final type in [AttachmentOwnerType.item, AttachmentOwnerType.savingsGoal]) {
+        await AttachmentRepository(db).addAttachments(
+          ownerType: type,
+          ownerId: refund,
+          items: [NewAttachment(sha256: type.name, originalPath: 'o', thumbPath: 't')],
+        );
+      }
+      expect(await ex.undo(undo), '已撤销，删掉了这次导入的 2 笔');
+    });
+
+    test('撤销导入：全都改过就没有撤销', () async {
+      final (ex, undo, ids) = await imported([300]);
+      await repo.updateTexts(ids[300]!, note: '团子改的');
+      await expectLater(ex.undo(undo), throwsA(isA<AgentActionException>()));
+      expect(await left(), [300]);
+    });
+
+    test('撤销导入：旧版记录只删一看就没动过的', () async {
+      final (ex, undo, ids) = await imported([100, 200, 300, 400]);
+      undo.remove('marks');
+      await repo.updateTexts(ids[300]!, note: '橙子改的');
+      final text = await ex.undo(undo);
+      expect(text, startsWith('已撤销，删掉了这次导入的 1 笔，3 笔'));
+      expect(await left(), [100, 200, 300]);
     });
   });
 }

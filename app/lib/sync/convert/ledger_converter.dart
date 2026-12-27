@@ -8,6 +8,7 @@ import '../../data/demo_cleanup.dart';
 import '../../data/ledgers/ledger_contracts.dart';
 import '../../data/ledgers/ledger_manager.dart';
 import '../../data/ledgers/ledger_preferences.dart';
+import '../../data/media/media_store.dart';
 import '../sync_api.dart';
 import '../sync_engine.dart';
 import '../sync_service.dart';
@@ -180,7 +181,10 @@ class DriftLedgerConverter implements LedgerConverter {
         final left = await run.undo();
         await _backToReady(localId);
         final reason = convertMessage(e, '转化没有完成。');
-        throw ConvertException(left == null ? reason : '$reason${_leftoverText(left)}');
+        throw ConvertException(
+          left == null ? reason : '$reason${_leftoverText(left)}',
+          damagedImages: e is ConvertException ? e.damagedImages : 0,
+        );
       }
       // 从这里开始已经是新方式了，后面的事做不成也不能算失败。
       await run.finish();
@@ -288,6 +292,9 @@ class DriftLedgerConverter implements LedgerConverter {
   // ---------------------------------------------------------------------------
 
   /// 本机没有原图的附件。
+  ///
+  /// 给转化前的估算用，只看文件在不在：打开页面就把全部图片算一遍摘要太慢。
+  /// 在但坏了的，转化时 [_Run._fetchOriginals] 再查。
   Future<List<LedgerImage>> _missing(LedgerRuntime runtime) async => [
     for (final image in await ledgerImages(runtime))
       if (!image.icon && image.original != null && !await image.original!.exists()) image,
@@ -431,28 +438,45 @@ class _Run {
   // 补原图
   // ---------------------------------------------------------------------------
 
+  /// 没有原图、或原图坏了的都取一份完好的。取不到的要用户确认过才继续，坏文件原样留着。
   Future<void> _fetchOriginals(void Function(int, int) progress) async {
-    final missing = await _owner._missing(runtime);
-    if (missing.isEmpty) return;
+    final images = [
+      for (final image in await ledgerImages(runtime))
+        if (!image.icon && image.original != null) image,
+    ];
+    if (images.isEmpty) return;
     final dir = DriftLedgerConverter._temp(runtime);
     await dir.create(recursive: true);
     final server = _service?.openOriginalFetcher(dir);
-    var failed = 0;
+    var failed = 0, damaged = 0;
     try {
-      for (final (i, image) in missing.indexed) {
-        progress(i, missing.length);
+      for (final (i, image) in images.indexed) {
+        progress(i, images.length);
+        final original = image.original!;
+        if (await MediaStore.isIntact(original, image.sha)) continue;
+        final broken = await original.exists();
         final file = server != null
             ? await server.fetch(image.sha)
             : await runtime.backend.fetchOriginal(image.sha, dir);
-        if (file == null || !await _keep(file, image)) failed++;
+        if (file == null || !await _keep(file, image)) {
+          failed++;
+          if (broken) damaged++;
+        }
       }
     } finally {
       server?.close();
       await _owner._deleteTemp(runtime);
     }
-    progress(missing.length, missing.length);
+    progress(images.length, images.length);
     if (failed > 0 && !acceptMissing) {
-      throw ConvertException('有 $failed 张图片取不到原图，确认只保留缩略图后才能继续。');
+      throw ConvertException(
+        damaged == 0
+            ? '有 $failed 张图片取不到原图，确认只保留缩略图后才能继续。'
+            : damaged == failed
+            ? '有 $damaged 张图片的文件坏了，也没能取到完好的，确认只保留缩略图后才能继续。'
+            : '有 $failed 张图片取不到原图（其中 $damaged 张是手机上的文件坏了），确认只保留缩略图后才能继续。',
+        damagedImages: damaged,
+      );
     }
   }
 

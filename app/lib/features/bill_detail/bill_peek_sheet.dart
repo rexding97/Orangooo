@@ -2,6 +2,7 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:material_ui/material_ui.dart';
 
 import '../../core/theme/app_colors.dart';
+import '../../core/theme/app_tints.dart';
 import '../../core/utils/format.dart';
 import '../../core/utils/money.dart';
 import '../../core/utils/tag_style.dart';
@@ -140,6 +141,11 @@ class _PeekCard extends ConsumerWidget {
           Padding(
             padding: const EdgeInsets.only(top: 10),
             child: Text(facts, style: small),
+          ),
+        if (detail.overCents > 0)
+          Padding(
+            padding: const EdgeInsets.only(top: 8),
+            child: CandyTag('待核对', background: c.warningTint, foreground: c.warningInk),
           ),
         if (bill.note.trim().isNotEmpty)
           Padding(

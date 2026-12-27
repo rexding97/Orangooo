@@ -34,6 +34,7 @@ class AiImportSaveResult {
     this.skippedDuplicates = 0,
     this.held = 0,
     this.undo,
+    this.canRetryUndo,
   });
 
   final int count;
@@ -50,6 +51,30 @@ class AiImportSaveResult {
 
   /// 多笔一起记的可以整批撤销，回到待核对。
   final Future<void> Function()? undo;
+  final bool Function()? canRetryUndo;
+
+  Future<void> undoWithFeedback(BuildContext context, {Future<void> Function()? onSuccess}) async {
+    final action = undo;
+    if (action == null || !context.mounted) return;
+    ScaffoldMessenger.of(context).hideCurrentSnackBar();
+    try {
+      await action();
+    } on ReviewUndoConflict catch (e) {
+      if (context.mounted) showAppSnack(context, e.toString());
+      return;
+    } catch (_) {
+      if (!context.mounted) return;
+      final retry = canRetryUndo?.call() == true;
+      showAppSnack(
+        context,
+        '没能撤销，请核对账单',
+        actionLabel: '重试撤销',
+        onAction: retry ? () => undoWithFeedback(context, onSuccess: onSuccess) : null,
+      );
+      return;
+    }
+    if (context.mounted) await onSuccess?.call();
+  }
 }
 
 /// 识别本身在 [aiJobsProvider] 里后台进行，这个页面显示进度，识别好了转到核对：
@@ -124,6 +149,10 @@ class _AiImportPageState extends ConsumerState<AiImportPage> {
     } else {
       _setGroup([for (final job in ref.read(aiJobsProvider)) if (job.reviewable) job]);
     }
+    // 上次没存下的再试一次；这会改任务状态，不能在建页面的途中做。
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (mounted) _jobs.retryUnsaved();
+    });
   }
 
   void _setGroup(List<AiJob> group) {
@@ -222,6 +251,7 @@ class _AiImportPageState extends ConsumerState<AiImportPage> {
                 : AmountReview(check: d.amountCheck!, shots: d.amountShots, imagePaths: _paths),
             amountConfirmed: d.amountConfirmed,
             sentToAi: job.sent,
+            draftId: d.id,
           ),
           onCreated: (id) => savedId = id,
           onTrash: (ids) => trash = ids,
@@ -278,7 +308,8 @@ class _AiImportPageState extends ConsumerState<AiImportPage> {
         billIds: saved.billIds,
         skippedDuplicates: saved.skippedDuplicates,
         held: saved.held,
-        undo: saved.count == 0 ? null : saved.undo,
+        undo: saved.count == 0 || !saved.canUndo ? null : saved.undo,
+        canRetryUndo: () => saved.canUndo,
       ),
     );
   }

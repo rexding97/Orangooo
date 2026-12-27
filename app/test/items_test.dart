@@ -353,4 +353,39 @@ void main() {
     await _settle(tester);
     expect(find.byKey(const ValueKey('attachment-thumb-0')), findsOneWidget);
   });
+
+  testWidgets('物品详情：手动改花费的调整记录带金额，可增可减', (tester) async {
+    final h = await _pumpApp(tester);
+    late int id;
+    await tester.runAsync(() async {
+      final repo = ItemRepository(h.db);
+      final ledger = (await h.db.select(h.db.ledgers).get()).first;
+      id = await repo.createItem(
+        ledgerId: ledger.id,
+        name: '茶包',
+        quantity: 1,
+        totalCostCents: 500,
+        purchasedAt: DateTime(2026, 12, 1),
+      );
+      for (final cents in [800, 700]) {
+        await repo.updateItem(
+          id: id,
+          name: '茶包',
+          totalCostCents: cents,
+          purchasedAt: DateTime(2026, 12, 1),
+        );
+      }
+    });
+    h.container.read(appRouterProvider).push(AppRoutes.itemDetailPath(id));
+    await _settle(tester);
+    expect(find.text('物品日志 3'), findsOneWidget);
+    await tester.scrollUntilVisible(
+      find.text('+¥3.00'),
+      200,
+      scrollable: find.byType(Scrollable).first,
+    );
+    expect(find.textContaining('调整花费'), findsNWidgets(2));
+    expect(find.text('-¥1.00'), findsOneWidget);
+    expect(find.text('+0件'), findsNothing);
+  });
 }

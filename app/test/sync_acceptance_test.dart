@@ -421,6 +421,66 @@ void main() {
     expect(a.service.lastError, isNull);
   });
 
+  test('空间满以后断网、重启：补传清单还在，腾出空间后照样补传', () async {
+    final backend = FakeSyncBackend();
+    final a = await createTestDevice(backend, 'full-restart');
+    addTearDown(a.dispose);
+    await a.service.login(serverUrl: _server, username: 'demo', password: 'demo-pass');
+    await syncUntilIdle(a);
+    backend.storageFull = true;
+    await addTestBill(a, merchant: '橙子的早饭', amountCents: 900, memberId: await myMemberId(a));
+    await syncUntilIdle(a);
+    final att = (await a.db.select(a.db.attachments).get()).single;
+
+    // 又记一笔：推送出队了，下一步就断网，这一轮走不到结尾。
+    await addTestBill(a, merchant: '团子的午饭', amountCents: 1200, memberId: await myMemberId(a));
+    backend.afterPush = () => backend.online = false;
+    await syncUntilIdle(a);
+    expect(a.service.state, SyncState.offline);
+    backend
+      ..afterPush = null
+      ..online = true
+      ..storageFull = false;
+
+    final again = SyncService(
+      db: a.db,
+      mediaStore: a.store,
+      prefs: a.service.prefs,
+      apiFactory: a.factory,
+      enableAutoTriggers: false,
+    );
+    addTearDown(again.dispose);
+    await again.init();
+    await again.syncNow();
+    expect(backend.blobs.keys, containsAll([att.sha256, '${att.sha256}#thumb']));
+    expect(backend.blobs, hasLength(4));
+    expect(again.lastError, isNull);
+  });
+
+  test('本机原图损坏：账单照常同步，不卡住；修好以后补传', () async {
+    final backend = FakeSyncBackend();
+    final a = await createTestDevice(backend, 'damaged');
+    addTearDown(a.dispose);
+    await a.service.login(serverUrl: _server, username: 'demo', password: 'demo-pass');
+    await syncUntilIdle(a);
+    await addTestBill(a, merchant: '橙子的早饭', amountCents: 900, memberId: await myMemberId(a));
+    final att = (await a.db.select(a.db.attachments).get()).single;
+    final original = a.store.originalFile(att.originalPath);
+    final good = original.readAsBytesSync();
+    original.writeAsBytesSync(good.sublist(1));
+
+    await syncUntilIdle(a);
+    expect(a.service.state, SyncState.idle);
+    expect(a.service.pendingCount, 0);
+    expect(backend.blobs.containsKey(att.sha256), isFalse);
+    expect(a.service.lastError, contains('1 张图片在这台手机上的文件已损坏'));
+
+    original.writeAsBytesSync(good);
+    await syncUntilIdle(a);
+    expect(backend.blobs.containsKey(att.sha256), isTrue);
+    expect(a.service.lastError, isNull);
+  });
+
   test('首次登录合并：本机账单、自制分类和标签按协议合并，成员映射正确', () async {
     final backend = FakeSyncBackend();
     TestDevice? cleanupA;

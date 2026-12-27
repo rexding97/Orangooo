@@ -125,8 +125,14 @@ extension AssistantPending on AgentActionExecutor {
       if (args['all'] == true) return all;
       throw const AgentActionException('要写 ids，或者 "all":true');
     }
+    final ids = <int>[];
+    for (final rawId in raw) {
+      final id = readAgentInt(rawId);
+      if (id == null) throw const AgentActionException('ids 里只能是整数编号');
+      if (!ids.contains(id)) ids.add(id);
+    }
     return [
-      for (final id in {for (final r in raw) r is num ? r.toInt() : int.tryParse('$r')})
+      for (final id in ids)
         all.where((e) => _ids[e.draft] == id).firstOrNull ??
             (throw AgentActionException('待核对里没有 $id 这条，先用 app.get 看 pending')),
     ];
@@ -173,7 +179,10 @@ extension AssistantPending on AgentActionExecutor {
         if (list.length < 2) throw const AgentActionException('至少两条才能合成一笔');
         if (!BillReview.canMerge(list)) throw const AgentActionException('支出和收入不能合成一笔');
         final amounts = BillReview.mergeAmounts(list);
-        final cents = (args['amount_cents'] as Object?) is num ? (args['amount_cents'] as num).toInt() : null;
+        final cents = args['amount_cents'] == null ? null : readAgentInt(args['amount_cents']);
+        if (args['amount_cents'] != null && cents == null) {
+          throw const AgentActionException('amount_cents 必须是整数（分）');
+        }
         final amount = cents == null && amounts.length == 1
             ? amounts.single
             : amounts.where((a) => a.cents == cents).firstOrNull;
@@ -333,7 +342,8 @@ extension AssistantPending on AgentActionExecutor {
         put('时间', show(d.occurredAt), show(at), {'occurred_at': at.toIso8601String()});
       }
       if (args['amount_cents'] case final Object raw) {
-        final cents = raw is num ? raw.toInt() : 0;
+        final cents = readAgentInt(raw);
+        if (cents == null) throw const AgentActionException('amount_cents 必须是整数（分）');
         if (cents <= 0) throw const AgentActionException('amount_cents 要大于 0，单位是分');
         final same = cents == d.amountCents;
         put('金额', same ? null : formatCents(d.amountCents, withSymbol: true),
@@ -346,7 +356,7 @@ extension AssistantPending on AgentActionExecutor {
           if (to.draft.type != 'expense') throw const AgentActionException('只能退到支出上');
           put('退的是', null, to.title, {'refund_to': _idOf(to.draft)});
         } else {
-          final id = int.tryParse('${args['refund_bill_id']}');
+          final id = readAgentInt(args['refund_bill_id']);
           final bill = id == null
               ? null
               : await (db.select(db.bills)..where((b) => b.id.equals(id) & b.deletedAt.isNull())).getSingleOrNull();
@@ -435,7 +445,11 @@ extension AssistantPending on AgentActionExecutor {
           drop ? '已去掉 ${list.length} 笔' : '已记下 ${saved.count} 笔${saved.held > 0 ? '，还有 ${saved.held} 笔待核对' : ''}',
           () async {
             if (!saved.canUndo) throw const AgentActionException('后来又处理过别的待核对，放不回去了。要改的话到账单里改');
-            await saved.undo();
+            try {
+              await saved.undo();
+            } on ReviewUndoConflict catch (e) {
+              throw AgentActionException(e.toString());
+            }
             if (drop) {
               for (final (d, skip, chosen) in skips) {
                 d

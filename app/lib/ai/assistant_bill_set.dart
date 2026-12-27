@@ -142,8 +142,8 @@ Future<({String text, List<AssistantLink> links})> resolveAssistantLinks(
     var expense = 0, income = 0;
     for (final it in items) {
       if (it.bill.type == BillType.income) {
-        income += it.bill.amount;
-      } else {
+        income += it.netAmountCents;
+      } else if (it.bill.type == BillType.expense) {
         expense += it.netAmountCents;
       }
     }

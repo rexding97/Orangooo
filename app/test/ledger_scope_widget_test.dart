@@ -7,7 +7,9 @@ import 'package:chengtuan_ledger/core/theme/theme_controller.dart';
 import 'package:chengtuan_ledger/data/ledgers/ledger_contracts.dart';
 import 'package:chengtuan_ledger/data/ledgers/ledger_manager.dart';
 import 'package:chengtuan_ledger/data/ledgers/ledger_providers.dart';
+import 'package:chengtuan_ledger/data/database/tables.dart';
 import 'package:chengtuan_ledger/data/providers.dart';
+import 'package:chengtuan_ledger/data/repositories/recurring_repository.dart';
 import 'package:chengtuan_ledger/ledger_scope.dart';
 import 'package:chengtuan_ledger/p2p/p2p_node.dart';
 import 'package:chengtuan_ledger/sync/server_account.dart';
@@ -240,5 +242,62 @@ void main() {
     unawaited(finish());
     await work(() => done);
     expect(reopened, third);
+  });
+
+  testWidgets('启动时周期账单没补上：当天回到前台再补一次', (tester) async {
+    const events = EventChannel('cn.rexding.chengtuan/p2p_events');
+    tester.binding.defaultBinaryMessenger.setMockStreamHandler(
+      events,
+      MockStreamHandler.inline(onListen: (_, _) {}),
+    );
+    SharedPreferences.setMockInitialValues({});
+    late Directory tmp;
+    late DriftLedgerManager manager;
+    late P2pNode node;
+    await tester.runAsync(() async {
+      tmp = await Directory.systemTemp.createTemp('ledger_scope_due');
+      final prefs = await SharedPreferences.getInstance();
+      node = P2pNode(prefs: prefs, secrets: MemorySecretStore());
+      Future<DriftLedgerManager> boot() => bootstrapLedgers(
+        prefs: prefs,
+        storage: TestStorage(tmp),
+        onCreated: (m) => node.manager = m,
+        backendFactory: (r, mode) => createLedgerBackend(r, mode, prefs: prefs, node: node),
+      );
+      final first = await boot();
+      final db = first.active.db;
+      await RecurringRepository(db).createRule(
+        ledgerId: (await db.select(db.ledgers).get()).single.id,
+        frequency: RecurringFrequency.daily,
+        startDate: DateTime(2026, 1, 1),
+        endDate: DateTime(2026, 1, 1),
+        type: BillType.expense,
+        amountCents: 100,
+      );
+      await db.customStatement("CREATE TRIGGER block_due BEFORE INSERT ON bills BEGIN SELECT RAISE(ABORT,'stop'); END");
+      await first.close();
+      manager = await boot();
+      await manager.active.db.customStatement('DROP TRIGGER block_due');
+    });
+    await tester.pumpWidget(LedgerScope(manager: manager, node: node, child: const SizedBox()));
+    for (final state in [AppLifecycleState.inactive, AppLifecycleState.paused, AppLifecycleState.resumed]) {
+      tester.binding.handleAppLifecycleStateChanged(state);
+      await tester.pump();
+    }
+    // 补账挂在界面的假时钟里，要一边放真实事件一边 pump 才走得完；走完之前不能查库，会互相等锁。
+    for (var i = 0; i < 30; i++) {
+      await tester.runAsync(() => Future<void>.delayed(const Duration(milliseconds: 5)));
+      await tester.pump();
+    }
+    await tester.runAsync(() async {
+      final db = manager.active.db;
+      expect(await db.select(db.bills).get(), hasLength(1));
+    });
+    await tester.pumpWidget(const SizedBox());
+    await tester.runAsync(() async {
+      await manager.close();
+      node.dispose();
+      await tmp.delete(recursive: true);
+    });
   });
 }

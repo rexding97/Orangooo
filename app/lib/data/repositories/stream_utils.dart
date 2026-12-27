@@ -29,16 +29,19 @@ const _internalTables = {
 ///
 /// 首次监听立刻发一次数据，之后业务表写入会触发重新读取。连续写入（同步时一次几百条）
 /// 合并成一次；没人看的时候（页面被盖住、流被暂停）只记下“有变化”，恢复时读一次最新的，
-/// 不会攒一串旧结果在返回的瞬间挨个重画。
+/// 不会攒一串旧结果在返回的瞬间挨个重画。读的过程中数据又变了，这份旧结果不发，重读一次；
+/// 但最多连着丢一份，一直有写入时也能看到东西。
 Stream<T> watchWithTableUpdates<T>(
   AppDatabase db,
-  Future<T> Function() load,
-) {
+  Future<T> Function() load, {
+  TableUpdateQuery? query,
+}) {
   late final StreamController<T> controller;
   StreamSubscription<Set<TableUpdate>>? subscription;
   var cancelled = false;
   var dirty = false;
   var loading = false;
+  var skipped = false;
 
   Future<void> refresh() async {
     dirty = true;
@@ -53,7 +56,10 @@ Stream<T> watchWithTableUpdates<T>(
           // 读的过程中又变了或被暂停：这份已经旧了，下一轮再读。
           if (controller.isPaused) {
             dirty = true;
+          } else if (dirty && !skipped) {
+            skipped = true;
           } else {
+            skipped = false;
             controller.add(value);
           }
         } catch (error, stackTrace) {
@@ -67,7 +73,8 @@ Stream<T> watchWithTableUpdates<T>(
 
   controller = StreamController<T>(
     onListen: () {
-      subscription = db.tableUpdates().listen((updates) {
+      final changes = query == null ? db.tableUpdates() : db.tableUpdates(query);
+      subscription = changes.listen((updates) {
         if (updates.isNotEmpty && updates.every((u) => _internalTables.contains(u.table))) return;
         refresh();
       });

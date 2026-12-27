@@ -12,6 +12,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"math"
 	"os"
 	"path/filepath"
 	"strings"
@@ -844,43 +845,49 @@ func (s *Store) Push(ledgerID int64, records []Record) (PushResponse, error) {
 	}
 	defer tx.Rollback()
 
+	// Allocate in input order within this transaction. Only winning writes
+	// consume sequence numbers, including repeated UUIDs in the same batch.
+	base, err := ledgerMaxSeqTx(tx, ledgerID)
+	if err != nil {
+		return result, err
+	}
+	seq := base
 	for _, rec := range records {
 		existing, found, err := getRecordTx(tx, ledgerID, rec.UUID)
 		if err != nil {
 			return result, err
 		}
-		if !found {
-			seq, err := nextSeqTx(tx, ledgerID)
-			if err != nil {
-				return result, err
+		if found {
+			cmp := compareRecords(existing, rec)
+			if cmp < 0 {
+				result.Rejected = append(result.Rejected, existing)
+				continue
 			}
-			if err := insertRecordTx(tx, ledgerID, rec, seq); err != nil {
-				return result, err
+			if cmp == 0 {
+				result.Accepted = append(result.Accepted, rec.UUID)
+				continue
 			}
-			result.Accepted = append(result.Accepted, rec.UUID)
-			continue
 		}
-		switch cmp := compareRecords(existing, rec); {
-		case cmp == 0:
-			// Identical (updated_at, device_id): idempotent duplicate.
-			result.Accepted = append(result.Accepted, rec.UUID)
-		case cmp > 0:
-			seq, err := nextSeqTx(tx, ledgerID)
-			if err != nil {
-				return result, err
-			}
-			if err := updateRecordTx(tx, ledgerID, rec, seq); err != nil {
-				return result, err
-			}
-			result.Accepted = append(result.Accepted, rec.UUID)
-		default:
-			result.Rejected = append(result.Rejected, existing)
+		if seq == math.MaxInt64 {
+			return result, errors.New("ledger sequence exhausted")
+		}
+		seq++
+		if found {
+			err = updateRecordTx(tx, ledgerID, rec, seq)
+		} else {
+			err = insertRecordTx(tx, ledgerID, rec, seq)
+		}
+		if err != nil {
+			return result, err
+		}
+		result.Accepted = append(result.Accepted, rec.UUID)
+	}
+	if seq != base {
+		if _, err := tx.Exec("UPDATE ledgers SET max_seq = ? WHERE id = ?", seq, ledgerID); err != nil {
+			return result, err
 		}
 	}
-	result.ServerSeq, err = ledgerMaxSeqTx(tx, ledgerID)
-	if err != nil {
-		return result, err
-	}
+	result.ServerSeq = seq
 	if err := tx.Commit(); err != nil {
 		return result, err
 	}

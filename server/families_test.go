@@ -97,6 +97,7 @@ func TestFamiliesHTTP(t *testing.T) {
 			var once sync.Once
 			var start time.Time
 			var waits int64
+			var waitTime time.Duration
 			t.Run("load", func(t *testing.T) {
 				for i := range n {
 					t.Run(fmt.Sprint(i), func(t *testing.T) {
@@ -111,7 +112,8 @@ func TestFamiliesHTTP(t *testing.T) {
 						since := seed.NextSince
 						t.Parallel()
 						once.Do(func() {
-							waits = st.db.Stats().WaitCount
+							stats := st.db.Stats()
+							waits, waitTime = stats.WaitCount, stats.WaitDuration
 							start = time.Now()
 						})
 						for j := range rounds {
@@ -125,7 +127,8 @@ func TestFamiliesHTTP(t *testing.T) {
 			}
 			elapsed := time.Since(start)
 			sort.Slice(samples, func(i, j int) bool { return samples[i] < samples[j] })
-			t.Logf("families=%d pairs=%d p95=%.3fms pairs/s=%.1f waits/pair=%.2f", n, len(samples), float64(samples[(len(samples)*95-1)/100])/1e6, float64(len(samples))/elapsed.Seconds(), float64(st.db.Stats().WaitCount-waits)/float64(len(samples)))
+			stats := st.db.Stats()
+			t.Logf("families=%d pairs=%d p95=%.3fms pairs/s=%.1f waits/pair=%.2f wait_ms/pair=%.3f", n, len(samples), float64(samples[(len(samples)*95-1)/100])/1e6, float64(len(samples))/elapsed.Seconds(), float64(stats.WaitCount-waits)/float64(len(samples)), float64(stats.WaitDuration-waitTime)/1e6/float64(len(samples)))
 		})
 	}
 }

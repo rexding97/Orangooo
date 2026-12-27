@@ -1,6 +1,6 @@
 import 'dart:convert';
 
-import 'package:drift/drift.dart' show OrderingTerm;
+import 'package:drift/drift.dart' show OrderingTerm, Value;
 import 'package:drift/native.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:chengtuan_ledger/data/database/app_database.dart';
@@ -391,6 +391,177 @@ void main() {
           .where((b) => b.deletedAt == null && b.recurringRuleId == rule.id)
           .toList();
       expect(again.length, 1);
+    });
+
+    test('别的手机删了分类：新一期归为未分类，规则和已有账单不动', () async {
+      final h = await _openSeeded();
+      final db = h.db;
+      addTearDown(db.close);
+      final milk = (await db.select(db.categories).get()).firstWhere((c) => c.id == h.milkTeaId);
+      final oldBillId = await BillRepository(db).createBill(
+        ledgerId: h.ledgerId,
+        type: BillType.expense,
+        amountCents: 500,
+        occurredAt: DateTime(2026, 12, 1),
+        categoryId: milk.id,
+      );
+      final rule = await RecurringRepository(db).createRule(
+        ledgerId: h.ledgerId,
+        frequency: RecurringFrequency.daily,
+        startDate: DateTime(2026, 12, 2),
+        endDate: DateTime(2026, 12, 2),
+        type: BillType.expense,
+        amountCents: 100,
+        categoryId: milk.id,
+      );
+      final deletedAt = DateTime(2026, 12, 2, 9);
+      await (db.update(db.categories)..where((c) => c.id.equals(milk.id))).write(
+        CategoriesCompanion(
+          deletedAt: Value(deletedAt),
+          updatedAt: Value(deletedAt),
+          rev: Value(milk.rev + 1),
+        ),
+      );
+      final beforeRules = await db.select(db.recurringRules).get();
+      await db.customStatement('DELETE FROM sync_outbox');
+
+      final result = await RecurringGenerator(db).generateDue(now: DateTime(2026, 12, 2, 10));
+      expect(result.generatedCount, 1);
+      final generated = await (db.select(db.bills)..where((b) => b.id.equals(result.generatedBillIds.single))).getSingle();
+      expect(generated.uuid, recurringBillUuid(rule.uuid, '2026-12-02'));
+      expect(generated.categoryId, isNull);
+      expect(generated.recurringRuleId, rule.id);
+      // 已有账单和规则都不改，也不进同步队列。
+      expect((await db.select(db.bills).get()).firstWhere((b) => b.id == oldBillId).categoryId, milk.id);
+      expect(await db.select(db.recurringRules).get(), beforeRules);
+      expect((await db.select(db.syncOutbox).get()).where((o) => o.tableKey == 'recurring_rules'), isEmpty);
+    });
+
+    test('别的手机删了账户：新一期不挂账户，名字保留，规则不动', () async {
+      final h = await _openSeeded();
+      final db = h.db;
+      addTearDown(db.close);
+      final account = (await db.select(db.accounts).get()).first;
+      final rule = await RecurringRepository(db).createRule(
+        ledgerId: h.ledgerId,
+        frequency: RecurringFrequency.daily,
+        startDate: DateTime(2026, 12, 2),
+        endDate: DateTime(2026, 12, 2),
+        type: BillType.expense,
+        amountCents: 100,
+        accountId: account.id,
+      );
+      expect(rule.account, account.name);
+      final deletedAt = DateTime(2026, 12, 2, 9);
+      await (db.update(db.accounts)..where((a) => a.id.equals(account.id))).write(
+        AccountsCompanion(
+          deletedAt: Value(deletedAt),
+          updatedAt: Value(deletedAt),
+          rev: Value(account.rev + 1),
+        ),
+      );
+      final beforeRules = await db.select(db.recurringRules).get();
+      await db.customStatement('DELETE FROM sync_outbox');
+
+      final result = await RecurringGenerator(db).generateDue(now: DateTime(2026, 12, 2, 10));
+      expect(result.generatedCount, 1);
+      final generated = (await db.select(db.bills).get()).single;
+      expect(generated.accountId, isNull);
+      expect(generated.account, account.name);
+      expect(await db.select(db.recurringRules).get(), beforeRules);
+      expect((await db.select(db.syncOutbox).get()).where((o) => o.tableKey == 'recurring_rules'), isEmpty);
+    });
+
+    test('别的手机删了成员：新一期保留成员归属，规则不动', () async {
+      final h = await _openSeeded();
+      final db = h.db;
+      addTearDown(db.close);
+      final member = (await db.select(db.members).get()).first;
+      await RecurringRepository(db).createRule(
+        ledgerId: h.ledgerId,
+        frequency: RecurringFrequency.daily,
+        startDate: DateTime(2026, 12, 2),
+        endDate: DateTime(2026, 12, 2),
+        type: BillType.expense,
+        amountCents: 100,
+        memberId: member.id,
+      );
+      final deletedAt = DateTime(2026, 12, 2, 9);
+      await (db.update(db.members)..where((m) => m.id.equals(member.id))).write(
+        MembersCompanion(
+          deletedAt: Value(deletedAt),
+          updatedAt: Value(deletedAt),
+          rev: Value(member.rev + 1),
+        ),
+      );
+      final beforeRules = await db.select(db.recurringRules).get();
+      await db.customStatement('DELETE FROM sync_outbox');
+
+      final result = await RecurringGenerator(db).generateDue(now: DateTime(2026, 12, 2, 10));
+      expect(result.generatedCount, 1);
+      final generated = (await db.select(db.bills).get()).single;
+      expect(generated.memberId, member.id);
+      expect(await db.select(db.recurringRules).get(), beforeRules);
+      expect((await db.select(db.syncOutbox).get()).where((o) => o.tableKey == 'recurring_rules'), isEmpty);
+    });
+
+    test('别的手机删了标签：新一期不带这个标签，规则不动', () async {
+      final h = await _openSeeded();
+      final db = h.db;
+      addTearDown(db.close);
+      final tag = (await db.select(db.tags).get()).firstWhere((t) => t.id == h.tagId);
+      await RecurringRepository(db).createRule(
+        ledgerId: h.ledgerId,
+        frequency: RecurringFrequency.daily,
+        startDate: DateTime(2026, 12, 2),
+        endDate: DateTime(2026, 12, 2),
+        type: BillType.expense,
+        amountCents: 100,
+        tagIds: [tag.id],
+      );
+      final deletedAt = DateTime(2026, 12, 2, 9);
+      await (db.update(db.tags)..where((t) => t.id.equals(tag.id))).write(
+        TagsCompanion(
+          deletedAt: Value(deletedAt),
+          updatedAt: Value(deletedAt),
+          rev: Value(tag.rev + 1),
+        ),
+      );
+      final beforeRules = await db.select(db.recurringRules).get();
+      await db.customStatement('DELETE FROM sync_outbox');
+
+      final result = await RecurringGenerator(db).generateDue(now: DateTime(2026, 12, 2, 10));
+      expect(result.generatedCount, 1);
+      expect(await db.select(db.billTags).get(), isEmpty);
+      expect(await db.select(db.recurringRules).get(), beforeRules);
+      expect((await db.select(db.syncOutbox).get()).where((o) => o.tableKey == 'recurring_rules'), isEmpty);
+    });
+
+    test('按库记下补齐成功的日子：失败清掉，跨天重新补齐', () async {
+      final h = await _openSeeded();
+      final db = h.db;
+      addTearDown(db.close);
+      final gen = RecurringGenerator(db);
+      await gen.generateDue(now: DateTime(2026, 3, 1));
+      expect(RecurringGenerator.doneDayFor(db), DateTime(2026, 3, 1));
+
+      await RecurringRepository(db).createRule(
+        ledgerId: h.ledgerId,
+        frequency: RecurringFrequency.daily,
+        startDate: DateTime(2026, 3, 1),
+        type: BillType.expense,
+        amountCents: 100,
+      );
+      await db.customStatement("CREATE TRIGGER block_due BEFORE INSERT ON bills BEGIN SELECT RAISE(ABORT,'stop'); END");
+      await expectLater(gen.generateDue(now: DateTime(2026, 3, 1)), throwsA(anything));
+      expect(RecurringGenerator.doneDayFor(db), isNull, reason: '失败要清掉，回前台才会重试');
+
+      await db.customStatement('DROP TRIGGER block_due');
+      expect((await gen.generateDue(now: DateTime(2026, 3, 1))).generatedCount, 1);
+      expect(RecurringGenerator.doneDayFor(db), DateTime(2026, 3, 1));
+      // 跨天后照常补新的那一期。
+      expect((await gen.generateDue(now: DateTime(2026, 3, 2))).generatedCount, 1);
+      expect(RecurringGenerator.doneDayFor(db), DateTime(2026, 3, 2));
     });
 
     test('两台设备各自生成相同 uuid，同步后同一期只有一笔', () async {

@@ -88,8 +88,6 @@ class DriftLedgerManager extends ChangeNotifier implements LedgerManager {
   bool _backgroundStarted = false;
   bool _disposed = false;
 
-  /// 每本账最后一次补齐周期账单成功的日子；补失败的没有记录，下次接着试。
-  final Map<String, DateTime> _dueDone = {};
   Future<void> _queue = Future.value();
 
   // ---------------------------------------------------------------------------
@@ -152,23 +150,23 @@ class DriftLedgerManager extends ChangeNotifier implements LedgerManager {
 
   /// App 可能连续运行很多天：回到前台时把新到期的周期账单补上。重复调用不会重复生成。
   ///
-  /// [pendingOnly] 时跳过今天已经补成功的账本。
+  /// [pendingOnly] 时跳过今天已经补成功的账本。成功与否记在 RecurringGenerator 里，
+  /// 同步、直连和这里共用，失败后当天回前台还会重试。
   Future<void> generateDue({bool pendingOnly = false}) async {
     for (final runtime in _runtimes.values.toList()) {
       if (_rows[runtime.localId]?.state != LedgerState.ready.name) continue;
-      if (pendingOnly && _dueDone[runtime.localId] == dateOnly(DateTime.now())) continue;
+      if (pendingOnly && RecurringGenerator.doneDayFor(runtime.db) == dateOnly(DateTime.now())) continue;
       await _generateDue(runtime.db);
     }
   }
 
-  /// 成功了才记下日子。失败不往外抛：不能挡住启动和别的账本。
+  /// 失败不往外抛：不能挡住启动和别的账本。
   Future<void> _generateDue(AppDatabase db) async {
     final now = DateTime.now();
     try {
       await RecurringGenerator(db).generateDue(now: now);
-      _dueDone[db.localId] = dateOnly(now);
     } catch (_) {
-      _dueDone.remove(db.localId);
+      // RecurringGenerator 已经清掉成功记录，下次回前台会重试。
     }
   }
 

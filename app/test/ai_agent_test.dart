@@ -501,6 +501,75 @@ void main() {
     expect(prefs.getInt(AgentActionExecutor.defaultAccountKey), isNull);
   });
 
+  test('挪成二级的分类上的预算仍能用「父/子」改金额并撤销，新建仍算一级分类', () async {
+    final s = await _setup();
+    addTearDown(s.db.close);
+    final executor = AgentActionExecutor(s.db);
+    final cats = await (s.db.select(s.db.categories)).get();
+    final entertainment = cats.firstWhere(
+      (c) => c.name == '娱乐' && c.parentId == null && c.kind == CategoryKind.expense,
+    );
+    final dining = cats.firstWhere(
+      (c) => c.name == '餐饮' && c.parentId == null && c.kind == CategoryKind.expense,
+    );
+    final milkTea = cats.firstWhere(
+      (c) => c.name == '奶茶' && c.kind == CategoryKind.expense,
+    );
+    final budgets = BudgetRepository(s.db);
+    final budgetId = await budgets.createBudget(
+      ledgerId: s.ledgerId,
+      categoryId: entertainment.id,
+      period: BudgetPeriod.monthly,
+      amountCents: 10000,
+    );
+
+    final move = await executor.prepare(AgentAction(
+      id: 'mv1',
+      name: 'config.update',
+      risk: agentActionRisk('config.update'),
+      arguments: {
+        'changes': [
+          {'do': 'category.move', 'category': '娱乐', 'parent': '购物'},
+        ],
+      },
+    ));
+    await executor.execute(move);
+
+    // 带预算的分类挪成「购物/娱乐」后，预算还在原分类上，改金额要改到这一项。
+    final set = await executor.prepare(AgentAction(
+      id: 'bs1',
+      name: 'budget.set',
+      risk: agentActionRisk('budget.set'),
+      arguments: {'category': '购物/娱乐', 'period': 'monthly', 'amount_cents': 20000},
+    ));
+    expect(set.summary, '修改月度购物/娱乐预算');
+    expect(set.normalized['category_id'], entertainment.id);
+    expect(set.normalized['existing_id'], budgetId);
+    final setExec = await executor.execute(set);
+    var all = await budgets.getBudgets();
+    expect(all.length, 1);
+    expect([all.single.id, all.single.categoryId, all.single.amount], [budgetId, entertainment.id, 20000]);
+    await executor.undo(setExec.undo);
+    all = await budgets.getBudgets();
+    expect([all.single.id, all.single.categoryId, all.single.amount], [budgetId, entertainment.id, 10000]);
+
+    // 二级分类原本没有自己的预算：新建照旧算到它的一级分类上，不建到二级分类。
+    final fresh = await executor.prepare(AgentAction(
+      id: 'bs2',
+      name: 'budget.set',
+      risk: agentActionRisk('budget.set'),
+      arguments: {'category': '餐饮/奶茶', 'period': 'yearly', 'amount_cents': 30000},
+    ));
+    expect(fresh.normalized['category_id'], dining.id);
+    expect(fresh.normalized['category_id'], isNot(milkTea.id));
+    expect(fresh.summary, '新建年度餐饮预算');
+    final freshExec = await executor.execute(fresh);
+    final yearly = (await budgets.getBudgets()).firstWhere((b) => b.period == BudgetPeriod.yearly.name);
+    expect(yearly.categoryId, dining.id);
+    await executor.undo(freshExec.undo);
+    expect((await budgets.getBudgets()).where((b) => b.period == BudgetPeriod.yearly.name), isEmpty);
+  });
+
   test('无有效 JSON/不支持的规则由服务端/客户端清洗', () async {
     final s = await _setup();
     addTearDown(s.db.close);

@@ -1404,13 +1404,24 @@ class AgentActionExecutor {
     if (categoryRaw.isNotEmpty) {
       final cat = _findCategory(look, categoryRaw);
       if (cat == null) throw AgentActionException('找不到分类「$categoryRaw」');
-      final top = cat.parentId == null ? cat : (look['catById'] as Map<int, Category>)[cat.parentId];
-      if (top == null) throw AgentActionException('找不到分类「$categoryRaw」');
-      categoryId = top.id;
-      categoryLabel = top.name;
+      categoryId = cat.id;
+      categoryLabel = _catPath(look, cat.id);
     }
     final ledgerId = await _ledgerId();
-    final existing = await _budgetOf(ledgerId, period, categoryId);
+    var existing = await _budgetOf(ledgerId, period, categoryId);
+    // 带预算的一级分类后来被挪成二级：用「父/子」要改到原来的这项预算上。
+    // 二级分类自己没有预算时照旧算到它的一级分类，不给二级分类新建。
+    if (existing == null && categoryId != null) {
+      final catById = look['catById'] as Map<int, Category>;
+      final parentId = catById[categoryId]?.parentId;
+      if (parentId != null) {
+        final top = catById[parentId];
+        if (top == null) throw AgentActionException('找不到分类「$categoryRaw」');
+        categoryId = top.id;
+        categoryLabel = top.name;
+        existing = await _budgetOf(ledgerId, period, categoryId);
+      }
+    }
     final name = '${args['name'] ?? ''}'.trim();
     final periodLabel = period == BudgetPeriod.yearly ? '年度' : '月度';
     return AgentPreparedAction(

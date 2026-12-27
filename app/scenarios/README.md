@@ -35,6 +35,12 @@ flutter test --no-pub --concurrency=1 --reporter expanded scenarios
 - P10 包含工作区打开、脚本和查重，用 `flutter test --no-pub scenarios/operations_test.dart --plain-name P10` 单独运行。P01 和 P02 的性能比较请单独运行 `flutter test --no-pub --reporter expanded scenarios/scale_test.dart`。保持机器、模式、数据规模一致。指标不含网络耗时，点查询仅用作对照。
 - 修复时在相同场景先复现再验证。将稳定通过的正确性用例纳入默认回归，更新本页和对应审查记录。避免跳过失败断言或把错误结果设为预期。
 
+## 网盘中断与恢复
+
+在 app 目录运行 `flutter test --no-pub test/cloud_backup_test.dart scenarios/backup_test.dart`。模拟快照截断、上传时快照消失、同秒改名失败后直传中断、取回原图后限速、旧版进度及网盘不返回文件大小。检查成功时间、旧快照、临时文件、重试上传次数及恢复金额。
+
+macOS 自带 Apache 和 DAV 模块时，在仓库根目录执行 `python3 tools/test_webdav_local.py`。[本机脚本](../../tools/test_webdav_local.py)仅监听 127.0.0.1 的临时端口，使用独立空目录和虚构账单，覆盖两次备份、另一设备恢复及图片计数。退出时关闭子进程并清理目录。这里没有测试公网、TLS、第三方网盘配额或真实账号。
+
 ## Android 资源与启动
 
 P09 在 `app/android/` 执行 `./gradlew :app:testDebugUnitTest --tests "*ScreenshotBufferTest"`。模拟复制成功、返回空和抛出异常，验证缓冲区只关闭一次。JVM 测试不覆盖系统截图或真实位图峰值。P11 见[启动计时](../../docs/development.md#android-启动计时)。
@@ -60,6 +66,16 @@ LEDGER_HTTP_LOAD=1 go test -v -parallel 32 -run '^TestFamiliesHTTP$' -count=2
 ```
 
 D01 目录受阻和 J02 保留正确行为断言。D02 使用内存库，不占满宿主机磁盘。第一条命令只测存储层。第二条在本机回环 HTTP 上分别并发运行 1、8、32 个家庭，每户 20 次推拉，交替使用单页和分页，核对每条记录与末页游标。计时排除建户、登录和初始拉取。wait_ms/pair 为数据库连接池累计等待时间除以推拉对数，包含分页请求。另用 `go test -run TestPushMixedBatchRollbackAndRetry` 注入游标写入失败，验证同批重复、过期和更新记录整体回滚与重试。两者均不含公网或手机渲染。
+
+## 服务重开与重复推送
+
+在 server 目录运行 `go test -count=1 -run '^TestFamilyRestartReplay$'`。每户最后一批推送已提交，客户端保留发送前的游标，关闭并重开同一目录的服务后重发。按 UUID、金额、设备、连续序号和游标核对增量与全量拉取。连续序号断言仅适用于这组全新增数据。默认 2 户、2 次重开。扩大到 32 户、8 次重开、每户 1000 批用下方命令。
+
+```bash
+LEDGER_HTTP_SOAK=1 go test -parallel 32 -count=1 -run '^TestFamilyRestartReplay$'
+```
+
+每次正常关闭后重建本机 HTTP 服务和数据库连接。模拟的是客户端没有记录确认，未模拟服务器断电。
 
 ## 第六轮新增场景
 

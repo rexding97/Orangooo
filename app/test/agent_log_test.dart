@@ -95,6 +95,28 @@ void main() {
     expect(await refunds.getRefunds(bill), isEmpty);
   });
 
+  test('设置页摘要按最新顺序截取，失败原因、时间和完整日志一致', () async {
+    final plan = await refund();
+    for (var i = 0; i < 3; i++) {
+      final id = await agent.createLog(
+        messageId: 'm$i', action: plan.action, argsHash: 'h$i', previewJson: '{}',
+      );
+      if (i == 2) {
+        await agent.markLogFailed(id, '模拟失败');
+      } else {
+        await agent.markLogDone(id, '{"id":$i}');
+      }
+    }
+    final summary = await agent.readRecentLogSummaries(limit: 2);
+    final logs = await agent.recentLogs(limit: 2);
+    expect(summary, [
+      for (final log in logs)
+        (name: log.name, status: log.status, error: log.error, createdAt: log.createdAt),
+    ]);
+    expect(summary.first.error, '模拟失败');
+    expect(logs.last.undoJson, '{"id":1}');
+  });
+
   test('清理只留防重复凭据并清空内容，消息不在的照常删', () async {
     final m = message(1, await refund());
     await store(m);

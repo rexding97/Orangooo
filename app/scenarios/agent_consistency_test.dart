@@ -519,9 +519,18 @@ void main() {
           expect(logs.last.messageId, 'm${i + 1 - expected}');
           expect(logs.first.undoJson, undo);
         }
+        final summaryTimes = <int>[];
+        for (var j = 0; j < 6; j++) {
+          final watch = Stopwatch()..start();
+          final summaries = await agent.readRecentLogSummaries(limit: limit);
+          if (j > 0) summaryTimes.add(watch.elapsedMicroseconds);
+          expect(summaries, hasLength(expected));
+          expect(summaries.every((row) => row.status == 'done' && row.name == plan.action.name), isTrue);
+        }
+        summaryTimes.sort();
         times.sort();
         debugPrint(
-          'P17 read=$expected inserted=${i + 1} undo_bytes=${utf8.encode(undo).length} median_ms=${times[2] / 1000}',
+          'P17 read=$expected inserted=${i + 1} undo_bytes=${utf8.encode(undo).length} summary_ms=${summaryTimes[2] / 1000} full_ms=${times[2] / 1000}',
         );
       }
     }

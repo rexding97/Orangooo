@@ -7,7 +7,6 @@ import '../../ai/ai_private_words.dart';
 import '../../core/theme/app_colors.dart';
 import '../../core/theme/app_tints.dart';
 import '../../core/theme/theme_controller.dart';
-import '../../data/database/app_database.dart';
 import '../../data/providers.dart';
 import 'ai_advanced_settings_page.dart' show aiSettingsSection;
 
@@ -149,7 +148,7 @@ class AgentLogsSection extends ConsumerStatefulWidget {
 }
 
 class _AgentLogsSectionState extends ConsumerState<AgentLogsSection> {
-  List<AiActionLog> _logs = const [];
+  List<AgentLogSummary> _logs = const [];
 
   @override
   void initState() {
@@ -157,7 +156,7 @@ class _AgentLogsSectionState extends ConsumerState<AgentLogsSection> {
     AgentActionExecutor(
       ref.read(appDatabaseProvider),
       prefs: ref.read(sharedPreferencesProvider),
-    ).recentLogs(limit: 20).then((logs) {
+    ).readRecentLogSummaries().then((logs) {
       if (mounted) setState(() => _logs = logs);
     });
   }

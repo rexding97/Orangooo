@@ -22,6 +22,9 @@ import 'assistant_app.dart';
 import 'assistant_query_runner.dart';
 import 'import/import_workspace.dart';
 
+/// 设置页只展示这些字段，避免加载大批量操作的参数和撤销快照。
+typedef AgentLogSummary = ({String name, String status, String error, DateTime createdAt});
+
 /// Agent 动作业务校验失败（参数错误、对象不存在、超过可退金额等）。
 class AgentActionException implements Exception {
   const AgentActionException(this.message);
@@ -251,6 +254,20 @@ class AgentActionExecutor {
   Future<AiActionLog?> getLog(int id) {
     return (db.select(db.aiActionLogs)..where((l) => l.id.equals(id)))
         .getSingleOrNull();
+  }
+
+  Future<List<AgentLogSummary>> readRecentLogSummaries({int limit = 20}) async {
+    final log = db.aiActionLogs;
+    final rows = await (db.selectOnly(log)
+          ..addColumns([log.name, log.status, log.error, log.createdAt])
+          ..orderBy([OrderingTerm.desc(log.id)])
+          ..limit(limit))
+        .get();
+    return [
+      for (final row in rows)
+        (name: row.read(log.name)!, status: row.read(log.status)!,
+         error: row.read(log.error)!, createdAt: row.read(log.createdAt)!),
+    ];
   }
 
   Future<List<AiActionLog>> recentLogs({int limit = 200}) {

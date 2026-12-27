@@ -4,7 +4,7 @@ import 'dart:io';
 
 import 'package:archive/archive_io.dart';
 import 'package:crypto/crypto.dart';
-import 'package:drift/drift.dart' hide Column;
+import 'package:drift/drift.dart' hide Column, isNull, isNotNull;
 import 'package:drift/native.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:path/path.dart' as p;
@@ -292,6 +292,45 @@ void main() {
     return sha;
   }
 
+  test('导出临时原图：通过校验后打包失败，删除临时原图和半成品，再次导出成功', () async {
+    final tmp = await Directory.systemTemp.createTemp('backup_fetch_');
+    addTearDown(() => tmp.delete(recursive: true));
+    final (db, store, billId) = await ledgerWithBill(tmp, 'a', 100);
+    final sha = await attach(db, store, billId);
+    final original = store.originalFile((await db.select(db.attachments).getSingle()).originalPath);
+    final bytes = await original.readAsBytes();
+    await original.delete();
+    final service = LedgerBackupService(db: db, mediaStore: store);
+    final zip = File(p.join(tmp.path, 'out.zip'));
+    final fetched = File(p.join(tmp.path, 'copy'));
+    await expectLater(
+      service.exportTo(zip, fetchOriginal: (_) async => _FailZipRead(await fetched.writeAsBytes(bytes))),
+      throwsA(isA<FileSystemException>().having((e) => e.message, 'message', '模拟打包失败')),
+    );
+    expect(zip.existsSync(), isFalse);
+    expect(fetched.existsSync(), isFalse);
+    final result = await service.exportTo(zip, fetchOriginal: (_) => fetched.writeAsBytes(bytes));
+    expect(result.missingOriginals, 0);
+    expect(ZipDecoder().decodeBytes(zip.readAsBytesSync()).findFile('originals/$sha')!.readBytes(), bytes);
+    expect(fetched.existsSync(), isFalse);
+  });
+
+  test('导出临时原图：副本被提前清理时保留账单备份并报告缺图', () async {
+    final tmp = await Directory.systemTemp.createTemp('backup_missing_');
+    addTearDown(() => tmp.delete(recursive: true));
+    final (db, store, billId) = await ledgerWithBill(tmp, 'a', 100);
+    final sha = await attach(db, store, billId);
+    final original = store.originalFile((await db.select(db.attachments).getSingle()).originalPath);
+    final fetched = await original.rename(p.join(tmp.path, 'copy'));
+    await fetched.delete();
+    final zip = File(p.join(tmp.path, 'out.zip'));
+    final result = await LedgerBackupService(db: db, mediaStore: store).exportTo(zip, fetchOriginal: (_) async => fetched);
+    expect(result.missingOriginals, 1);
+    final archive = ZipDecoder().decodeBytes(zip.readAsBytesSync());
+    expect(archive.findFile('backup.json'), isNotNull);
+    expect(archive.findFile('originals/$sha'), isNull);
+  });
+
   test('导出遇到损坏的原图和图标：能要到好的就装好的，要不到就如实计数', () async {
     final tmp = await Directory.systemTemp.createTemp('chengtuan_backup_damaged_');
     addTearDown(() => tmp.delete(recursive: true));
@@ -423,6 +462,21 @@ void main() {
     expect(await amount(), 222);
     expect(locked, isNotEmpty);
   }, skip: Platform.isWindows ? '靠 chmod 让目录删不掉' : false);
+}
+
+/// 流式校验正常，ZIP 编码器再次打开文件时失败。
+class _FailZipRead extends Fake implements File {
+  _FailZipRead(this.file);
+  final File file;
+
+  @override
+  Future<bool> exists() => file.exists();
+  @override
+  Stream<List<int>> openRead([int? start, int? end]) => file.openRead(start, end);
+  @override
+  RandomAccessFile openSync({FileMode mode = FileMode.read}) => throw const FileSystemException('模拟打包失败');
+  @override
+  Future<FileSystemEntity> delete({bool recursive = false}) => file.delete(recursive: recursive);
 }
 
 /// 读完附件记录后插一脚。

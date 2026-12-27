@@ -128,12 +128,19 @@ class LedgerBackupService {
           continue;
         }
         final fetched = image.isIcon ? null : await fetchOriginal?.call(image.sha);
-        if (fetched != null && await MediaStore.hasDigest(fetched, image.sha)) {
-          await zip.addFile(fetched, '${image.folder}/${image.sha}', ZipFileEncoder.store);
-        } else {
-          missing++;
+        try {
+          if (fetched != null && await MediaStore.hasDigest(fetched, image.sha)) {
+            await zip.addFile(fetched, '${image.folder}/${image.sha}', ZipFileEncoder.store);
+          } else {
+            missing++;
+          }
+        } finally {
+          try {
+            await fetched?.delete();
+          } on FileSystemException {
+            // 临时副本可能已被系统清理，不能让清理失败掩盖打包结果。
+          }
         }
-        await fetched?.delete();
       }
       onProgress?.call(images.length, images.length);
       await zip.close();

@@ -35,6 +35,14 @@ python3 -B tools/test_check_ledger.py
 
 界面测试要用中文字体：macOS 自带；Debian / Ubuntu 先运行 `sudo apt-get install fonts-wqy-microhei`。
 
+同一工作目录的 Flutter 测试和 Android 构建建议串行执行，避免原生资源重新生成时测试进程找不到 SQLite 动态库。
+
+## Android 启动计时
+
+在 `app/` 下执行 `flutter build apk --profile --target-platform android-arm64 --no-pub --dart-define=LEDGER_STARTUP_TIMING=true`。仅在显式启用的 profile 包中打印阶段名和从 Dart 启动流程开始的累计微秒数。安装在测试设备后用 `adb logcat -s flutter:I` 查看 `ledger_startup`。
+
+按 prefs、node、account、ledger、adopt、svg、frame 顺序记录偏好、直连设置、账号、账本初始化、旧账号接管、图标预加载和首帧回调。相邻值相减得到阶段耗时。首帧回调不包含 Android 进程启动时间，也不能据此判断用户何时可以操作。首次安装与后续启动分开记录。
+
 ## Android 构建注意
 
 - 发布构建请配置自己的 keystore；`key.properties`、`*.jks`、`*.keystore` 已被 `.gitignore` 忽略，**不要提交**。

@@ -252,6 +252,7 @@ void main() {
         expect(m.active.localId, id);
         instances.add(m.active);
       }
+      expect(instances, hasLength(ids.length));
       if (round != 0 && (round + 1) % 10 != 0) {
         continue;
       }

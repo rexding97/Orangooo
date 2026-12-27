@@ -35,6 +35,10 @@ flutter test --no-pub --concurrency=1 --reporter expanded scenarios
 - P10 包含工作区打开、脚本和查重，用 `flutter test --no-pub scenarios/operations_test.dart --plain-name P10` 单独运行。P01 和 P02 的性能比较请单独运行 `flutter test --no-pub --reporter expanded scenarios/scale_test.dart`。保持机器、模式、数据规模一致。指标不含网络耗时，点查询仅用作对照。
 - 修复时在相同场景先复现再验证。将稳定通过的正确性用例纳入默认回归，更新本页和对应审查记录。避免跳过失败断言或把错误结果设为预期。
 
+## Android 资源与启动
+
+P09 在 `app/android/` 执行 `./gradlew :app:testDebugUnitTest --tests "*ScreenshotBufferTest"`。模拟复制成功、返回空和抛出异常，验证缓冲区只关闭一次。JVM 测试不覆盖系统截图或真实位图峰值。P11 见[启动计时](../../docs/development.md#android-启动计时)。
+
 ## 缩略图与查重
 
 在 app 目录运行 `flutter test --no-pub --concurrency=1 --reporter expanded scenarios/lookup_test.dart`。耗时用于同机比较，断言核对数据和查询次数。
@@ -55,7 +59,7 @@ go test -run '^$' -bench BenchmarkFamilies -benchtime=20x -count=2
 LEDGER_HTTP_LOAD=1 go test -v -parallel 32 -run '^TestFamiliesHTTP$' -count=2
 ```
 
-D01 目录受阻和 J02 保留正确行为断言。D02 使用内存库，不占满宿主机磁盘。第一条命令只测存储层。第二条在本机回环 HTTP 上分别并发运行 1、8、32 个家庭，每户 20 次推拉，交替使用单页和分页，核对每条记录与末页游标。计时排除建户、登录和初始拉取。两者均不含公网或手机渲染。
+D01 目录受阻和 J02 保留正确行为断言。D02 使用内存库，不占满宿主机磁盘。第一条命令只测存储层。第二条在本机回环 HTTP 上分别并发运行 1、8、32 个家庭，每户 20 次推拉，交替使用单页和分页，核对每条记录与末页游标。计时排除建户、登录和初始拉取。wait_ms/pair 为数据库连接池累计等待时间除以推拉对数，包含分页请求。另用 `go test -run TestPushMixedBatchRollbackAndRetry` 注入游标写入失败，验证同批重复、过期和更新记录整体回滚与重试。两者均不含公网或手机渲染。
 
 ## 第六轮新增场景
 
@@ -74,7 +78,7 @@ flutter test --no-pub --reporter expanded scenarios/integrity_test.dart --plain-
 | D04、D05 | 分别截断和等长修改原图，再次导入正确字节核对摘要。等长损坏后导出再换库恢复，核对缺失和损坏计数。 |
 | M02 | 由当前库模拟 v13 升级中断时缺少部分表和触发器，检查重开、标记清理、版本写入与 SQLite 完整性。 |
 | L02 | 两本账存同相对路径的附件、草稿和备份。模拟首次删库失败，重启检查只清理目标账本。 |
-| P12 | 12 本本地账循环激活 50 轮，打印累计不同实例数、抽样轮耗时及宿主测试进程 RSS。数值受虚拟机和垃圾回收影响，不能直接推断真机常驻内存。 |
+| P12 | 12 本本地账循环激活 50 轮，逐轮断言只复用 12 个运行实例，打印累计不同实例数、抽样轮耗时及宿主测试进程 RSS。数值受虚拟机和垃圾回收影响，不能直接推断真机常驻内存。 |
 
 ## 第七轮新增场景
 
@@ -92,7 +96,7 @@ TZ=America/New_York flutter test --no-pub --concurrency=1 --reporter expanded sc
 | Q01、E01 | 超长数字搜索、CSV 引号与换行、普通与超大金额精确到分。 |
 | R01、R02 | 三个并发任务补齐月末规则。第二期插入失败时核验事务回滚、写入标志清理和显式重试。 |
 | [resume_test.dart](resume_test.dart) R03 | 在临时本地库阻止启动补账，解除故障后用 LedgerScope 模拟同日切后台再恢复，检查自动重试，再显式补账对照。 |
-| P13 | 365 和 3650 期日账均已生成后，重复调用五次取中位数，核对无新增账单。 |
+| P13 | 365 和 3650 期日账均已生成后，重复调用五次取中位数，核对无新增账单。另删除闰日账单并软删相邻期次，验证只补闰日一次。 |
 
 故障测试保留正确行为断言。两组运行有重叠，统计场景数时只计一次。助手测试在本地运行查询，不连接在线模型。
 
@@ -113,7 +117,7 @@ flutter test --no-pub --reporter expanded scenarios/reference_test.dart --plain-
 | B04 | 分别移除附件和标签再删账单，将两次删除固定到相同持久化秒，撤销账单后检查独立移除项。 |
 | U01 | 阻塞旧读取再写入，比较继续订阅和取消订阅时收到的序列。 |
 | [collection_switch_test.dart](collection_switch_test.dart) U02 | 保留同一组件实例切换账户，延迟新数据流，分别检查加载中和加载完成后的旧明细。 |
-| P14、P15 | 账户级联改名与查询计时，再固定结果仅一笔，增加同年其他账户记录。内存库预热一次后取五次中位数，不含界面绘制与网络同步。 |
+| P14、P15 | 在 502 笔账单改名后注入周期规则更新失败，核对数据和同步队列整体回滚，重试检查每行版本、时间和队列。另做账户级联改名与查询计时，再固定结果仅一笔，增加同年其他账户记录。内存库预热一次后取五次中位数，不含界面绘制与网络同步。 |
 
 ## 第九轮新增场景
 

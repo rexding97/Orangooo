@@ -621,6 +621,14 @@ class SyncEngine {
     for (final (table, uuid) in keys) {
       byTable.putIfAbsent(table, () => []).add(uuid);
     }
+    return _encodeSelected(byTable, forServer: false);
+  }
+
+  // 两种同步共用按需读取的外键映射，服务端仍用本机设备号和递增时间。
+  Future<Map<(String, String), SyncRecord>> _encodeSelected(
+    Map<String, List<String>> byTable, {
+    required bool forServer,
+  }) async {
     final rows = <(String, Map<String, dynamic>)>[];
     final ids = <String, Set<int>>{};
     void need(String table, Object? id) {
@@ -646,7 +654,7 @@ class SyncEngine {
     final maps = await _loadIdMaps(ids);
     return {
       for (final (table, row) in rows)
-        (table, row['uuid'] as String): SyncRecord(
+        (table, row['uuid'] as String): forServer ? _recordFromRow(table, row, maps) : SyncRecord(
           table: table,
           uuid: row['uuid'] as String,
           rev: (row['rev'] as num?)?.toInt() ?? 1,
@@ -695,11 +703,23 @@ class SyncEngine {
     return records;
   }
 
+  // 首次同步可能整库排队。限制同时物化的原始行和外键映射数量。
+  Iterable<List<T>> _batches<T>(Iterable<T> values) sync* {
+    var batch = <T>[];
+    for (final value in values) {
+      batch.add(value);
+      if (batch.length == 512) {
+        yield batch;
+        batch = <T>[];
+      }
+    }
+    if (batch.isNotEmpty) yield batch;
+  }
+
   /// 把 outbox 展开成待推送记录（按表依赖顺序）；硬删除用墓碑记录。
-  Future<List<SyncRecord>> pendingRecords() async {
+  Future<List<SyncRecord>> pendingRecords() => db.transaction(() async {
     final entries = await _query('SELECT table_name, row_uuid FROM sync_outbox');
     if (entries.isEmpty) return const [];
-    final maps = await _loadIdMaps();
     final byTable = <String, List<String>>{};
     for (final e in entries) {
       final table = e['table_name'] as String;
@@ -709,23 +729,23 @@ class SyncEngine {
     for (final table in tableOrder) {
       final uuids = byTable[table];
       if (uuids == null) continue;
-      for (final uuid in uuids) {
-        final record = await _pendingRecord(table, uuid, maps);
-        if (record != null) {
-          records.add(record);
-        } else {
-          // 既没有行也没有墓碑：无需推送，清掉队列项。
-          await _dequeue(table, uuid);
+      for (final batch in _batches(uuids)) {
+        final selected = await _encodeSelected({table: batch}, forServer: true);
+        for (final uuid in batch) {
+          final record = selected[(table, uuid)] ?? await _tombstone(table, uuid);
+          if (record != null) {
+            records.add(record);
+          } else {
+            // 既没有行也没有墓碑：无需推送，清掉队列项。
+            await _dequeue(table, uuid);
+          }
         }
       }
     }
     return records;
-  }
+  });
 
-  /// 队列里这一条现在该推什么；行和墓碑都没有返回 null。
-  Future<SyncRecord?> _pendingRecord(String table, String uuid, _IdMaps maps) async {
-    final row = await _row(table, uuid);
-    if (row != null) return _recordFromRow(table, row, maps);
+  Future<SyncRecord?> _tombstone(String table, String uuid) async {
     final tomb = await _query(
       'SELECT deleted_at FROM sync_tombstones WHERE table_name = ? AND row_uuid = ? LIMIT 1',
       [table, uuid],
@@ -753,11 +773,17 @@ class SyncEngine {
   Future<void> clearPushed(Iterable<SyncRecord> pushed) async {
     if (pushed.isEmpty) return;
     await db.transaction(() async {
-      final maps = await _loadIdMaps();
-      for (final sent in pushed) {
-        final now = await _pendingRecord(sent.table, sent.uuid, maps);
-        if (now == null || jsonEncode(now.toJson()) == jsonEncode(sent.toJson())) {
-          await _dequeue(sent.table, sent.uuid);
+      for (final batch in _batches(pushed)) {
+        final byTable = <String, List<String>>{};
+        for (final sent in batch) {
+          byTable.putIfAbsent(sent.table, () => []).add(sent.uuid);
+        }
+        final selected = await _encodeSelected(byTable, forServer: true);
+        for (final sent in batch) {
+          final now = selected[(sent.table, sent.uuid)] ?? await _tombstone(sent.table, sent.uuid);
+          if (now == null || jsonEncode(now.toJson()) == jsonEncode(sent.toJson())) {
+            await _dequeue(sent.table, sent.uuid);
+          }
         }
       }
     });

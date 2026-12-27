@@ -41,6 +41,30 @@ void main() {
   String? serverNote(String uuid) =>
       backend.recordsForTable('bills').where((r) => r.uuid == uuid).single.data['note'] as String?;
 
+  test('跨批次出队保留上传期间的变更，外键和整库导出一致', () async {
+    final a = await phone('batches');
+    final engine = a.service.engine;
+    final ledger = await a.db.select(a.db.ledgers).getSingle();
+    await a.db.customStatement('''
+      WITH RECURSIVE n(i) AS (SELECT 1 UNION ALL SELECT i+1 FROM n WHERE i<513)
+      INSERT INTO bills(uuid,ledger_id,type,amount,occurred_at,created_at,updated_at,device_id)
+      SELECT 'batch-'||i,?,'expense',i,1700000000,1700000000,1700000000,'seed' FROM n
+    ''', [ledger.id]);
+    final sent = await engine.pendingRecords();
+    final bills = sent.where((e) => e.table == 'bills').toList();
+    expect(bills, hasLength(513));
+    final exported = {for (final row in await engine.exportAllRecords()) row.uuid: row};
+    for (final row in bills) {
+      expect(row.data['ledger_uuid'], ledger.uuid);
+      expect(row.toJson(), exported[row.uuid]!.toJson());
+    }
+    await a.db.customStatement("UPDATE bills SET rev=rev+1, note='edited' WHERE uuid=?", [bills.last.uuid]);
+    await engine.clearPushed(sent);
+    final remaining = (await engine.pendingRecords()).single;
+    expect(remaining.uuid, bills.last.uuid);
+    expect(remaining.data['note'], 'edited');
+  });
+
   test('上传途中又改了这笔：改动留得住，也传得上去', () async {
     final a = await phone('a');
     final id = await addTestBill(a, merchant: '早餐', amountCents: 500, attachmentCount: 0);

@@ -806,6 +806,15 @@ class _AssistantPageState extends ConsumerState<AssistantPage> {
               ),
             ),
           ],
+          // 撤销没成功：还是「已完成」，原因另起一行。
+          if (done && a.error.isNotEmpty) ...[
+            const SizedBox(height: 4),
+            Text(
+              a.error,
+              key: ValueKey('$keyBase-error'),
+              style: TextStyle(fontSize: 12, fontWeight: FontWeight.w600, color: c.dangerInk),
+            ),
+          ],
           if (pending || a.canUndo || a.status == AgentCardStatus.executing) const SizedBox(height: 4),
           Row(
             mainAxisAlignment: MainAxisAlignment.end,
@@ -1248,6 +1257,7 @@ class _AssistantPageState extends ConsumerState<AssistantPage> {
             note: d.note,
             merchant: d.merchant,
             tagIds: d.tagIds,
+            draftId: d.id,
           ),
           onCreated: (billId) => ctrl.markSaved(m.id, i, billId),
         ),

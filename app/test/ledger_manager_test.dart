@@ -1,11 +1,13 @@
 import 'dart:io';
 
 import 'package:chengtuan_ledger/data/database/app_database.dart' hide RowVersion;
+import 'package:chengtuan_ledger/data/database/tables.dart';
 import 'package:chengtuan_ledger/data/demo_cleanup.dart';
 import 'package:chengtuan_ledger/data/ledgers/ledger_contracts.dart';
 import 'package:chengtuan_ledger/data/ledgers/ledger_manager.dart';
 import 'package:chengtuan_ledger/data/ledgers/ledger_preferences.dart';
 import 'package:chengtuan_ledger/data/ledgers/ledger_storage.dart';
+import 'package:chengtuan_ledger/data/repositories/recurring_repository.dart';
 import 'package:chengtuan_ledger/data/seed/seed_data.dart';
 import 'package:chengtuan_ledger/sync/sync_backend.dart';
 import 'package:chengtuan_ledger/sync/versions/drift_version_store.dart';
@@ -109,6 +111,45 @@ void main() {
       await shut(m);
     }
     await tmp.delete(recursive: true);
+  });
+
+  test('周期补账失败的账本下次接着补，补成功的当天不再重复；删掉的那一期不回来', () async {
+    Future<List<String>> occurrences(AppDatabase db) async => [
+      for (final r in await q(db, 'SELECT recurring_occurrence o FROM bills WHERE recurring_occurrence IS NOT NULL ORDER BY o'))
+        r['o']! as String,
+    ];
+    Future<void> rule(AppDatabase db, DateTime start, DateTime end) async {
+      await RecurringRepository(db).createRule(
+        ledgerId: (await db.select(db.ledgers).get()).single.id,
+        frequency: RecurringFrequency.monthly,
+        startDate: start,
+        endDate: end,
+        type: BillType.expense,
+        amountCents: 100,
+      );
+    }
+
+    final m = await boot();
+    final a = m.active;
+    final b = await m.open((await m.create(name: '团子的账本', mode: LedgerMode.local)).localId);
+    await m.generateDue();
+    // 闰年的月末：1 月 31 日起，2 月取 29 日。
+    await rule(b.db, DateTime(2024, 1, 31), DateTime(2024, 3, 31));
+    await b.db.customStatement("CREATE TRIGGER block_due BEFORE INSERT ON bills BEGIN SELECT RAISE(ABORT,'stop'); END");
+    await m.generateDue();
+    expect(await occurrences(b.db), isEmpty);
+    await rule(a.db, DateTime(2024, 2, 29), DateTime(2024, 2, 29));
+    await b.db.customStatement('DROP TRIGGER block_due');
+
+    await Future.wait([m.generateDue(pendingOnly: true), m.generateDue(pendingOnly: true)]);
+    expect(await occurrences(b.db), ['2024-01-31', '2024-02-29', '2024-03-31']);
+    expect(await occurrences(a.db), isEmpty, reason: '这本今天补成功过了');
+
+    await b.db.customStatement("UPDATE bills SET deleted_at = updated_at WHERE recurring_occurrence = '2024-02-29'");
+    await b.db.customStatement('UPDATE recurring_rules SET last_occurrence = NULL');
+    await m.generateDue();
+    expect(await occurrences(b.db), hasLength(3));
+    expect(await occurrences(a.db), ['2024-02-29']);
   });
 
   group('启动与老账本', () {

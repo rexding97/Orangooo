@@ -18,7 +18,7 @@ const _itemTexts = {'brand': '品牌', 'spec': '规格', 'unit': '单位', 'chan
 String _yuan(int cents) => formatCents(cents, withSymbol: true);
 
 int _requireCents(Object? raw, String what) {
-  final v = raw is num ? raw.toInt() : int.tryParse('$raw');
+  final v = readAgentInt(raw);
   if (v == null || v < 0) throw AgentActionException('$what必须是 0 或更大的整数（分）');
   return v;
 }

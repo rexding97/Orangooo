@@ -178,7 +178,7 @@ class BillReview {
     if (a.type != b.type || a.amountCents != b.amountCents) return false;
     if (shas[a]!.intersection(shas[b]!).isNotEmpty) return true;
     final (x, y) = (a.occurredAt, b.occurredAt);
-    return x != null && y != null && x.difference(y).abs() < const Duration(minutes: 2);
+    return x != null && y != null && isCloseInTime(x, y);
   }
 
   Future<ReviewRefundTarget?> _billTarget(int id) async {
@@ -512,6 +512,7 @@ class BillReview {
     final now = DateTime.now();
     final billIds = <AiDraftState, int>{};
     final refundIds = <int>[];
+    final created = <AiDraftState, int>{};
     await db.transaction(() async {
       final billRepo = _ref.read(billRepositoryProvider);
       final refundRepo = _ref.read(refundRepositoryProvider);
@@ -519,7 +520,14 @@ class BillReview {
       for (final e in go) {
         if (e.isRefund) continue;
         final d = e.draft;
-        final id = billIds[d] = await billRepo.createBill(
+        final record = await draftRecord(db, d.id);
+        // 记过了（包括在「记一笔」里改成退款记的）就还是那一笔，退款、报销、图片都不再加。
+        if (record.id ?? await draftRefundedBill(db, d.id) case final id?) {
+          billIds[d] = id;
+          continue;
+        }
+        final id = billIds[d] = created[d] = await billRepo.createBill(
+          uuid: record.uuid,
           ledgerId: ledger.id,
           type: _billType(d),
           amountCents: d.amountCents,
@@ -559,7 +567,15 @@ class BillReview {
         }
       }
       for (final MapEntry(key: d, value: to) in targets.entries) {
+        final record = await draftRecord(db, d.id, refund: true);
+        if (record.id case final id?) {
+          refundIds.add(id);
+          continue;
+        }
+        // 改成普通账单记过了。
+        if ((await draftRecord(db, d.id)).id != null) continue;
         final id = await refundRepo.addRefund(
+          uuid: record.uuid,
           billId: to.billId ?? billIds[to.draft]!,
           amountCents: d.amountCents,
           occurredAt: d.occurredAt ?? now,
@@ -571,7 +587,7 @@ class BillReview {
         }
       }
     });
-    await _learn(billIds, ledger.id);
+    await _learn(created, ledger.id);
 
     _jobs.discardFinished();
     final before = [

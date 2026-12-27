@@ -11,6 +11,7 @@ import 'package:material_ui/material_ui.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 import 'package:chengtuan_ledger/ai/ai_channel.dart';
 import 'package:chengtuan_ledger/ai/ai_import_api.dart';
+import 'package:chengtuan_ledger/ai/ai_draft_store.dart';
 import 'package:chengtuan_ledger/ai/ai_import_job.dart';
 import 'package:chengtuan_ledger/ai/ai_import_models.dart';
 import 'package:chengtuan_ledger/ai/ai_providers.dart';
@@ -1575,6 +1576,9 @@ void main() {
     await tester.tap(find.byKey(const ValueKey('home-ai-button')));
     await _waitAddBill(tester);
     expect(find.textContaining('原价 ¥599.00 · 已优惠 ¥345.59'), findsOneWidget);
+    final drafts = AiDraftStore(h.store.rootDir);
+    await _pumpUntil(tester, () => drafts.readAll().any((d) => d.json['drafts'] != null));
+    final before = drafts.readAll().single;
     await _tapAddBillSave(tester);
     await _pumpUntil(tester, () => find.textContaining('记好了 1 笔').evaluate().isNotEmpty);
     await tester.pumpAndSettle();
@@ -1582,6 +1586,22 @@ void main() {
     expect(bill.amount, 25341);
     expect(bill.originalAmount, 59900);
     expect(bill.discountAmount, 34559);
+
+    // 记完没来得及清掉草稿就被关了：重开后这条不再待核对。
+    await tester.runAsync(() async {
+      await drafts.keepImages(before.key, [h.imagePaths.first]);
+      drafts.write(before.key, before.json);
+      final again = ProviderContainer(
+        overrides: [
+          appDatabaseProvider.overrideWithValue(h.db),
+          mediaStoreProvider.overrideWithValue(h.store),
+        ],
+      );
+      await again.read(aiJobsProvider.notifier).restored;
+      expect(again.read(aiJobsProvider), isEmpty);
+      again.dispose();
+    });
+    expect(drafts.readAll(), isEmpty);
   });
 
   AiRecognizeDraft draft(int cents, String title, List<int> images, {String? category = '餐饮/奶茶'}) => AiRecognizeDraft(

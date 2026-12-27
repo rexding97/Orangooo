@@ -1,3 +1,4 @@
+import '../core/utils/money.dart';
 import '../data/database/tables.dart';
 import '../data/repositories/models.dart';
 import 'assistant_query_runner.dart';
@@ -5,7 +6,7 @@ import 'assistant_query_runner.dart';
 /// 账单 → 固定格式的表格（CSV，Excel / WPS 可以直接打开）。按时间从早到晚。
 String billsToCsv(List<BillListItem> bills, AssistantBillMatcher matcher) {
   String two(int n) => n.toString().padLeft(2, '0');
-  String yuan(int cents) => cents == 0 ? '' : (cents / 100).toStringAsFixed(2);
+  String yuan(int cents) => cents == 0 ? '' : formatCents(cents);
   String cell(String raw) {
     // 开头是 = + - @ 的文字会被表格软件当成公式执行。
     final s = RegExp(r'^[=+\-@\t\r]').hasMatch(raw) ? "'$raw" : raw;
@@ -21,11 +22,15 @@ String billsToCsv(List<BillListItem> bills, AssistantBillMatcher matcher) {
         final top = matcher.topOf(it.category);
         return [
           '${d.year}-${two(d.month)}-${two(d.day)} ${two(d.hour)}:${two(d.minute)}',
-          b.type == BillType.income ? '收入' : '支出',
+          switch (b.type) {
+            BillType.expense => '支出',
+            BillType.income => '收入',
+            BillType.transfer => '转账',
+          },
           yuan(b.amount),
           yuan(it.refundedCents),
           yuan(it.reimbursedCents),
-          (it.netAmountCents / 100).toStringAsFixed(2),
+          formatCents(it.netAmountCents),
           cell(top?.name ?? ''),
           cell(it.category?.parentId == null ? '' : it.category!.name),
           cell(b.title.trim()),

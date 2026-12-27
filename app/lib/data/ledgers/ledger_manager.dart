@@ -13,6 +13,7 @@ import '../database/ledger_lock.dart';
 import '../database/write_marks.dart';
 import '../media/media_store.dart';
 import '../recurring/recurring_generator.dart';
+import '../recurring/recurring_schedule.dart';
 import '../repositories/item_repository.dart';
 import '../seed/seed_data.dart';
 import 'ledger_contracts.dart';
@@ -86,6 +87,9 @@ class DriftLedgerManager extends ChangeNotifier implements LedgerManager {
   String? _currentId;
   bool _backgroundStarted = false;
   bool _disposed = false;
+
+  /// 每本账最后一次补齐周期账单成功的日子；补失败的没有记录，下次接着试。
+  final Map<String, DateTime> _dueDone = {};
   Future<void> _queue = Future.value();
 
   // ---------------------------------------------------------------------------
@@ -147,14 +151,24 @@ class DriftLedgerManager extends ChangeNotifier implements LedgerManager {
   }
 
   /// App 可能连续运行很多天：回到前台时把新到期的周期账单补上。重复调用不会重复生成。
-  Future<void> generateDue() async {
+  ///
+  /// [pendingOnly] 时跳过今天已经补成功的账本。
+  Future<void> generateDue({bool pendingOnly = false}) async {
     for (final runtime in _runtimes.values.toList()) {
       if (_rows[runtime.localId]?.state != LedgerState.ready.name) continue;
-      try {
-        await RecurringGenerator(runtime.db).generateDue();
-      } catch (_) {
-        // 下次回到前台再补。
-      }
+      if (pendingOnly && _dueDone[runtime.localId] == dateOnly(DateTime.now())) continue;
+      await _generateDue(runtime.db);
+    }
+  }
+
+  /// 成功了才记下日子。失败不往外抛：不能挡住启动和别的账本。
+  Future<void> _generateDue(AppDatabase db) async {
+    final now = DateTime.now();
+    try {
+      await RecurringGenerator(db).generateDue(now: now);
+      _dueDone[db.localId] = dateOnly(now);
+    } catch (_) {
+      _dueDone.remove(db.localId);
     }
   }
 
@@ -338,11 +352,7 @@ class DriftLedgerManager extends ChangeNotifier implements LedgerManager {
     } catch (_) {
       // 默认物品类型补齐失败不阻塞启动。
     }
-    try {
-      await RecurringGenerator(db).generateDue();
-    } catch (_) {
-      // 周期账单生成失败不阻塞启动，下次再补。
-    }
+    await _generateDue(db);
   }
 
   /// 以账本库里的为准。老版本没写过这一项：登录着服务器同步的就是服务器账本。

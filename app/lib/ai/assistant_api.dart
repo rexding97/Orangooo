@@ -22,7 +22,8 @@ class AssistantRange {
   factory AssistantRange.all() => AssistantRange(
     label: '全部时间',
     start: DateTime(2000),
-    end: DateTime(2100),
+    // 终点要覆盖之后的账单；用能写成 4 位年份 JSON 的最大日期。
+    end: DateTime(9999, 12, 31),
   );
 
   bool get isAll => start.year <= 2000 && end.year >= 2100;
@@ -36,21 +37,23 @@ class AssistantRange {
   static String _dayText(DateTime d) =>
       '${d.year}-${d.month.toString().padLeft(2, '0')}-${d.day.toString().padLeft(2, '0')}';
 
-  static DateTime? _parseDay(Object? raw) {
+  /// 严格的 `YYYY-MM-DD` 日期；不存在的日期（如 2026-02-29）返回 null，不自动往后滚。
+  static DateTime? parseDay(Object? raw) {
     final m = RegExp(r'^(\d{4})-(\d{2})-(\d{2})$')
         .firstMatch((raw ?? '').toString().trim());
     if (m == null) return null;
-    return DateTime(
-      int.parse(m.group(1)!),
-      int.parse(m.group(2)!),
-      int.parse(m.group(3)!),
-    );
+    final year = int.parse(m.group(1)!);
+    final month = int.parse(m.group(2)!);
+    final day = int.parse(m.group(3)!);
+    final d = DateTime(year, month, day);
+    if (d.year != year || d.month != month || d.day != day) return null;
+    return d;
   }
 
   static AssistantRange? fromJson(Map<String, dynamic> json) {
-    final start = _parseDay(json['start']);
-    final end = _parseDay(json['end']);
-    if (start == null || end == null) return null;
+    final start = parseDay(json['start']);
+    final end = parseDay(json['end']);
+    if (start == null || end == null || start.isAfter(end)) return null;
     return AssistantRange(
       label: (json['label'] ?? '').toString(),
       start: start,

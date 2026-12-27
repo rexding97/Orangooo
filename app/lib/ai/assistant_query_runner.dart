@@ -1,3 +1,4 @@
+import '../core/utils/dates.dart';
 import '../core/utils/money.dart';
 import '../data/database/app_database.dart';
 import '../data/database/tables.dart';
@@ -203,7 +204,7 @@ Future<AssistantQueryResult> runAssistantQuery(
   for (final r in query.ranges) {
     final all = await repo.getBillList(
       start: r.start,
-      end: r.end.add(const Duration(days: 1)),
+      end: nextDay(r.end),
     );
     final items = [for (final it in all) if (matcher.matches(it, query)) it];
 
@@ -223,11 +224,11 @@ Future<AssistantQueryResult> runAssistantQuery(
       if (b.type == BillType.expense) {
         expense += it.netAmountCents;
       } else if (b.type == BillType.income) {
-        income += b.amount;
+        income += it.netAmountCents;
       }
       refunded += it.refundedCents;
       reimbursed += it.reimbursedCents;
-      final value = b.type == BillType.expense ? it.netAmountCents : b.amount;
+      final value = it.netAmountCents;
       final typePrefix = query.type == 'all'
           ? (b.type == BillType.income ? '收入·' : '支出·')
           : '';
@@ -250,7 +251,7 @@ Future<AssistantQueryResult> runAssistantQuery(
       ];
     }
 
-    final days = r.end.difference(r.start).inDays + 1;
+    final days = calendarDaysBetween(r.start, r.end) + 1;
     final summary = <String, dynamic>{
       'count': items.length,
       if (!r.isAll) 'days': days,
@@ -274,8 +275,7 @@ Future<AssistantQueryResult> runAssistantQuery(
           'date': _dateTime(it.bill.occurredAt),
           'type': it.bill.type == BillType.income ? 'income' : 'expense',
           'amount': _yuan(it.bill.amount),
-          if (it.netAmountCents != it.bill.amount &&
-              it.bill.type == BillType.expense)
+          if (it.netAmountCents != it.bill.amount)
             'net': _yuan(it.netAmountCents),
           'category': catPath(it.category),
           if (it.bill.title.trim().isNotEmpty) 'title': it.bill.title.trim(),

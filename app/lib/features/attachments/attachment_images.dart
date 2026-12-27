@@ -180,26 +180,13 @@ class AttachmentImageStrip extends ConsumerWidget {
   }
 }
 
-/// 把编辑好的图片草稿同步到附件表：删掉被移除的、导入新选的、按当前顺序重排。
-/// 供物品与存钱目标保存时共用。
-Future<void> syncDraftAttachments({
-  required AttachmentRepository repo,
+/// 把草稿里新选的图片先存进本机图库；已有的附件跳过。
+/// 单独拆出来是为了让调用方能在事务外先写文件，再在一个事务里写记录和附件关联。
+Future<List<NewAttachment>> importDraftImages({
   required MediaStore mediaStore,
-  required AttachmentOwnerType ownerType,
-  required int ownerId,
-  required List<Attachment> originals,
   required List<DraftImage> drafts,
   String kind = 'item',
 }) async {
-  final keepIds = <int>{
-    for (final d in drafts)
-      if (d.isExisting) d.existing!.id,
-  };
-  for (final old in originals) {
-    if (!keepIds.contains(old.id)) {
-      await repo.removeAttachment(old.id);
-    }
-  }
   final newItems = <NewAttachment>[];
   for (final d in drafts) {
     if (d.isExisting) continue;
@@ -213,6 +200,33 @@ Future<void> syncDraftAttachments({
       kind: kind,
     ));
   }
+  return newItems;
+}
+
+/// 把编辑好的图片草稿同步到附件表：删掉被移除的、导入新选的、按当前顺序重排。
+/// 供物品与存钱目标保存时共用。
+/// [imported]：新图片已经先存进图库时传进来，事务里就不再读文件。
+Future<void> syncDraftAttachments({
+  required AttachmentRepository repo,
+  required MediaStore mediaStore,
+  required AttachmentOwnerType ownerType,
+  required int ownerId,
+  required List<Attachment> originals,
+  required List<DraftImage> drafts,
+  String kind = 'item',
+  List<NewAttachment>? imported,
+}) async {
+  final keepIds = <int>{
+    for (final d in drafts)
+      if (d.isExisting) d.existing!.id,
+  };
+  for (final old in originals) {
+    if (!keepIds.contains(old.id)) {
+      await repo.removeAttachment(old.id);
+    }
+  }
+  final newItems = imported ??
+      await importDraftImages(mediaStore: mediaStore, drafts: drafts, kind: kind);
   var newIds = const <int>[];
   if (newItems.isNotEmpty) {
     newIds = await repo.addAttachments(

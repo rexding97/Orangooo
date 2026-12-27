@@ -1,6 +1,7 @@
 import 'package:drift/drift.dart';
 import 'package:uuid/uuid.dart';
 
+import '../../core/utils/dates.dart';
 import '../database/app_database.dart';
 import '../database/tables.dart';
 import '../database/write_marks.dart';
@@ -148,10 +149,7 @@ class ItemDetail {
   int? get daysToExpiry {
     final exp = item.expiryAt;
     if (exp == null) return null;
-    final now = DateTime.now();
-    final today = DateTime(now.year, now.month, now.day);
-    final day = DateTime(exp.year, exp.month, exp.day);
-    return day.difference(today).inDays;
+    return calendarDaysBetween(DateTime.now(), exp);
   }
 }
 
@@ -433,14 +431,15 @@ class ItemRepository {
     if (trimmed.isEmpty) {
       throw ArgumentError.value(name, 'name', '物品名称不能为空');
     }
-    final current = await (db.select(db.items)
-          ..where((i) => i.id.equals(id) & i.deletedAt.isNull()))
-        .getSingleOrNull();
-    if (current == null) throw StateError('物品不存在或已删除');
     final now = DateTime.now();
     final q = quantity < 0 ? 0 : quantity;
     final c = totalCostCents < 0 ? 0 : totalCostCents;
     return db.transaction(() async {
+      // 读当前值也要在事务里，并发改同一件物品才不会互相盖掉。
+      final current = await (db.select(db.items)
+            ..where((i) => i.id.equals(id) & i.deletedAt.isNull()))
+          .getSingleOrNull();
+      if (current == null) throw StateError('物品不存在或已删除');
       await (db.update(db.items)..where((i) => i.id.equals(id))).write(
         ItemsCompanion(
           typeId: Value(typeId),
@@ -485,18 +484,20 @@ class ItemRepository {
     if (trimmed.isEmpty) {
       throw ArgumentError.value(name, 'name', '物品名称不能为空');
     }
-    final current = await (db.select(db.items)
-          ..where((i) => i.id.equals(id) & i.deletedAt.isNull()))
-        .getSingleOrNull();
-    if (current == null) throw StateError('物品不存在或已删除');
-    if (current.name == trimmed) return;
-    await (db.update(db.items)..where((i) => i.id.equals(id))).write(
-      ItemsCompanion(
-        name: Value(trimmed),
-        updatedAt: Value(DateTime.now()),
-        rev: Value(current.rev + 1),
-      ),
-    );
+    await db.transaction(() async {
+      final current = await (db.select(db.items)
+            ..where((i) => i.id.equals(id) & i.deletedAt.isNull()))
+          .getSingleOrNull();
+      if (current == null) throw StateError('物品不存在或已删除');
+      if (current.name == trimmed) return;
+      await (db.update(db.items)..where((i) => i.id.equals(id))).write(
+        ItemsCompanion(
+          name: Value(trimmed),
+          updatedAt: Value(DateTime.now()),
+          rev: Value(current.rev + 1),
+        ),
+      );
+    });
   }
 
   Future<int> addBuy({
@@ -512,12 +513,13 @@ class ItemRepository {
     if (amountCents < 0) {
       throw ArgumentError.value(amountCents, 'amountCents', '金额不能为负');
     }
-    final current = await (db.select(db.items)
-          ..where((i) => i.id.equals(itemId) & i.deletedAt.isNull()))
-        .getSingleOrNull();
-    if (current == null) throw StateError('物品不存在或已删除');
     final now = DateTime.now();
     return db.transaction(() async {
+      // 库存和累计成本的读改写放在同一个事务里，否则并发补货会互相盖掉。
+      final current = await (db.select(db.items)
+            ..where((i) => i.id.equals(itemId) & i.deletedAt.isNull()))
+          .getSingleOrNull();
+      if (current == null) throw StateError('物品不存在或已删除');
       await (db.update(db.items)..where((i) => i.id.equals(itemId))).write(
         ItemsCompanion(
           quantity: Value(current.quantity + quantity),
@@ -553,13 +555,14 @@ class ItemRepository {
     if (quantity <= 0) {
       throw ArgumentError.value(quantity, 'quantity', '使用数量必须大于 0');
     }
-    final current = await (db.select(db.items)
-          ..where((i) => i.id.equals(itemId) & i.deletedAt.isNull()))
-        .getSingleOrNull();
-    if (current == null) throw StateError('物品不存在或已删除');
     final now = DateTime.now();
-    final left = current.quantity - quantity;
     return db.transaction(() async {
+      // 和补货一样，先读库存再写要在同一个事务里。
+      final current = await (db.select(db.items)
+            ..where((i) => i.id.equals(itemId) & i.deletedAt.isNull()))
+          .getSingleOrNull();
+      if (current == null) throw StateError('物品不存在或已删除');
+      final left = current.quantity - quantity;
       await (db.update(db.items)..where((i) => i.id.equals(itemId))).write(
         ItemsCompanion(
           quantity: Value(left < 0 ? 0 : left),
@@ -586,22 +589,24 @@ class ItemRepository {
 
   /// 撤销一条买入、使用或调整记录；库存由调用方改回去。
   Future<void> removeLog(int id) async {
-    final log = await (db.select(db.itemLogs)..where((l) => l.id.equals(id) & l.deletedAt.isNull()))
-        .getSingleOrNull();
-    if (log == null) return;
-    final now = DateTime.now();
-    await (db.update(db.itemLogs)..where((l) => l.id.equals(id))).write(
-      ItemLogsCompanion(deletedAt: Value(now), updatedAt: Value(now), rev: Value(log.rev + 1)),
-    );
+    await db.transaction(() async {
+      final log = await (db.select(db.itemLogs)..where((l) => l.id.equals(id) & l.deletedAt.isNull()))
+          .getSingleOrNull();
+      if (log == null) return;
+      final now = DateTime.now();
+      await (db.update(db.itemLogs)..where((l) => l.id.equals(id))).write(
+        ItemLogsCompanion(deletedAt: Value(now), updatedAt: Value(now), rev: Value(log.rev + 1)),
+      );
+    });
   }
 
   Future<void> deleteItem(int id) async {
-    final current = await (db.select(db.items)
-          ..where((i) => i.id.equals(id) & i.deletedAt.isNull()))
-        .getSingleOrNull();
-    if (current == null) return;
     final now = DateTime.now();
     await db.transaction(() async {
+      final current = await (db.select(db.items)
+            ..where((i) => i.id.equals(id) & i.deletedAt.isNull()))
+          .getSingleOrNull();
+      if (current == null) return;
       final logs = await (db.select(db.itemLogs)
             ..where((l) => l.itemId.equals(id) & l.deletedAt.isNull()))
           .get();

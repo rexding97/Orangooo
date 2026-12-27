@@ -24,6 +24,9 @@ class BackgroundCapture {
   StreamSubscription<CaptureSignal>? _signals;
   bool _busy = false;
 
+  /// 团子现在归哪一次截图；旧任务之后的进度和结果都不能再改团子。
+  String? _ticket;
+
   void start() {
     final service = ledger().container.read(screenshotCaptureServiceProvider);
     _signals = service.signals.listen((s) {
@@ -45,6 +48,7 @@ class BackgroundCapture {
       final blocked = await _blocked(now.container);
       if (blocked != null) {
         // 截图先不取，等用户点开，由首页接着处理。
+        _ticket = null;
         await service.reportCapture(CaptureProgress.attention, title: blocked);
         return;
       }
@@ -55,6 +59,7 @@ class BackgroundCapture {
             now.container.read(aiJobsProvider.notifier).start(paths),
       ];
       if (ids.isEmpty) {
+        _ticket = null;
         await service.reportCapture(CaptureProgress.attention, title: '截图打不开了，请重新截');
         return;
       }
@@ -81,7 +86,13 @@ class BackgroundCapture {
   }
 
   Future<void> _follow(ScreenshotCaptureService service, ProviderContainer c, int id, String ticket) async {
-    Future<void> working() => service.reportCapture(CaptureProgress.working, ticket: ticket);
+    _ticket = ticket;
+    Future<void> report(CaptureProgress state, {String title = '', bool keep = true}) async {
+      if (_ticket != ticket) return;
+      await service.reportCapture(state, title: title, ticket: keep ? ticket : '');
+    }
+
+    Future<void> working() => report(CaptureProgress.working);
     await working();
     final end = Completer<AiJob?>();
     // 图多时要好一会儿：隔一阵报个平安，团子才不会当成没动静。
@@ -93,13 +104,12 @@ class BackgroundCapture {
     final job = await end.future;
     watch.close();
     alive.cancel();
-    if (job == null) return service.reportCapture(CaptureProgress.none);
+    if (job == null) return report(CaptureProgress.none, keep: false);
     final ready = job.status == AiJobStatus.ready;
     final title = ready ? captureTitle(job.drafts ?? const []) : null;
-    await service.reportCapture(
+    await report(
       title == null ? CaptureProgress.attention : CaptureProgress.ready,
       title: title ?? (ready ? (job.drafts?.isEmpty ?? true ? '没找到账单' : '没认出金额，点我填') : '这次没认出来'),
-      ticket: ticket,
     );
   }
 }

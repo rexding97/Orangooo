@@ -106,7 +106,8 @@ class RecurringRepository {
     String title = '',
     int? memberId,
     List<int> tagIds = const [],
-  }) async {
+    String? uuid,
+  }) => db.transaction(() async {
     _validate(
       everyN: everyN,
       startDate: startDate,
@@ -121,7 +122,7 @@ class RecurringRepository {
     final now = DateTime.now();
     final id = await db.into(db.recurringRules).insert(
           RecurringRulesCompanion.insert(
-            uuid: _uuid.v4(),
+            uuid: uuid ?? _uuid.v4(),
             ledgerId: ledgerId,
             enabled: const Value(true),
             frequency: frequency,
@@ -148,7 +149,7 @@ class RecurringRepository {
       throw StateError('创建周期规则失败');
     }
     return rule;
-  }
+  });
 
   /// 编辑规则。[tagIds] 为空表示保持原有标签模板不变。
   Future<void> updateRule({
@@ -168,7 +169,7 @@ class RecurringRepository {
     String? title,
     int? memberId,
     List<int>? tagIds,
-  }) async {
+  }) => db.transaction(() async {
     _validate(
       everyN: everyN,
       startDate: startDate,
@@ -220,9 +221,9 @@ class RecurringRepository {
         rev: Value(current.rev + 1),
       ),
     );
-  }
+  });
 
-  Future<void> setRuleEnabled(int id, bool enabled) async {
+  Future<void> setRuleEnabled(int id, bool enabled) => db.transaction(() async {
     final current = await getRule(id);
     if (current == null) {
       throw StateError('周期规则不存在或已删除');
@@ -234,10 +235,10 @@ class RecurringRepository {
         rev: Value(current.rev + 1),
       ),
     );
-  }
+  });
 
   /// 删除规则（软删除）；已经生成的账单保留。
-  Future<void> softDeleteRule(int id) async {
+  Future<void> softDeleteRule(int id) => db.transaction(() async {
     final current = await getRule(id);
     if (current == null) return;
     final now = DateTime.now();
@@ -248,5 +249,5 @@ class RecurringRepository {
         rev: Value(current.rev + 1),
       ),
     );
-  }
+  });
 }

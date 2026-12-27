@@ -1478,12 +1478,12 @@ class _StatsPageState extends ConsumerState<StatsPage> {
           const SizedBox(height: 8),
           for (final r in rows)
             Padding(
-              key: ValueKey('stats-member-${r.member?.id ?? 0}'),
+              key: ValueKey('stats-member-${r.removed ? 'removed' : r.member?.id ?? 0}'),
               padding: const EdgeInsets.symmetric(vertical: 6),
               child: Row(
                 children: [
                   MiniAvatar(
-                    name: memberAvatarName(r.member, myUuid),
+                    name: r.removed ? '删' : memberAvatarName(r.member, myUuid),
                     slot: r.member?.colorSlot ?? 1,
                     size: 26,
                   ),
@@ -1491,7 +1491,7 @@ class _StatsPageState extends ConsumerState<StatsPage> {
                   SizedBox(
                     width: 44,
                     child: Text(
-                      memberDisplayName(r.member, myUuid),
+                      r.removed ? '已删除' : memberDisplayName(r.member, myUuid),
                       maxLines: 1,
                       overflow: TextOverflow.ellipsis,
                       style: TextStyle(
@@ -1529,7 +1529,7 @@ class _StatsPageState extends ConsumerState<StatsPage> {
                       Text(
                         statsMoney(valueOf(r)),
                         key: ValueKey(
-                          'stats-member-amount-${r.member?.id ?? 0}',
+                          'stats-member-amount-${r.removed ? 'removed' : r.member?.id ?? 0}',
                         ),
                         style: TextStyle(
                           fontSize: 12.5,

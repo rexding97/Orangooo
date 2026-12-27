@@ -4,10 +4,37 @@ import '../data/database/app_database.dart';
 import '../data/database/tables.dart';
 import 'ai_import_job.dart';
 
+const _closeGap = Duration(minutes: 2);
+
+/// 两个记账时间是不是同一会儿：相差不到 2 分钟，跨了午夜也算。
+/// 零点整的记录只有日期没有钟点，不能拿它和另一天比时间。
+bool isCloseInTime(DateTime a, DateTime b) {
+  if (a.difference(b).abs() >= _closeGap) return false;
+  if (_sameDay(a, b)) return true;
+  bool dateOnly(DateTime d) => d.hour == 0 && d.minute == 0 && d.second == 0;
+  return !dateOnly(a) && !dateOnly(b);
+}
+
+bool _sameDay(DateTime a, DateTime b) => a.year == b.year && a.month == b.month && a.day == b.day;
+
+/// 查时间相近的账单时，日期范围两头要多取这么多。
+DateTime duplicateSearchStart(DateTime time) {
+  final day = DateTime(time.year, time.month, time.day);
+  final early = time.subtract(_closeGap);
+  return early.isBefore(day) ? early : day;
+}
+
+/// 同上，不含这一刻。
+DateTime duplicateSearchEnd(DateTime time) {
+  final day = DateTime(time.year, time.month, time.day + 1);
+  final late = time.add(_closeGap);
+  return late.isAfter(day) ? late : day;
+}
+
 /// 在已有账单里找和草稿疑似重复的，最像的排前面，可能有好几笔。
 ///
 /// - 强匹配（默认不保存）：草稿里有图片已经挂在某笔未删除的账单上（同一张截图记过）；
-///   或者同类型、同金额、发生时间相差不到 2 分钟。
+///   或者同类型、同金额、发生时间相差不到 2 分钟（见 [isCloseInTime]）。
 /// - 弱匹配（只提醒）：同类型、同金额、同一天。
 ///
 /// [ignoreBillIds]：同一次识别里先存下的几笔，不算重复。
@@ -79,29 +106,28 @@ Future<List<AiDuplicateMatch>> findDuplicateBills(
     }
   }
 
-  // 2) 同类型同金额、同一天，时间近的排前面。
+  // 2) 同类型同金额、同一天或只隔着午夜一会儿，时间近的排前面。
   if (occurredAt == null) return [...found.values];
-  final dayStart = DateTime(occurredAt.year, occurredAt.month, occurredAt.day);
-  final dayEnd = DateTime(occurredAt.year, occurredAt.month, occurredAt.day + 1);
-  final sameDay =
+  final nearby =
       await (db.select(db.bills)..where(
             (b) =>
                 b.deletedAt.isNull() &
                 b.id.isNotIn(ignoreBillIds) &
                 b.type.equalsValue(type) &
                 b.amount.equals(amountCents) &
-                b.occurredAt.isBiggerOrEqualValue(dayStart) &
-                b.occurredAt.isSmallerThanValue(dayEnd),
+                b.occurredAt.isBiggerOrEqualValue(duplicateSearchStart(occurredAt)) &
+                b.occurredAt.isSmallerThanValue(duplicateSearchEnd(occurredAt)),
           ))
           .get();
   Duration gap(Bill b) => b.occurredAt
         .difference(occurredAt)
         .abs();
-  sameDay.sort((a, b) => gap(a).compareTo(gap(b)),
+  nearby.sort((a, b) => gap(a).compareTo(gap(b)),
   );
-  for (final b in sameDay) {
+  for (final b in nearby) {
     if (found.containsKey(b.id)) continue;
-    final close = gap(b) < const Duration(minutes: 2);
+    final close = isCloseInTime(b.occurredAt, occurredAt);
+    if (!close && !_sameDay(b.occurredAt, occurredAt)) continue;
     found[b.id] = await describe(b, strong: close, reason: close ? '金额和时间相同' : '当天金额相同');
   }
   return [...found.values];

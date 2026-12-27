@@ -1,7 +1,6 @@
 import 'dart:async';
 
 import 'package:flutter/widgets.dart';
-import 'package:material_ui/material_ui.dart' show DateUtils;
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 // ignore: depend_on_referenced_packages
 import 'package:flutter_riverpod/misc.dart' show Override;
@@ -86,7 +85,6 @@ class _LedgerScopeState extends State<LedgerScope> with WidgetsBindingObserver {
   late String _activeId;
   late String _currentId;
   String? _openNext;
-  DateTime _day = DateTime.now();
   late final _capture = BackgroundCapture(ledger: () => (id: _currentId, container: _containers[_currentId]!));
 
   @override
@@ -245,11 +243,8 @@ class _LedgerScopeState extends State<LedgerScope> with WidgetsBindingObserver {
         for (final b in backends) {
           if (b is! P2pBackend) b.onForeground();
         }
-        final now = DateTime.now();
-        if (!DateUtils.isSameDay(now, _day)) {
-          _day = now;
-          unawaited(manager.generateDue());
-        }
+        // 换了一天，或上次没补成功的账本。
+        unawaited(manager.generateDue(pendingOnly: true));
       case AppLifecycleState.paused || AppLifecycleState.hidden || AppLifecycleState.detached:
         widget.node.setForeground(false);
         for (final b in backends) {

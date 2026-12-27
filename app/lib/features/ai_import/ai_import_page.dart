@@ -222,6 +222,7 @@ class _AiImportPageState extends ConsumerState<AiImportPage> {
                 : AmountReview(check: d.amountCheck!, shots: d.amountShots, imagePaths: _paths),
             amountConfirmed: d.amountConfirmed,
             sentToAi: job.sent,
+            draftId: d.id,
           ),
           onCreated: (id) => savedId = id,
           onTrash: (ids) => trash = ids,

@@ -122,7 +122,7 @@ class CategoryRepository {
     String iconRef = 'other',
     int? colorSlot,
     int? sort,
-  }) async {
+  }) => db.transaction(() async {
     final trimmed = name.trim();
     if (trimmed.isEmpty) {
       throw ArgumentError.value(name, 'name', '分类名不能为空');
@@ -163,7 +163,7 @@ class CategoryRepository {
             deviceId: Value(db.deviceId),
           ),
         );
-  }
+  });
 
   Future<void> updateCategory({
     required int id,
@@ -173,7 +173,7 @@ class CategoryRepository {
     int? colorSlot,
     int? sort,
     bool? hidden,
-  }) async {
+  }) => db.transaction(() async {
     final current = await _getActive(id);
     if (current == null) {
       throw StateError('分类不存在或已删除');
@@ -210,11 +210,11 @@ class CategoryRepository {
         rev: Value(current.rev + 1),
       ),
     );
-  }
+  });
 
   /// 移动分类：二级分类可以移到其他一级下或升为一级，没有子分类的一级分类
   /// 也可以挂到其他一级下。同一级下不能重名，移到新位置后排到最后。
-  Future<void> moveCategory({required int id, required int? parentId}) async {
+  Future<void> moveCategory({required int id, required int? parentId}) => db.transaction(() async {
     final current = await _getActive(id);
     if (current == null) throw StateError('分类不存在或已删除');
     if (current.parentId == parentId) return;
@@ -243,18 +243,16 @@ class CategoryRepository {
       excludeId: id,
     );
     final now = DateTime.now();
-    await db.transaction(() async {
-      final sort = await _nextSort(current.ledgerId, current.kind, parentId);
-      await (db.update(db.categories)..where((c) => c.id.equals(id))).write(
-        CategoriesCompanion(
-          parentId: Value(parentId),
-          sort: Value(sort),
-          updatedAt: Value(now),
-          rev: Value(current.rev + 1),
-        ),
-      );
-    });
-  }
+    final sort = await _nextSort(current.ledgerId, current.kind, parentId);
+    await (db.update(db.categories)..where((c) => c.id.equals(id))).write(
+      CategoriesCompanion(
+        parentId: Value(parentId),
+        sort: Value(sort),
+        updatedAt: Value(now),
+        rev: Value(current.rev + 1),
+      ),
+    );
+  });
 
   /// 按用户拖拽后的完整顺序重写同一级分类的 `sort`。
   /// [orderedIds] 必须恰好包含同一级（同 kind、同 parentId）的全部未删除分类。
@@ -262,7 +260,7 @@ class CategoryRepository {
     required CategoryKind kind,
     int? parentId,
     required List<int> orderedIds,
-  }) async {
+  }) => db.transaction(() async {
     final query = db.select(db.categories)
       ..where((c) {
         Expression<bool> e = c.deletedAt.isNull() & c.kind.equalsValue(kind);
@@ -278,20 +276,18 @@ class CategoryRepository {
       throw ArgumentError('orderedIds 必须恰好包含当前同一级的全部未删除分类，且不能重复');
     }
     final now = DateTime.now();
-    await db.transaction(() async {
-      for (var i = 0; i < orderedIds.length; i++) {
-        final c = byId[orderedIds[i]]!;
-        await (db.update(db.categories)..where((t) => t.id.equals(c.id)))
-            .write(
-          CategoriesCompanion(
-            sort: Value(i),
-            updatedAt: Value(now),
-            rev: Value(c.rev + 1),
-          ),
-        );
-      }
-    });
-  }
+    for (var i = 0; i < orderedIds.length; i++) {
+      final c = byId[orderedIds[i]]!;
+      await (db.update(db.categories)..where((t) => t.id.equals(c.id)))
+          .write(
+        CategoriesCompanion(
+          sort: Value(i),
+          updatedAt: Value(now),
+          rev: Value(c.rev + 1),
+        ),
+      );
+    }
+  });
 
   Future<int> countBillsUsingCategory(int categoryId) async {
     final rows = await (db.select(db.bills)
@@ -304,7 +300,7 @@ class CategoryRepository {
 
   /// 删除没有子分类、没有账单引用的分类。有账单时请用
   /// [deleteCategoryWithMigration] 先迁移账单。
-  Future<void> softDeleteCategory(int id) async {
+  Future<void> softDeleteCategory(int id) => db.transaction(() async {
     final current = await _getActive(id);
     if (current == null) return;
     final children = await _activeChildren(id);
@@ -316,6 +312,8 @@ class CategoryRepository {
       throw StateError('仍有 $billCount 笔账单使用该分类，请先迁移账单');
     }
     final now = DateTime.now();
+    // 周期规则和 [deleteCategoryTree] 一样处理：没有迁移目标就改成未分类。
+    await _moveRules([id], null, now);
     await (db.update(db.categories)..where((c) => c.id.equals(id))).write(
       CategoriesCompanion(
         deletedAt: Value(now),
@@ -323,14 +321,14 @@ class CategoryRepository {
         rev: Value(current.rev + 1),
       ),
     );
-  }
+  });
 
   /// 删除分类并把它的账单全部迁移到 [targetCategoryId]（须为同一收支类型）。
   /// 返回迁移的账单数量。分类下还有子分类时拒绝删除。
   Future<int> deleteCategoryWithMigration({
     required int categoryId,
     required int targetCategoryId,
-  }) async {
+  }) => db.transaction(() async {
     if (categoryId == targetCategoryId) {
       throw ArgumentError('迁移目标不能是要删除的分类');
     }
@@ -351,28 +349,28 @@ class CategoryRepository {
           ))
         .get();
     final now = DateTime.now();
-    await db.transaction(() async {
-      for (final bill in bills) {
-        await (db.update(db.bills)..where((b) => b.id.equals(bill.id)))
-            .write(
-          BillsCompanion(
-            categoryId: Value(targetCategoryId),
-            updatedAt: Value(now),
-            rev: Value(bill.rev + 1),
-          ),
-        );
-      }
-      await (db.update(db.categories)..where((c) => c.id.equals(categoryId)))
+    for (final bill in bills) {
+      await (db.update(db.bills)..where((b) => b.id.equals(bill.id)))
           .write(
-        CategoriesCompanion(
-          deletedAt: Value(now),
+        BillsCompanion(
+          categoryId: Value(targetCategoryId),
           updatedAt: Value(now),
-          rev: Value(category.rev + 1),
+          rev: Value(bill.rev + 1),
         ),
       );
-    });
+    }
+    await _moveRules([categoryId], targetCategoryId, now);
+    await _moveBudgets([categoryId], target, now);
+    await (db.update(db.categories)..where((c) => c.id.equals(categoryId)))
+        .write(
+      CategoriesCompanion(
+        deletedAt: Value(now),
+        updatedAt: Value(now),
+        rev: Value(category.rev + 1),
+      ),
+    );
     return bills.length;
-  }
+  });
 
   /// 分类和它的二级分类下一共有多少笔账单。
   Future<int> countBillsInTree(int categoryId) async {
@@ -384,66 +382,100 @@ class CategoryRepository {
   }
 
   /// 删除分类（一级分类连同它的二级分类一起删）。
-  /// 下面有账单或周期规则时，全部迁到 [targetCategoryId]（必须同一收支类型、不在被删的这棵树里）；
+  /// 下面有账单或周期规则时，全部迁到 [targetCategoryId]（必须同一收支类型、不在被删的这棵树里），预算见 [_moveBudgets]；
   /// 没有账单时可以不给目标。返回迁移的账单数。
   Future<int> deleteCategoryTree({
     required int categoryId,
     int? targetCategoryId,
-  }) async {
+  }) => db.transaction(() async {
     final category = await _getActive(categoryId);
     if (category == null) throw StateError('分类不存在或已删除');
     final children = await _activeChildren(categoryId);
     final treeIds = [categoryId, for (final c in children) c.id];
+    Category? target;
     if (targetCategoryId != null) {
       if (treeIds.contains(targetCategoryId)) {
         throw ArgumentError('迁移目标不能是要删除的分类');
       }
-      final target = await _getActive(targetCategoryId);
+      target = await _getActive(targetCategoryId);
       if (target == null) throw StateError('迁移目标分类不存在或已删除');
       if (target.kind != category.kind) {
         throw ArgumentError('只能迁移到同一收支类型的分类');
       }
     }
     final now = DateTime.now();
-    return db.transaction(() async {
-      final bills = await (db.select(db.bills)
-            ..where((b) => b.categoryId.isIn(treeIds) & b.deletedAt.isNull()))
+    final bills = await (db.select(db.bills)
+          ..where((b) => b.categoryId.isIn(treeIds) & b.deletedAt.isNull()))
+        .get();
+    if (bills.isNotEmpty && targetCategoryId == null) {
+      throw StateError('还有 ${bills.length} 笔账单在这个分类下，请选择要迁移到的分类');
+    }
+    for (final bill in bills) {
+      await (db.update(db.bills)..where((b) => b.id.equals(bill.id))).write(
+        BillsCompanion(
+          categoryId: Value(targetCategoryId),
+          updatedAt: Value(now),
+          rev: Value(bill.rev + 1),
+        ),
+      );
+    }
+    await _moveRules(treeIds, targetCategoryId, now);
+    if (target != null) await _moveBudgets(treeIds, target, now);
+    for (final c in [...children, category]) {
+      await (db.update(db.categories)..where((t) => t.id.equals(c.id))).write(
+        CategoriesCompanion(
+          deletedAt: Value(now),
+          updatedAt: Value(now),
+          rev: Value(c.rev + 1),
+        ),
+      );
+    }
+    return bills.length;
+  });
+
+  /// 把指向 [fromIds] 的周期规则改到 [toId]（null 为未分类）。
+  Future<void> _moveRules(List<int> fromIds, int? toId, DateTime now) async {
+    final rules = await (db.select(db.recurringRules)
+          ..where((r) => r.categoryId.isIn(fromIds) & r.deletedAt.isNull()))
+        .get();
+    for (final rule in rules) {
+      await (db.update(db.recurringRules)..where((r) => r.id.equals(rule.id))).write(
+        RecurringRulesCompanion(
+          categoryId: Value(toId),
+          updatedAt: Value(now),
+          rev: Value(rule.rev + 1),
+        ),
+      );
+    }
+  }
+
+  /// 被删分类的预算跟着账单挪到 [target]。预算只设在一级分类上；
+  /// 目标是二级分类、或目标同一周期已经有预算时原样不动。
+  Future<void> _moveBudgets(List<int> fromIds, Category target, DateTime now) async {
+    if (target.parentId != null) return;
+    final rows = await (db.select(db.budgets)
+          ..where((b) => b.categoryId.isIn(fromIds) & b.deletedAt.isNull())
+          ..orderBy([(b) => OrderingTerm.asc(b.id)]))
+        .get();
+    for (final budget in rows) {
+      final taken = await (db.select(db.budgets)
+            ..where(
+              (b) =>
+                  b.ledgerId.equals(budget.ledgerId) &
+                  b.categoryId.equals(target.id) &
+                  b.period.equals(budget.period) &
+                  b.deletedAt.isNull(),
+            ))
           .get();
-      if (bills.isNotEmpty && targetCategoryId == null) {
-        throw StateError('还有 ${bills.length} 笔账单在这个分类下，请选择要迁移到的分类');
-      }
-      for (final bill in bills) {
-        await (db.update(db.bills)..where((b) => b.id.equals(bill.id))).write(
-          BillsCompanion(
-            categoryId: Value(targetCategoryId),
-            updatedAt: Value(now),
-            rev: Value(bill.rev + 1),
-          ),
-        );
-      }
-      final rules = await (db.select(db.recurringRules)
-            ..where((r) => r.categoryId.isIn(treeIds) & r.deletedAt.isNull()))
-          .get();
-      for (final rule in rules) {
-        await (db.update(db.recurringRules)..where((r) => r.id.equals(rule.id))).write(
-          RecurringRulesCompanion(
-            categoryId: Value(targetCategoryId),
-            updatedAt: Value(now),
-            rev: Value(rule.rev + 1),
-          ),
-        );
-      }
-      for (final c in [...children, category]) {
-        await (db.update(db.categories)..where((t) => t.id.equals(c.id))).write(
-          CategoriesCompanion(
-            deletedAt: Value(now),
-            updatedAt: Value(now),
-            rev: Value(c.rev + 1),
-          ),
-        );
-      }
-      return bills.length;
-    });
+      if (taken.isNotEmpty) continue;
+      await (db.update(db.budgets)..where((b) => b.id.equals(budget.id))).write(
+        BudgetsCompanion(
+          categoryId: Value(target.id),
+          updatedAt: Value(now),
+          rev: Value(budget.rev + 1),
+        ),
+      );
+    }
   }
 
   /// 按给定顺序写排序号（只改有变化的）；不要求包含全部同级分类。

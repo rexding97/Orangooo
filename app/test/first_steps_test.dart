@@ -212,9 +212,12 @@ void main() {
     await _settle(tester);
     expect(env.picker.calls, 1);
     await _settle(tester);
+    // 截图另存、识别都要读写文件，机器忙时不止几帧，等到请求发出、分类出现再往下走。
+    for (var i = 0; i < 40 && env.api.tokens.isEmpty; i++) {
+      await _settle(tester);
+    }
     expect(env.api.tokens, ['trial:${'ab' * 32}']);
     // 识别出一笔，直接进「记一笔」；选好分类存下，提示里说还剩几次。
-    // 截图另存、识别都要读写文件，等到分类出现再点。
     for (var i = 0; i < 40 && find.text('交通').evaluate().isEmpty; i++) {
       await _settle(tester);
     }

@@ -261,33 +261,39 @@ class _AddRefundPageState extends ConsumerState<AddRefundPage> {
       final refunds = ref.read(refundRepositoryProvider);
       final attachments = ref.read(attachmentRepositoryProvider);
       final mediaStore = ref.read(mediaStoreProvider);
+      final db = ref.read(appDatabaseProvider);
       final reason = _reasonCtrl.text.trim();
-      final int refundId;
-      if (_isEdit) {
-        refundId = widget.refundId!;
-        await refunds.updateRefund(
-          id: refundId,
-          amountCents: cents,
-          occurredAt: _occurredAt,
-          reason: reason,
+      // 新图片先存进图库，主记录和附件关联在同一个事务里：图片写失败时退款也回滚，重试不会多出一笔。
+      final imported = await importPickedImages(mediaStore, _images, kind: 'refund');
+      var refundId = 0;
+      await db.transaction(() async {
+        if (_isEdit) {
+          refundId = widget.refundId!;
+          await refunds.updateRefund(
+            id: refundId,
+            amountCents: cents,
+            occurredAt: _occurredAt,
+            reason: reason,
+          );
+        } else {
+          refundId = await refunds.addRefund(
+            billId: widget.billId,
+            amountCents: cents,
+            occurredAt: _occurredAt,
+            reason: reason,
+          );
+        }
+        await saveEditedImages(
+          attachments: attachments,
+          mediaStore: mediaStore,
+          ownerType: AttachmentOwnerType.refund,
+          ownerId: refundId,
+          originals: _originalAttachments,
+          images: _images,
+          kind: 'refund',
+          imported: imported,
         );
-      } else {
-        refundId = await refunds.addRefund(
-          billId: widget.billId,
-          amountCents: cents,
-          occurredAt: _occurredAt,
-          reason: reason,
-        );
-      }
-      await saveEditedImages(
-        attachments: attachments,
-        mediaStore: mediaStore,
-        ownerType: AttachmentOwnerType.refund,
-        ownerId: refundId,
-        originals: _originalAttachments,
-        images: _images,
-        kind: 'refund',
-      );
+      });
       if (!mounted) return;
       Navigator.of(context).pop(true);
     } on _RefundValidationError catch (e) {

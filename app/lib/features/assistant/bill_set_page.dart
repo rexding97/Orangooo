@@ -4,6 +4,7 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:go_router/go_router.dart';
 import 'package:material_ui/material_ui.dart';
 
+import '../../core/utils/dates.dart';
 import '../../ai/assistant_api.dart';
 import '../../ai/assistant_query_runner.dart';
 import '../../ai/bill_export.dart';
@@ -276,8 +277,8 @@ class _AssistantBillSetPageState extends ConsumerState<AssistantBillSetPage> {
     final members = ref.watch(membersProvider).value ?? const <Member>[];
     final fixed = _fixed;
     final arg = fixed != null
-        ? (start: DateTime(2000), end: DateTime(2101))
-        : (start: _range.start, end: _range.end.add(const Duration(days: 1)));
+        ? (start: DateTime(2000), end: DateTime(9999))
+        : (start: _range.start, end: nextDay(_range.end));
     final async = ref.watch(_rangeBillsProvider(arg));
     final matcher = AssistantBillMatcher(categories: categories, tags: tags, accounts: accounts);
     final items = [
@@ -498,7 +499,7 @@ class _AssistantBillPickPageState extends ConsumerState<AssistantBillPickPage> {
     final items = [
       for (final it
           in ref
-                  .watch(_rangeBillsProvider((start: DateTime(2000), end: DateTime(2101))))
+                  .watch(_rangeBillsProvider((start: DateTime(2000), end: DateTime(9999))))
                   .value ??
               const <BillListItem>[])
         if (wanted.contains(it.bill.id)) it,

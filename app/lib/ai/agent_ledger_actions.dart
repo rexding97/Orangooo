@@ -34,7 +34,7 @@ const Map<String, String> assistantStepHow = {
 const _switchDelay = Duration(milliseconds: 600);
 
 int _number(Object? raw, String what) =>
-    (raw is num ? raw.toInt() : int.tryParse('$raw')) ?? (throw AgentActionException('要给 $what'));
+    readAgentInt(raw) ?? (throw AgentActionException('$what 必须是整数'));
 
 LocalLedger _ledger(LedgerManager manager, Object? raw) {
   final name = '${raw ?? ''}'.trim();

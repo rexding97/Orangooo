@@ -136,23 +136,7 @@ class AssistantController extends Notifier<List<AssistantMessage>> {
         if (d.savedBillId == null && !d.discarded) await _checkDuplicate(d.draft);
       }
       for (final a in m.actions) {
-        if (a.status == AgentCardStatus.done && a.logId != null) {
-          final log = await executor.getLog(a.logId!);
-          if (log != null && log.status == 'done') a.undo = _decodeMap(log.undoJson);
-        } else if (a.status == AgentCardStatus.pending) {
-          // 还没确认的按现在的账单重新算一遍；已经对不上了就作废。
-          try {
-            a.preview = await executor.prepare(a.action);
-          } catch (e) {
-            a
-              ..status = AgentCardStatus.cancelled
-              ..resultText = '已失效：$e';
-          }
-        } else if (a.status == AgentCardStatus.executing) {
-          a
-            ..status = AgentCardStatus.failed
-            ..error = 'App 中途关闭了，请看看账单有没有改好';
-        }
+        await _reconcile(executor, m, a);
       }
     }
     if (_disposed) return;
@@ -163,6 +147,58 @@ class AssistantController extends Notifier<List<AssistantMessage>> {
         for (final s in m.sets) (int.tryParse(s.id.substring(1)) ?? 0) + 1,
     ].reduce((a, b) => a > b ? a : b);
     state = loaded;
+  }
+
+  /// 卡片可能没存上最后的结果：账本改没改以操作日志为准。
+  Future<void> _reconcile(AgentActionExecutor executor, AssistantMessage m, AssistantAction a) async {
+    final open = a.status == AgentCardStatus.pending || a.status == AgentCardStatus.executing;
+    if (!open && a.status != AgentCardStatus.done) return;
+    final log = !open && a.logId != null
+        ? await executor.getLog(a.logId!)
+        : await executor.findActionLog(messageId: m.logKey, actionId: a.action.id);
+    if (log?.status == 'undone') {
+      a
+        ..status = AgentCardStatus.undone
+        ..logId = log!.id
+        ..error = ''
+        ..resultText = '已撤销';
+      return;
+    }
+    if (log?.status == 'done') {
+      if (open) {
+        a
+          ..status = AgentCardStatus.done
+          ..logId = log!.id
+          ..error = ''
+          ..resultText = '这笔操作已经执行过了。';
+      }
+      a.undo = executor.undoOf(log!);
+      return;
+    }
+    if (!open) return;
+    // 和账本一起提交的动作，日志还是 pending 说明整个回滚了，可以重新确认。
+    final rolledBack = log != null && log.status == 'pending' && !executor.isUnfinished(log);
+    if (a.status == AgentCardStatus.executing && !rolledBack) {
+      a
+        ..status = AgentCardStatus.failed
+        ..error = 'App 中途关闭了，请看看账单有没有改好';
+      return;
+    }
+    if (log != null && executor.isUnfinished(log)) {
+      a
+        ..status = AgentCardStatus.failed
+        ..error = AgentActionExecutor.unfinishedText;
+      return;
+    }
+    // 还没确认的按现在的账单重新算一遍；已经对不上了就作废。
+    a.status = AgentCardStatus.pending;
+    try {
+      a.preview = await executor.prepare(a.action);
+    } catch (e) {
+      a
+        ..status = AgentCardStatus.cancelled
+        ..resultText = '已失效：$e';
+    }
   }
 
   /// 换账本、恢复备份会清掉本机数据，内存里的对话也要跟着清。
@@ -635,9 +671,8 @@ class AssistantController extends Notifier<List<AssistantMessage>> {
         final cards = <AssistantAction>[];
         final failures = <String>[];
         for (final raw in writes.take(3)) {
-          final action = _uniqueAction(raw, [...reply.actions, ...cards]);
           try {
-            final card = AssistantAction(await executor.prepare(action));
+            final card = AssistantAction(await _prepareUnique(executor, reply, raw, cards));
             if (stale()) return;
             // 前面有要确认的，后面的可能靠它，就一起等确认。
             if (card.preview.direct && cards.every((c) => c.status == AgentCardStatus.done)) {
@@ -645,12 +680,12 @@ class AssistantController extends Notifier<List<AssistantMessage>> {
               _touch();
               await _perform(reply, card);
               if (card.status == AgentCardStatus.failed) throw AgentActionException(card.error);
-              observations.add({'action': action.name, 'done': card.preview.summary, 'result': card.resultText});
+              observations.add({'action': raw.name, 'done': card.preview.summary, 'result': card.resultText});
             }
             cards.add(card);
           } on AgentActionException catch (e) {
             failures.add(e.message);
-            observations.add({'action': action.name, 'error': e.message});
+            observations.add({'action': raw.name, 'error': e.message});
           }
         }
         if (stale()) return;
@@ -921,14 +956,30 @@ class AssistantController extends Notifier<List<AssistantMessage>> {
   }
 
   /// 同一条回复里可能分几步做，每一步 AI 都从 act_1 编起。
-  static AgentAction _uniqueAction(AgentAction a, List<AssistantAction> used) {
+  static AgentAction _uniqueAction(AgentAction a, Set<String> used) {
     var id = a.id;
-    for (var n = 2; used.any((u) => u.action.id == id); n++) {
+    for (var n = 2; used.contains(id); n++) {
       id = '${a.id}_$n';
     }
     return id == a.id
         ? a
         : AgentAction(id: id, name: a.name, risk: a.risk, arguments: a.arguments, summary: a.summary);
+  }
+
+  /// 编号要避开这条回复里的卡片；卡片没存上、重试同一条消息时，日志里用过的也要避开。
+  Future<AgentPreparedAction> _prepareUnique(
+    AgentActionExecutor executor,
+    AssistantMessage reply,
+    AgentAction raw,
+    List<AssistantAction> cards,
+  ) async {
+    final used = {for (final a in [...reply.actions, ...cards]) a.action.id};
+    final action = _uniqueAction(raw, used);
+    final prep = await executor.prepare(action);
+    // 按归一化后的参数比，和日志里的一致。
+    final taken = await executor.takenActionIds(reply.logKey, prep.action);
+    if (!taken.contains(action.id)) return prep;
+    return executor.prepare(_uniqueAction(raw, {...used, ...taken}));
   }
 
   Future<void> _perform(AssistantMessage msg, AssistantAction card) async {
@@ -937,53 +988,23 @@ class AssistantController extends Notifier<List<AssistantMessage>> {
       ..error = '';
     _touch();
     final executor = _executor();
-    final argsHash = executor.argsHash(card.action);
     try {
-      final doneLog = await executor.findDoneLog(
-        messageId: msg.logKey,
-        actionId: card.action.id,
-        argsHash: argsHash,
-      );
-      if (doneLog != null) {
-        card
-          ..status = AgentCardStatus.done
-          ..logId = doneLog.id
-          ..undo = _decodeMap(doneLog.undoJson)
-          ..resultText = '这笔操作已经执行过了，没有重复修改。';
-        _touch();
-        return;
-      }
-      // 打开页面、立即同步这类没有改动内容，不记进「助手最近的修改」。
-      if (card.preview.canUndo || !card.preview.direct) {
-        card.logId = await executor.createLog(
-          messageId: msg.logKey,
-          action: card.action,
-          argsHash: argsHash,
-          previewJson: jsonEncode(card.preview.toPreviewJson()),
-        );
-      }
-      final exec = await executor.execute(card.preview);
-      if (card.logId case final id?) await executor.markLogDone(id, jsonEncode(exec.undo));
+      final run = await executor.executeLogged(card.preview, messageId: msg.logKey);
       card
         ..status = AgentCardStatus.done
-        ..undo = exec.undo
-        ..resultText = exec.cardSummary;
-      if (msg.text.endsWith(_importLater)) {
+        ..logId = run.logId
+        ..undo = run.undo
+        ..resultText = run.resultText;
+      if (!run.duplicate && msg.text.endsWith(_importLater)) {
         msg.text = msg.rawText = msg.text.substring(0, msg.text.length - _importLater.length);
       }
       _touch();
     } on AgentActionException catch (e) {
-      if (card.logId != null) {
-        await executor.markLogFailed(card.logId!, e.message);
-      }
       card
         ..status = AgentCardStatus.failed
         ..error = e.message;
       _touch();
     } catch (e) {
-      if (card.logId != null) {
-        await executor.markLogFailed(card.logId!, '$e');
-      }
       card
         ..status = AgentCardStatus.failed
         ..error = '执行失败：$e';
@@ -991,26 +1012,23 @@ class AssistantController extends Notifier<List<AssistantMessage>> {
     }
   }
 
-  /// 撤销已执行的写动作。
+  /// 撤销已执行的写动作。没撤成账本就没变，卡片还是「已完成」，只带上原因。
   Future<void> undoAction(int messageId, String actionId) async {
     final msg = byId(messageId);
     if (msg == null) return;
     final card = msg.actions.where((a) => a.action.id == actionId).firstOrNull;
     if (card == null || !card.canUndo) return;
-    final executor = _executor();
     try {
-      final result = await executor.undo(card.undo!);
-      if (card.logId != null) await executor.markLogUndone(card.logId!);
+      final result = await _executor().undoLogged(card.logId!);
       card
         ..status = AgentCardStatus.undone
+        ..error = ''
         ..resultText = result;
-      _touch();
     } catch (e) {
-      card
-        ..status = AgentCardStatus.failed
-        ..error = '撤销失败：$e';
-      _touch();
+      if (e is AgentUndoExpired) card.undo = null;
+      card.error = '撤销失败：$e';
     }
+    _touch();
   }
 
   /// 批量动作里只留 [keep] 这些账单，重新生成确认卡。
@@ -1109,14 +1127,29 @@ class AssistantController extends Notifier<List<AssistantMessage>> {
           .getDefaultLedger();
       final type = d.type == 'income' ? BillType.income : BillType.expense;
       final at = d.occurredAt ?? DateTime.now();
+      // 草稿编号先落盘，再记账。
+      await _saving;
+      final db = ref.read(appDatabaseProvider);
+      var asRefund = false;
       // 账单、周期、报销、退款要么都记上，要么都不记。
-      final id = await ref.read(appDatabaseProvider).transaction(() async {
+      final id = await db.transaction(() async {
+        // 记完没来得及写回对话就被关了的，不再记一遍。
+        final record = await draftRecord(db, d.id);
+        if (record.id case final id?) return id;
+        if (await draftRefundedBill(db, d.id) case final id?) {
+          asRefund = true;
+          return id;
+        }
+        for (final stale in record.staleRules) {
+          await ref.read(recurringRepositoryProvider).softDeleteRule(stale);
+        }
         final day = DateTime(at.year, at.month, at.day);
         final rule = item.recurring == null
             ? null
             : await ref
                   .read(recurringRepositoryProvider)
                   .createRule(
+                    uuid: record.ruleUuid,
                     ledgerId: ledger.id,
                     frequency: item.recurring!.frequency,
                     everyN: item.recurring!.everyN,
@@ -1151,7 +1184,7 @@ class AssistantController extends Notifier<List<AssistantMessage>> {
               memberId: d.memberId,
               tagIds: d.tagIds,
               // 这一笔就是第一期，编号按规则算，另一台手机生成时会合成同一笔。
-              uuid: rule == null ? null : recurringBillUuid(rule.uuid, occurrenceDateKey(day)),
+              uuid: rule == null ? record.uuid : recurringBillUuid(rule.uuid, occurrenceDateKey(day)),
               recurringRuleId: rule?.id,
               recurringOccurrence: rule == null ? null : occurrenceDateKey(day),
             );
@@ -1177,7 +1210,8 @@ class AssistantController extends Notifier<List<AssistantMessage>> {
         return id;
       });
       item.savedBillId = id;
-      await _recordDraft(id, d);
+      // 按退款记的，原账单不是照这条草稿填的。
+      if (!asRefund) await _recordDraft(id, d);
       return id;
     } finally {
       item.saving = false;

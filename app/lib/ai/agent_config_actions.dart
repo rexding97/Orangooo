@@ -399,7 +399,8 @@ extension AgentConfigActions on AgentActionExecutor {
     for (final entry in entries.reversed) {
       var ok = false;
       try {
-        ok = await _undoConfigEntry(db, entry);
+        // 单独一层：这一项撤到一半出错时只回滚它自己。
+        ok = await db.transaction(() => _undoConfigEntry(db, entry));
       } catch (_) {
         ok = false;
       }
@@ -705,7 +706,7 @@ Map<String, dynamic> _normalizeChange(Object? raw) {
         'emoji': ?emoji,
       };
     case 'account.color':
-      final color = map['color'] is num ? (map['color'] as num).toInt() : int.tryParse('${map['color']}');
+      final color = readAgentInt(map['color']);
       if (color == null || color < 1 || color > _accountColors) {
         throw const AgentActionException('账户颜色只能是 1 到 $_accountColors');
       }
@@ -720,9 +721,8 @@ Map<String, dynamic> _accountExtras(Map<String, dynamic> map) {
   final cents = map['initial_balance_cents'];
   return {
     if (cents != null)
-      'initial_balance_cents': cents is num
-          ? cents.toInt()
-          : int.tryParse('$cents') ?? (throw const AgentActionException('initial_balance_cents 必须是整数（分）')),
+      'initial_balance_cents': readAgentInt(cents) ??
+          (throw const AgentActionException('initial_balance_cents 必须是整数（分）')),
     if (map.containsKey('note')) 'note': '${map['note'] ?? ''}'.trim(),
     if (map.containsKey('member')) 'member': '${map['member'] ?? ''}'.trim(),
   };
@@ -801,7 +801,7 @@ BillType _parseBillType(Object? raw) {
 }
 
 int _requirePositiveInt(Object? raw, String what) {
-  final value = raw is num ? raw.toInt() : int.tryParse('${raw ?? ''}'.trim());
+  final value = readAgentInt(raw);
   if (value == null) throw AgentActionException('$what必须是整数');
   if (value <= 0) throw AgentActionException('$what必须大于 0');
   return value;
@@ -810,7 +810,7 @@ int _requirePositiveInt(Object? raw, String what) {
 int _parseEveryN(Object? raw) {
   final text = '${raw ?? ''}'.trim();
   if (text.isEmpty) return 1;
-  final value = raw is num ? raw.toInt() : int.tryParse(text);
+  final value = readAgentInt(raw);
   if (value == null) throw const AgentActionException('间隔必须是整数');
   if (value < 1) throw const AgentActionException('间隔至少为 1');
   return value;
@@ -1300,7 +1300,7 @@ Future<void> _applyConfigChange(
         if (target == null) throw AgentActionException('找不到账户「$targetName」');
       }
       final repo = AccountRepository(db);
-      final bills = await _billsUsingAccount(db, ledgerId, account);
+      final bills = await repo.billsUsingAccount(account);
       final rules = await repo.countRulesUsingAccount(account.id);
       if ((bills.isNotEmpty || rules > 0) && target == null) {
         final parts = <String>[
@@ -1836,6 +1836,10 @@ Future<bool> _undoConfigEntry(AppDatabase db, Map<String, dynamic> entry) async 
             ..where((r) => r.categoryId.equals(id) & r.deletedAt.isNull()))
           .get();
       if (rules.isNotEmpty) return false;
+      final budgets = await (db.select(db.budgets)
+            ..where((b) => b.categoryId.equals(id) & b.deletedAt.isNull()))
+          .get();
+      if (budgets.isNotEmpty) return false;
       if (await CategoryRepository(db).countBillsUsingCategory(id) > 0) return false;
       await CategoryRepository(db).softDeleteCategory(id);
       return true;
@@ -2131,18 +2135,6 @@ Account? _findAccount(List<Account> all, String raw) {
     if (a.name == name) return a;
   }
   return null;
-}
-
-Future<List<Bill>> _billsUsingAccount(AppDatabase db, int ledgerId, Account account) {
-  return (db.select(db.bills)
-        ..where(
-          (b) =>
-              b.ledgerId.equals(ledgerId) &
-              b.deletedAt.isNull() &
-              (b.accountId.equals(account.id) |
-                  (b.accountId.isNull() & b.account.equals(account.name))),
-        ))
-      .get();
 }
 
 Future<Set<int>> _billsWithTags(AppDatabase db, List<int> tagIds) async {

@@ -82,7 +82,7 @@ class AccountRepository {
     int initialBalanceCents = 0,
     int colorSlot = 0,
     int? sort,
-  }) async {
+  }) => db.transaction(() async {
     final trimmed = name.trim();
     if (trimmed.isEmpty) {
       throw ArgumentError.value(name, 'name', '账户名称不能为空');
@@ -107,7 +107,7 @@ class AccountRepository {
             deviceId: Value(db.deviceId),
           ),
         );
-  }
+  });
 
   /// 编辑账户。改名会级联更新关联账单和周期规则里的 `account` 文本快照。
   Future<void> updateAccount({
@@ -118,7 +118,7 @@ class AccountRepository {
     int? memberId,
     int initialBalanceCents = 0,
     int? colorSlot,
-  }) async {
+  }) => db.transaction(() async {
     final trimmed = name.trim();
     if (trimmed.isEmpty) {
       throw ArgumentError.value(name, 'name', '账户名称不能为空');
@@ -133,64 +133,46 @@ class AccountRepository {
       );
     }
     final now = DateTime.now();
-    await db.transaction(() async {
-      await (db.update(db.accounts)..where((a) => a.id.equals(id))).write(
-        AccountsCompanion(
-          name: Value(trimmed),
-          kind: Value(kind),
-          note: Value(note.trim()),
-          memberId: Value(memberId),
-          initialBalance: Value(initialBalanceCents),
-          colorSlot: colorSlot == null ? const Value.absent() : Value(colorSlot),
+    await (db.update(db.accounts)..where((a) => a.id.equals(id))).write(
+      AccountsCompanion(
+        name: Value(trimmed),
+        kind: Value(kind),
+        note: Value(note.trim()),
+        memberId: Value(memberId),
+        initialBalance: Value(initialBalanceCents),
+        colorSlot: colorSlot == null ? const Value.absent() : Value(colorSlot),
+        updatedAt: Value(now),
+        rev: Value(current.rev + 1),
+      ),
+    );
+    if (trimmed == current.name) return;
+    // 按改名前的账户找，只记了旧名字的账也一起改。
+    final bills = await billsUsingAccount(current);
+    for (final bill in bills) {
+      await (db.update(db.bills)..where((b) => b.id.equals(bill.id))).write(
+        BillsCompanion(
+          account: Value(trimmed),
+          accountId: Value(id),
           updatedAt: Value(now),
-          rev: Value(current.rev + 1),
+          rev: Value(bill.rev + 1),
         ),
       );
-      if (trimmed == current.name) return;
-      final oldName = current.name;
-      final bills = await (db.select(db.bills)
-            ..where(
-              (b) =>
-                  b.ledgerId.equals(current.ledgerId) &
-                  b.deletedAt.isNull() &
-                  (b.accountId.equals(id) |
-                      (b.accountId.isNull() & b.account.equals(oldName))),
-            ))
-          .get();
-      for (final bill in bills) {
-        await (db.update(db.bills)..where((b) => b.id.equals(bill.id))).write(
-          BillsCompanion(
-            account: Value(trimmed),
-            accountId: Value(id),
-            updatedAt: Value(now),
-            rev: Value(bill.rev + 1),
-          ),
-        );
-      }
-      final rules = await (db.select(db.recurringRules)
-            ..where(
-              (r) =>
-                  r.ledgerId.equals(current.ledgerId) &
-                  r.deletedAt.isNull() &
-                  (r.accountId.equals(id) |
-                      (r.accountId.isNull() & r.account.equals(oldName))),
-            ))
-          .get();
-      for (final rule in rules) {
-        await (db.update(db.recurringRules)..where((r) => r.id.equals(rule.id)))
-            .write(
-          RecurringRulesCompanion(
-            account: Value(trimmed),
-            accountId: Value(id),
-            updatedAt: Value(now),
-            rev: Value(rule.rev + 1),
-          ),
-        );
-      }
-    });
-  }
+    }
+    final rules = await rulesUsingAccount(current);
+    for (final rule in rules) {
+      await (db.update(db.recurringRules)..where((r) => r.id.equals(rule.id)))
+          .write(
+        RecurringRulesCompanion(
+          account: Value(trimmed),
+          accountId: Value(id),
+          updatedAt: Value(now),
+          rev: Value(rule.rev + 1),
+        ),
+      );
+    }
+  });
 
-  Future<void> setArchived(int id, bool archived) async {
+  Future<void> setArchived(int id, bool archived) => db.transaction(() async {
     final current = await getAccount(id);
     if (current == null) throw StateError('账户不存在或已删除');
     if (current.archived == archived) return;
@@ -201,40 +183,55 @@ class AccountRepository {
         rev: Value(current.rev + 1),
       ),
     );
-  }
+  });
 
-  Future<int> countBillsUsingAccount(int id) async {
-    final account = await getAccount(id);
-    if (account == null) return 0;
+  /// 算在这个账户名下的账单：关联了它，或是只记了名字的旧账。
+  /// 名字两端的空白不计，和账单按账户筛选的口径一致。
+  Future<List<Bill>> billsUsingAccount(Account account) async {
     final rows = await (db.select(db.bills)
           ..where(
             (b) =>
                 b.ledgerId.equals(account.ledgerId) &
                 b.deletedAt.isNull() &
-                (b.accountId.equals(id) |
-                    (b.accountId.isNull() & b.account.equals(account.name))),
+                (b.accountId.equals(account.id) | b.accountId.isNull()),
           ))
         .get();
-    return rows.length;
+    return [
+      for (final b in rows)
+        if (b.accountId == account.id || b.account.trim() == account.name) b,
+    ];
   }
 
-  Future<int> countRulesUsingAccount(int id) async {
-    final account = await getAccount(id);
-    if (account == null) return 0;
+  /// 同 [billsUsingAccount]，周期规则。
+  Future<List<RecurringRule>> rulesUsingAccount(Account account) async {
     final rows = await (db.select(db.recurringRules)
           ..where(
             (r) =>
                 r.ledgerId.equals(account.ledgerId) &
                 r.deletedAt.isNull() &
-                (r.accountId.equals(id) |
-                    (r.accountId.isNull() & r.account.equals(account.name))),
+                (r.accountId.equals(account.id) | r.accountId.isNull()),
           ))
         .get();
-    return rows.length;
+    return [
+      for (final r in rows)
+        if (r.accountId == account.id || r.account.trim() == account.name) r,
+    ];
+  }
+
+  Future<int> countBillsUsingAccount(int id) async {
+    final account = await getAccount(id);
+    if (account == null) return 0;
+    return (await billsUsingAccount(account)).length;
+  }
+
+  Future<int> countRulesUsingAccount(int id) async {
+    final account = await getAccount(id);
+    if (account == null) return 0;
+    return (await rulesUsingAccount(account)).length;
   }
 
   /// 删除账户。有账单或周期规则引用时拒绝，请先迁移或改为停用。
-  Future<void> deleteAccount(int id) async {
+  Future<void> deleteAccount(int id) => db.transaction(() async {
     final current = await getAccount(id);
     if (current == null) return;
     final billCount = await countBillsUsingAccount(id);
@@ -254,10 +251,10 @@ class AccountRepository {
         rev: Value(current.rev + 1),
       ),
     );
-  }
+  });
 
   /// 把 [fromId] 名下的账单和周期规则迁移到 [toId]，返回迁移的账单数。
-  Future<int> migrateAccount({required int fromId, required int toId}) async {
+  Future<int> migrateAccount({required int fromId, required int toId}) => db.transaction(() async {
     if (fromId == toId) throw ArgumentError('迁移目标不能是同一个账户');
     final from = await getAccount(fromId);
     if (from == null) throw StateError('原账户不存在或已删除');
@@ -265,54 +262,35 @@ class AccountRepository {
     if (to == null) throw StateError('目标账户不存在或已删除');
     final now = DateTime.now();
     var movedBills = 0;
-    await db.transaction(() async {
-      final oldName = from.name;
-      final bills = await (db.select(db.bills)
-            ..where(
-              (b) =>
-                  b.ledgerId.equals(from.ledgerId) &
-                  b.deletedAt.isNull() &
-                  (b.accountId.equals(fromId) |
-                      (b.accountId.isNull() & b.account.equals(oldName))),
-            ))
-          .get();
-      for (final bill in bills) {
-        await (db.update(db.bills)..where((b) => b.id.equals(bill.id))).write(
-          BillsCompanion(
-            accountId: Value(toId),
-            account: Value(to.name),
-            updatedAt: Value(now),
-            rev: Value(bill.rev + 1),
-          ),
-        );
-        movedBills++;
-      }
-      final rules = await (db.select(db.recurringRules)
-            ..where(
-              (r) =>
-                  r.ledgerId.equals(from.ledgerId) &
-                  r.deletedAt.isNull() &
-                  (r.accountId.equals(fromId) |
-                      (r.accountId.isNull() & r.account.equals(oldName))),
-            ))
-          .get();
-      for (final rule in rules) {
-        await (db.update(db.recurringRules)..where((r) => r.id.equals(rule.id)))
-            .write(
-          RecurringRulesCompanion(
-            accountId: Value(toId),
-            account: Value(to.name),
-            updatedAt: Value(now),
-            rev: Value(rule.rev + 1),
-          ),
-        );
-      }
-    });
+    final bills = await billsUsingAccount(from);
+    for (final bill in bills) {
+      await (db.update(db.bills)..where((b) => b.id.equals(bill.id))).write(
+        BillsCompanion(
+          accountId: Value(toId),
+          account: Value(to.name),
+          updatedAt: Value(now),
+          rev: Value(bill.rev + 1),
+        ),
+      );
+      movedBills++;
+    }
+    final rules = await rulesUsingAccount(from);
+    for (final rule in rules) {
+      await (db.update(db.recurringRules)..where((r) => r.id.equals(rule.id)))
+          .write(
+        RecurringRulesCompanion(
+          accountId: Value(toId),
+          account: Value(to.name),
+          updatedAt: Value(now),
+          rev: Value(rule.rev + 1),
+        ),
+      );
+    }
     return movedBills;
-  }
+  });
 
   /// 按用户拖拽后的顺序重写未停用账户的 `sort`。
-  Future<void> reorderAccounts(List<int> orderedIds) async {
+  Future<void> reorderAccounts(List<int> orderedIds) => db.transaction(() async {
     final current = await getAccounts(includeArchived: false);
     final byId = {for (final a in current) a.id: a};
     if (orderedIds.length != current.length ||
@@ -321,17 +299,15 @@ class AccountRepository {
       throw ArgumentError('orderedIds 必须恰好包含全部未停用的账户，且不能重复');
     }
     final now = DateTime.now();
-    await db.transaction(() async {
-      for (var i = 0; i < orderedIds.length; i++) {
-        final account = byId[orderedIds[i]]!;
-        await (db.update(db.accounts)..where((a) => a.id.equals(account.id))).write(
-          AccountsCompanion(
-            sort: Value(i),
-            updatedAt: Value(now),
-            rev: Value(account.rev + 1),
-          ),
-        );
-      }
-    });
-  }
+    for (var i = 0; i < orderedIds.length; i++) {
+      final account = byId[orderedIds[i]]!;
+      await (db.update(db.accounts)..where((a) => a.id.equals(account.id))).write(
+        AccountsCompanion(
+          sort: Value(i),
+          updatedAt: Value(now),
+          rev: Value(account.rev + 1),
+        ),
+      );
+    }
+  });
 }

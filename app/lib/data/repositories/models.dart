@@ -43,6 +43,13 @@ RefundStatus refundStatusFor({
   return RefundStatus.over;
 }
 
+/// 退款和已报销超出账单金额的部分（分）。大于 0 就是「待核对」；现算，不落库。
+int overAmountCents(Bill bill, int refundedCents, int reimbursedCents) {
+  if (bill.type == BillType.transfer) return 0;
+  final over = refundedCents + reimbursedCents - bill.amount;
+  return over > 0 ? over : 0;
+}
+
 /// 主页列表用的账单模型：账单 + 展示所需关联数据 + 净额。
 class BillListItem {
   const BillListItem({
@@ -76,6 +83,7 @@ class BillListItem {
   bool get hasReimbursement => bill.reimburseStatus == ReimburseStatus.done;
   bool get isReimbursePending => bill.reimburseStatus == ReimburseStatus.pending;
   bool get hasDeductions => hasRefund || hasReimbursement;
+  int get overCents => overAmountCents(bill, refundedCents, reimbursedCents);
 
   /// 优惠金额（分）；没有优惠时为 0。
   int get discountCents => bill.discountAmount > 0 ? bill.discountAmount : 0;
@@ -136,6 +144,7 @@ class BillDetail {
   bool get hasReimbursement => bill.reimburseStatus == ReimburseStatus.done;
   bool get isReimbursePending => bill.reimburseStatus == ReimburseStatus.pending;
   bool get hasDeductions => hasRefund || hasReimbursement;
+  int get overCents => overAmountCents(bill, refundedCents, reimbursedCents);
 
   int get discountCents => bill.discountAmount > 0 ? bill.discountAmount : 0;
   bool get hasDiscount => discountCents > 0;
@@ -161,6 +170,7 @@ class MonthSummary {
     required this.billCount,
     this.reimbursedCents = 0,
     this.discountCents = 0,
+    this.overCents = 0,
   });
 
   static const empty = MonthSummary(
@@ -185,6 +195,9 @@ class MonthSummary {
   /// 本期优惠总额（原价 − 实付），来自带优惠的账单。
   final int discountCents;
 
+  /// 本期超出账单金额、没有从净额里扣掉的退款和报销（待核对）。
+  final int overCents;
+
   int get balanceCents => incomeCents - expenseNetCents;
 }
 
@@ -195,11 +208,13 @@ MonthSummary summarizeBillItems(Iterable<BillListItem> items) {
   var refunded = 0;
   var reimbursed = 0;
   var discount = 0;
+  var over = 0;
   var count = 0;
   for (final item in items) {
     count++;
     reimbursed += item.reimbursedCents;
     discount += item.discountCents;
+    over += item.overCents;
     switch (item.bill.type) {
       case BillType.expense:
         expenseNet += item.netAmountCents;
@@ -218,5 +233,6 @@ MonthSummary summarizeBillItems(Iterable<BillListItem> items) {
     billCount: count,
     reimbursedCents: reimbursed,
     discountCents: discount,
+    overCents: over,
   );
 }

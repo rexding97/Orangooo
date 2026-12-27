@@ -719,7 +719,7 @@ class _StatsPageState extends ConsumerState<StatsPage> {
                   color: sum.balanceCents < 0 ? c.dangerInk : c.pInk,
                   footer: Text(
                     sum.refundedCents + sum.reimbursedCents > 0
-                        ? '已扣退款/报销 ${statsMoneyShort(sum.refundedCents + sum.reimbursedCents)}'
+                        ? '已扣退款/报销 ${statsMoneyShort(sum.refundedCents + sum.reimbursedCents - sum.overCents)}'
                         : '共 ${sum.billCount} 笔',
                     maxLines: 1,
                     overflow: TextOverflow.ellipsis,

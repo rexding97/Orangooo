@@ -256,7 +256,8 @@ class BillRepository {
       if (amount <= 0) {
         throw ArgumentError.value(amount, 'reimbursedCents', '报销金额必须大于 0');
       }
-      if (amount > current.amount - refunded) {
+      // 只拦报得比原来多的：同步留下的超额账单要能改低报销、改报销备注。
+      if (amount > current.amount - refunded && amount > _reimbursedOf(current)) {
         throw ArgumentError.value(
           amount,
           'reimbursedCents',
@@ -953,6 +954,25 @@ class BillRepository {
 
   /// 整本账，搜索页和选原账单时一次读好，再用 [filterBills] 边输边找。
   Future<List<BillListItem>> getAllItems() async => _buildItems(await getBills());
+
+  /// 退款加报销超过账单金额、等着核对的账单（不限月份，转账不算），新的在前。
+  /// 在 SQL 里筛出来，不把全部账单读进内存。
+  Future<List<BillListItem>> getOverBills() async {
+    final rows = await db.customSelect(
+      'SELECT b.id FROM bills b '
+      'LEFT JOIN refunds r ON r.bill_id = b.id AND r.deleted_at IS NULL '
+      'WHERE b.deleted_at IS NULL AND b.type <> ? '
+      'GROUP BY b.id '
+      'HAVING COALESCE(SUM(r.amount), 0) '
+      '+ CASE WHEN b.reimburse_status = ? THEN b.reimbursed_amount ELSE 0 END > b.amount',
+      variables: [Variable(BillType.transfer.name), Variable(ReimburseStatus.done.name)],
+    ).get();
+    final bills = [...await _activeBills([for (final row in rows) row.read<int>('id')])];
+    bills.sort((a, b) => b.occurredAt.compareTo(a.occurredAt));
+    return _buildItems(bills);
+  }
+
+  Stream<List<BillListItem>> watchOverBills() => watchWithTableUpdates(db, getOverBills);
 
   Stream<List<BillListItem>> watchAllItems() => watchWithTableUpdates(db, getAllItems);
 

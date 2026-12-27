@@ -1335,15 +1335,17 @@ class AgentActionExecutor {
     var amount = 0;
     if (status == ReimburseStatus.done) {
       final raw = args['reimbursed_amount_cents'];
+      final old = bill.reimburseStatus == ReimburseStatus.done ? bill.reimbursedAmount : 0;
       if (raw == null) {
-        amount = max;
+        // 超额账单上只改备注时不动已报销的金额。
+        amount = old > max && old > 0 ? old : max;
       } else {
         final parsed = readAgentInt(raw);
         if (parsed == null) throw const AgentActionException('报销金额（分）必须是整数');
         amount = parsed;
       }
       if (amount <= 0) throw const AgentActionException('报销金额必须大于 0');
-      if (amount > max) {
+      if (amount > max && amount > old) {
         throw AgentActionException(
           '报销金额不能超过账单扣掉退款后的金额 ${formatCents(max, withSymbol: true)}',
         );

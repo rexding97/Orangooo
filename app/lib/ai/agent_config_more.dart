@@ -116,7 +116,13 @@ Future<void> _applyMore(
       final saved = (await SavingsRepository(db).getGoalDetails()).firstWhere((g) => g.goal.id == goal.id).savedCents;
       final deposit = doName == 'savings.deposit';
       final cents = change['amount_cents'] as int;
-      if (!deposit && cents > saved) throw AgentActionException('「${goal.name}」最多能取出 ${_yuan(saved)}');
+      if (!deposit && cents > saved) {
+        throw AgentActionException(
+          saved > 0
+              ? '「${goal.name}」最多能取出 ${_yuan(saved)}'
+              : '「${goal.name}」已经没有可取的了${saved < 0 ? '，取出的比存入的多 ${_yuan(-saved)}，待核对' : ''}',
+        );
+      }
       final next = deposit ? saved + cents : saved - cents;
       final id = await SavingsRepository(db).addEntry(
         goalId: goal.id,

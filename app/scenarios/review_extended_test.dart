@@ -79,7 +79,6 @@ void main() {
     await peer.settle(devices);
     final before = await devices.first.snapshot();
     await peer.settle(devices.reversed.toList());
-    final unsafe = <String>[];
     for (final d in devices) {
       expect(await d.snapshot(), before);
       final rows = await d.db.select(d.db.refunds).get();
@@ -90,9 +89,12 @@ void main() {
       debugPrint(
         'Y12 ${d.name} rows=${rows.length} refund=$total conflicts=${conflicts.length}',
       );
-      if (total > 10000 && conflicts.isEmpty) unsafe.add(d.name);
+      // 2026-12-27 用户定的规则：不要求冲突记录。六条退款都保留，超额按 0 计并标「待核对」。
+      expect(rows.where((r) => r.deletedAt == null), hasLength(6));
+      final over = await BillRepository(d.db).getOverBills();
+      expect(over.single.overCents, 2000);
+      expect(over.single.netAmountCents, 0);
     }
-    expect(unsafe, isEmpty);
   });
   test('Y14 旧库迁移建索引失败后移除障碍并重开', () async {
     final file = File('test/fixtures/ledger_v2.sqlite')
@@ -210,6 +212,9 @@ void main() {
       final items = await BillRepository(d.db)
           .getMonthSummary(start: DateTime(2026, 12), end: DateTime(2027));
       nets.add(items.expenseNetCents);
+      // 2026-12-27 用户定的规则：超额按 0 计并标「待核对」，每端都查得出差额。
+      final over = await BillRepository(d.db).getOverBills();
+      expect(over.single.overCents, 2000);
     }
     debugPrint('Y12 monthly net cents: $nets');
     expect(nets.toSet(), hasLength(1));

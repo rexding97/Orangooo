@@ -155,7 +155,7 @@ class KindBreakdown {
   /// 每天（月模式）/ 每月（年模式）的净额。
   final List<int> buckets;
 
-  /// 用于占比的分母：只算正数金额（超额退款的分类不参与占比）。
+  /// 用于占比的分母：只算正数金额（扣完是 0 的分类不参与占比）。
   int get positiveTotal =>
       categories.fold(0, (sum, c) => sum + (c.cents > 0 ? c.cents : 0));
 

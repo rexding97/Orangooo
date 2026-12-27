@@ -2,11 +2,15 @@
 
 /// 净额 = 原金额 − 累计退款 − 已报销金额。
 /// 支出与收入使用同一公式；报销只在状态为「已报销」时扣减。
+/// 最低为 0：多端合并可能让扣减超过原金额，超出部分另行标「待核对」，不冲抵别的账单。
 int computeNetAmountCents({
   required int amountCents,
   required int refundedCents,
   int reimbursedCents = 0,
-}) => amountCents - refundedCents - reimbursedCents;
+}) {
+  final net = amountCents - refundedCents - reimbursedCents;
+  return net < 0 ? 0 : net;
+}
 
 /// 把“分”格式化为两位小数金额。
 ///

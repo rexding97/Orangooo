@@ -233,6 +233,10 @@ extension AgentConfigActions on AgentActionExecutor {
           'name': d.goal.name,
           'target_cents': d.goal.targetAmount,
           'saved_cents': d.savedCents,
+          if (d.overdrawnCents > 0) ...{
+            'overdrawn_cents': d.overdrawnCents,
+            'needs_check': '待核对：取出的比存入的多',
+          },
           if (d.goal.deadline != null)
             'deadline': occurrenceDateKey(dateOnly(d.goal.deadline!)),
           if (d.goal.note.isNotEmpty) 'note': d.goal.note,

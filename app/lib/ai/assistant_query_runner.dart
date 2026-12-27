@@ -287,6 +287,10 @@ Future<AssistantQueryResult> runAssistantQuery(
             'account': matcher.accountName(it.bill),
           if (it.tags.isNotEmpty) 'tags': [for (final t in it.tags) t.name],
           if (it.refundedCents > 0) 'refunded': _yuan(it.refundedCents),
+          if (it.overCents > 0) ...{
+            'over': _yuan(it.overCents),
+            'needs_check': '待核对',
+          },
         },
     ];
 

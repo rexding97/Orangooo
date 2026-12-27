@@ -116,7 +116,10 @@ class RefundRepository {
       throw StateError('退款记录不存在或已删除');
     }
     final max = await refundableCents(current.billId, excludeRefundId: id);
-    if (amountCents > max) throw RefundLimitError(max);
+    // 只拦改高后超额的：同步留下的超额账单要能改低退款、改备注和日期。
+    if (amountCents > max && amountCents > current.amount) {
+      throw RefundLimitError(max > current.amount ? max : current.amount);
+    }
     final now = DateTime.now();
     await (db.update(db.refunds)..where((r) => r.id.equals(id))).write(
       RefundsCompanion(

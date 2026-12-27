@@ -61,9 +61,9 @@ class BillCard extends ConsumerWidget {
     final abs = formatCents(net.abs(), withSymbol: true);
     switch (item.bill.type) {
       case BillType.expense:
-        return net >= 0 ? '-$abs' : '+$abs';
+        return net == 0 ? abs : '-$abs';
       case BillType.income:
-        return '+$abs';
+        return net == 0 ? abs : '+$abs';
       case BillType.transfer:
         return abs;
     }
@@ -383,8 +383,11 @@ class BillCard extends ConsumerWidget {
                           '已退 ${formatCents(item.refundedCents, withSymbol: true)}',
                           background: c.primarySoft,
                         ),
-                        CandyTag(_refundLabel, background: c.c2Tint),
+                        // 超额的标「待核对」，不再标退款进度。
+                        if (item.overCents == 0) CandyTag(_refundLabel, background: c.c2Tint),
                       ],
+                      if (item.overCents > 0)
+                        CandyTag('待核对', background: c.warningTint, foreground: c.warningInk),
                     ],
                   ),
                 ],

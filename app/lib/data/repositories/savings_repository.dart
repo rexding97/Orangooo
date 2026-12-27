@@ -25,6 +25,9 @@ class SavingsGoalDetail {
 
   int get targetCents => goal.targetAmount;
   int get remainingCents => targetCents - savedCents;
+
+  /// 取出比存入多出的金额（分）。多端各自取款合并后会出现，大于 0 就是「待核对」。
+  int get overdrawnCents => savedCents < 0 ? -savedCents : 0;
   double get progress {
     if (targetCents <= 0) return 0;
     return (savedCents / targetCents).clamp(0.0, 1.0);
@@ -91,6 +94,13 @@ class SavingsRepository {
 
   Stream<List<SavingsGoalDetail>> watchGoalDetails() =>
       watchWithTableUpdates(db, getGoalDetails);
+
+  /// 余额为负、等着核对的目标。
+  Future<List<SavingsGoalDetail>> getOverdrawnGoals() async =>
+      [for (final g in await getGoalDetails()) if (g.overdrawnCents > 0) g];
+
+  Stream<List<SavingsGoalDetail>> watchOverdrawnGoals() =>
+      watchWithTableUpdates(db, getOverdrawnGoals);
 
   Future<int> createGoal({
     required int ledgerId,

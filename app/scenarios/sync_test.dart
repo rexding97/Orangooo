@@ -103,6 +103,9 @@ void main() {
       final items = await BillRepository(d.db)
           .getMonthSummary(start: DateTime(2026, 12), end: DateTime(2027));
       nets.add(items.expenseNetCents);
+      // 2026-12-27 用户定的规则：两笔退款都保留，超额按 0 计并标「待核对」，每端都查得出差额。
+      final over = await BillRepository(d.db).getOverBills();
+      expect(over.single.overCents, 2000);
     }
     debugPrint('A02 monthly net cents: $nets');
     expect(nets.first, nets.last);

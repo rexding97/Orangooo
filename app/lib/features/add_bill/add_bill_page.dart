@@ -1573,10 +1573,12 @@ class _AddBillPageState extends ConsumerState<AddBillPage> {
           '这笔已经退款 ${formatCents(refundedSoFar, withSymbol: true)}，金额不能比它少',
         );
       }
+      final oldReimbursed = saved?.reimburseStatus == ReimburseStatus.done ? saved!.reimbursedAmount : 0;
       if (_reimburseStatus == ReimburseStatus.done && (lowered || reimbursementTouched)) {
         final eff = _reimburseCents > 0 ? _reimburseCents : cents - refundedSoFar;
         if (eff <= 0) throw _ValidationError('请填写报销金额');
-        if (eff > cents - refundedSoFar) {
+        // 已经超额的账单，报销改低、只改备注照样能存。
+        if (eff > cents - refundedSoFar && (lowered || eff > oldReimbursed)) {
           throw _ValidationError(
             refundedSoFar > 0
                 ? '报销金额不能超过账单金额扣掉退款后的 ${formatCents(cents - refundedSoFar, withSymbol: true)}'
@@ -1837,6 +1839,8 @@ class _AddBillPageState extends ConsumerState<AddBillPage> {
       Navigator.of(context).pop(true);
     } on _ValidationError catch (e) {
       if (mounted) showAppSnack(context, e.message);
+    } on ArgumentError catch (e) {
+      if (mounted) showAppSnack(context, '保存失败：${e.message}');
     } on BillAmountLimitError catch (e) {
       // 打开页面之后又有了新的退款或报销。
       if (mounted) showAppSnack(context, e.message);

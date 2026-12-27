@@ -250,12 +250,14 @@ class _AddRefundPageState extends ConsumerState<AddRefundPage> {
       if (detail == null) throw _RefundValidationError('原账单不存在或已删除');
       final remaining =
           detail.bill.amount - detail.refundedCents - detail.reimbursedCents + _originalAmount;
-      if (remaining <= 0) {
+      // 已经超额的账单，改退款时保持原金额或改低都可以。
+      final limit = remaining > _originalAmount ? remaining : _originalAmount;
+      if (limit <= 0) {
         throw _RefundValidationError('这笔账单已经退完（或报销完）了，不能再加退款');
       }
-      if (cents > remaining) {
+      if (cents > limit) {
         throw _RefundValidationError(
-          '退款不能超过可退金额 ${formatCents(remaining, withSymbol: true)}',
+          '退款不能超过可退金额 ${formatCents(limit, withSymbol: true)}',
         );
       }
       final refunds = ref.read(refundRepositoryProvider);
@@ -411,7 +413,7 @@ class _AddRefundPageState extends ConsumerState<AddRefundPage> {
                               children: [
                                 Text('可退', style: TextStyle(fontSize: 9, fontWeight: FontWeight.w700, color: c.text2)),
                                 Text(
-                                  formatCents(remaining, withSymbol: true),
+                                  formatCents(remaining < 0 ? 0 : remaining, withSymbol: true),
                                   style: TextStyle(fontSize: 13, fontWeight: FontWeight.w800, color: c.pInk),
                                 ),
                               ],

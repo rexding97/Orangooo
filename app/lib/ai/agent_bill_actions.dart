@@ -57,6 +57,10 @@ extension AgentBillActions on AgentActionExecutor {
           'discount_cents': b.discountAmount,
         },
         'net_cents': d.netAmountCents,
+        if (d.overCents > 0) ...{
+          'over_cents': d.overCents,
+          'needs_check': '待核对：退款和报销超过原金额，这笔按 0 计入',
+        },
         'time': _time(b.occurredAt),
         if (d.category != null) 'category': [?parent?.name, d.category!.name].join('/'),
         'account': account?.name ?? b.account,
@@ -108,7 +112,10 @@ extension AgentBillActions on AgentActionExecutor {
     final reason = args['reason'] == null ? old.reason : '${args['reason']}'.trim();
     if (amount <= 0) throw const AgentActionException('退款金额必须大于 0');
     final max = await RefundRepository(db).refundableCents(bill.bill.id, excludeRefundId: old.id);
-    if (amount > max) throw AgentActionException('退款金额超过可退上限 ${_money(max)}');
+    // 和仓储的规则一致：超额账单上改低、只改时间或原因可以。
+    if (amount > max && amount > old.amount) {
+      throw AgentActionException('退款金额超过可退上限 ${_money(max > old.amount ? max : old.amount)}');
+    }
     final diff = [
       if (amount != old.amount) AgentDiffLine('退款金额', _money(old.amount), _money(amount)),
       if (at != old.occurredAt) AgentDiffLine('时间', _time(old.occurredAt), _time(at)),
@@ -192,7 +199,7 @@ extension AgentBillActions on AgentActionExecutor {
     return AgentPreparedAction(
       action: action,
       summary: '删除「${_name(bill)}」的退款',
-      preview: '账单实付会变回 ${_money(bill.netAmountCents + r.amount)}。${images > 0 ? '退款的 $images 张图片也会一起删掉。' : ''}',
+      preview: '账单实付会变回 ${_money(computeNetAmountCents(amountCents: bill.bill.amount, refundedCents: bill.refundedCents - r.amount, reimbursedCents: bill.reimbursedCents))}。${images > 0 ? '退款的 $images 张图片也会一起删掉。' : ''}',
       diff: [AgentDiffLine('退款', '${_money(r.amount)} · ${_time(r.occurredAt)}', '删除')],
       normalized: {
         'refund_id': r.id,

@@ -14,6 +14,7 @@ import '../../data/providers.dart';
 import '../../data/repositories/savings_repository.dart';
 import '../add_bill/widgets/image_order_grid.dart';
 import '../attachments/attachment_images.dart';
+import '../ledgers/ledger_widgets.dart';
 
 /// 存钱计划：目标 + 存入/取出流水 + 进度。
 class SavingsPage extends ConsumerStatefulWidget {
@@ -347,7 +348,9 @@ class _SavingsPageState extends ConsumerState<SavingsPage> {
             }
             if (!deposit && cents > detail.savedCents) {
               setDialogState(
-                () => error = '最多能取出 ${formatCents(detail.savedCents, withSymbol: true)}',
+                () => error = detail.savedCents <= 0
+                    ? '已经没有可取的了'
+                    : '最多能取出 ${formatCents(detail.savedCents, withSymbol: true)}',
               );
               return;
             }
@@ -631,7 +634,7 @@ class _SavingsPageState extends ConsumerState<SavingsPage> {
                               ),
                               const SizedBox(height: 2),
                               Text(
-                                '目标 ${formatCents(totalTarget, withSymbol: true)} · 还差 ${formatCents((totalTarget - totalSaved).clamp(0, totalTarget), withSymbol: true)}',
+                                '目标 ${formatCents(totalTarget, withSymbol: true)} · 还差 ${formatCents(totalTarget > totalSaved ? totalTarget - totalSaved : 0, withSymbol: true)}',
                                 style: TextStyle(fontSize: 11.5, fontWeight: FontWeight.w800, color: c.pInk),
                               ),
                               const SizedBox(height: 8),
@@ -796,6 +799,14 @@ class _SavingsPageState extends ConsumerState<SavingsPage> {
               ),
             ],
           ),
+          if (g.overdrawnCents > 0) ...[
+            const SizedBox(height: 6),
+            NoticeBox(
+              '取出的比存入的多 ${formatCents(g.overdrawnCents, withSymbol: true)}，待核对',
+              key: ValueKey('savings-overdrawn-${g.goal.id}'),
+              tone: NoticeTone.warning,
+            ),
+          ],
           const SizedBox(height: 6),
           Row(
             children: [

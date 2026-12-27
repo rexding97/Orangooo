@@ -92,11 +92,15 @@ void main() {
       final result = (await SavingsRepository(d.db).getGoalDetails()).single;
       expect(result.entries, hasLength(3));
       balances.add(result.savedCents);
+      // 2026-12-27 用户定的规则：余额照实为负，首页的「待核对」查询查得出目标和差额。
+      final over = (await SavingsRepository(d.db).getOverdrawnGoals()).single;
+      expect(over.goal.name, '旅行');
+      expect(over.overdrawnCents, 2000);
     }
     expect(
       balances,
-      everyElement(greaterThanOrEqualTo(0)),
-      reason: '两笔流水都保留时需要明确冲突处理，不能只隐藏负值',
+      everyElement(-2000),
+      reason: '两笔流水都保留，不能只隐藏负值',
     );
   });
 }

@@ -35,6 +35,13 @@ flutter test --no-pub --concurrency=1 --reporter expanded scenarios
 - P10 包含工作区打开、脚本和查重，用 `flutter test --no-pub scenarios/operations_test.dart --plain-name P10` 单独运行。P01 和 P02 的性能比较请单独运行 `flutter test --no-pub --reporter expanded scenarios/scale_test.dart`。保持机器、模式、数据规模一致。指标不含网络耗时，点查询仅用作对照。
 - 修复时在相同场景先复现再验证。将稳定通过的正确性用例纳入默认回归，更新本页和对应审查记录。避免跳过失败断言或把错误结果设为预期。
 
+## 缩略图与查重
+
+在 app 目录运行 `flutter test --no-pub --concurrency=1 --reporter expanded scenarios/lookup_test.dart`。耗时用于同机比较，断言核对数据和查询次数。
+
+- [P05](lookup_test.dart) 写入 1000 份合成图片头，记录首次扫描及随后五次的中位数。删除其中三份，核对缺失路径，写回后再查应为空。未经过远端传输和图片解码。
+- [P06](lookup_test.dart) 给同一分类和成员生成 1000 条同金额候选，核对时间顺序、名称、119 条强匹配以及最多三次查询。该次数只适用于这组数据。
+
 ## 第五轮新增场景
 
 | 文件 | 检查与边界 |
@@ -45,9 +52,10 @@ flutter test --no-pub --concurrency=1 --reporter expanded scenarios
 
 ```bash
 go test -run '^$' -bench BenchmarkFamilies -benchtime=20x -count=2
+LEDGER_HTTP_LOAD=1 go test -v -parallel 32 -run '^TestFamiliesHTTP$' -count=2
 ```
 
-D01 目录受阻和 J02 保留正确行为断言。D02 使用内存库，不占满宿主机磁盘。基准不覆盖 HTTP 或手机渲染，比较时保持机器和运行模式一致。
+D01 目录受阻和 J02 保留正确行为断言。D02 使用内存库，不占满宿主机磁盘。第一条命令只测存储层。第二条在本机回环 HTTP 上分别并发运行 1、8、32 个家庭，每户 20 次推拉，交替使用单页和分页，核对每条记录与末页游标。计时排除建户、登录和初始拉取。两者均不含公网或手机渲染。
 
 ## 第六轮新增场景
 
@@ -109,7 +117,7 @@ flutter test --no-pub --reporter expanded scenarios/reference_test.dart --plain-
 
 ## 第九轮新增场景
 
-在 app 目录运行 [助手执行一致性测试](agent_consistency_test.dart)。使用内存数据库、模拟偏好设置、本地待确认卡片和 SQLite 触发器，不请求在线模型。当前故障断言会返回非零。按编号可单独复跑。
+在 app 目录运行 [助手执行一致性测试](agent_consistency_test.dart)。使用内存数据库、模拟偏好设置、本地待确认卡片和 SQLite 触发器，不请求在线模型。故障断言未通过时返回非零。按编号可单独复跑。
 
 ```bash
 flutter test --no-pub --reporter expanded scenarios/agent_consistency_test.dart
@@ -123,7 +131,7 @@ flutter test --no-pub --reporter expanded scenarios/agent_consistency_test.dart 
 | X05、X06、X10 | 全额退款混入批量报销、批量目标过期、第二笔写入中止、撤销时一笔已改、预览后目标账户被删。 |
 | X07、X12、X13 | 不支持的预算周期、非整数分、1001 笔请求和非整数账单编号。无效参数只测试预览阶段。 |
 | X08 | 同卡双次确认、完成或撤销日志写入失败、仅卡片未保存、卡片和完成日志均未保存、旧完成日志淘汰。重建控制器后再确认，检查退款笔数。 |
-| P16、P17 | 比较 100 和 1000 笔的删除与修改预览。用同一份 1000 笔操作的撤销快照填充 201 条日志，核对保留范围和读取耗时。各组预热一次后取五次中位数。 |
+| P16、P17 | 比较 100 和 1000 笔的删除与修改预览。用同一份 1000 笔操作的撤销快照填充 201 条日志，核对保留范围，对比读取摘要和完整日志的耗时。各组预热一次后取五次中位数。 |
 
 ## 第十轮新增场景
 

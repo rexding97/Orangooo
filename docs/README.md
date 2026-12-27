@@ -1,14 +1,14 @@
 # 橙团记账公开文档
 
-本索引面向用户、自托管者和贡献者。内部开发记录不随公开仓库发布。
-
-首次使用请从[安装与设置](../README.md#开始用)开始。升级前可查看[更新日志](../CHANGELOG.md)和[备份与恢复](backup-restore.md)。
-
 ## 使用与隐私
 
-- [工作流程图解](how-it-works.md)展示截图记账、文件导入、助手改账和设备同步的完整过程。
-- [隐私与数据边界](privacy.md)说明 Android 权限、本机处理的数据和发送给 AI 的内容。
-- [已知限制](known-limitations.md)列出同步、存储、AI 和 Android 的使用限制。
+| 我想做什么 | 直接查看 |
+| --- | --- |
+| 安装或升级 | [安装与设置](../README.md#开始用) · [更新日志](../CHANGELOG.md) · [升级前备份](backup-restore.md) |
+| 记账、导入或改账 | [截图记账](how-it-works.md#图记截图变成账单) · [导入账单文件](how-it-works.md#导入账单文件) · [助手查账和改账](how-it-works.md#助手查账和改账) |
+| 在多台设备上用同一本账 | [设备直连](how-it-works.md#设备直连) · [服务器同步](how-it-works.md#服务器同步) · [核对合并后的账](how-it-works.md#合并后对不上的账) |
+| 换手机或找回账本 | [导出备份](backup-restore.md#31-导出备份) · [从文件恢复](backup-restore.md#32-从备份恢复) · [网盘备份与恢复](backup-restore.md#33-网盘自动备份webdav) |
+| 了解权限和数据去向 | [工作流程图解](how-it-works.md) · [隐私与数据边界](privacy.md) · [已知限制](known-limitations.md) |
 
 ## 部署与数据维护
 
@@ -16,7 +16,7 @@
 | --- | --- |
 | 用服务器保存和同步账本 | [自托管指南](self-hosting.md)涵盖 ledgerd 的部署、账号管理、额度和升级。 |
 | 让不同网络的手机找到彼此 | [发现服务部署说明](../signald/README.md)介绍 signald 的端口、访问口令和配置。它只帮助设备建立直连，不转发账单。 |
-| 迁移手机或恢复服务器 | [备份与恢复](backup-restore.md)分别介绍两端的操作和恢复后的检查步骤。 |
+| 迁移或恢复服务器 | [服务端备份](backup-restore.md#1-服务端备份) · [恢复数据目录](backup-restore.md#2-恢复) · [恢复后检查](backup-restore.md#5-恢复后检查清单) |
 
 ## 开发与接口
 

@@ -7,6 +7,17 @@
 - Android SDK + JDK 17（构建 Android）
 - SQLite 由 Go 纯驱动 `modernc.org/sqlite` 提供，不需要 cgo
 
+## 只读检查客户端账本副本
+
+[检查工具](../tools/check_ledger.py)使用 Python 3.9+ 标准库。仅使用已关闭、已合并 WAL 的独立客户端 v14 SQLite 副本。不要直接指向运行中的账本、服务端数据库或备份 ZIP，也不要手动删除日志文件。可选的原图目录必须与副本来自同一账本、同一时间。
+
+```bash
+python3 tools/check_ledger.py /path/to/copy.sqlite --originals /path/to/media/originals
+python3 -B tools/test_check_ledger.py
+```
+
+工具只输出完整性、外键和有效退款、存钱流水、账单标签的失效引用计数。传入原图目录时，另统计标准分片路径下未被附件摘要引用的文件数和字节数，保留软删记录的引用。文件还可能被草稿或同步任务使用，不能据此判断可删除。退出码 0 表示已检查的数据库约束未发现异常，1 表示需核对，2 表示无法检查。未引用文件单独报告，不改变退出码。
+
 ## 运行测试
 
 [故障模拟与性能测试](../app/scenarios/README.md)独立运行，覆盖断网、备份中断、并发记账和大账本。

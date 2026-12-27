@@ -39,7 +39,13 @@ flutter test --no-pub --concurrency=1 --reporter expanded scenarios
 
 在 app 目录运行 `flutter test --no-pub test/cloud_backup_test.dart scenarios/backup_test.dart`。模拟快照截断、上传时快照消失、同秒改名失败后直传中断、取回原图后限速、旧版进度及网盘不返回文件大小。检查成功时间、旧快照、临时文件、重试上传次数及恢复金额。
 
-macOS 自带 Apache 和 DAV 模块时，在仓库根目录执行 `python3 tools/test_webdav_local.py`。[本机脚本](../../tools/test_webdav_local.py)仅监听 127.0.0.1 的临时端口，使用独立空目录和虚构账单，覆盖两次备份、另一设备恢复及图片计数。退出时关闭子进程并清理目录。这里没有测试公网、TLS、第三方网盘配额或真实账号。
+macOS 自带 Apache 和 DAV 模块时，在仓库根目录执行 `python3 tools/test_webdav_local.py`。[本机脚本](../../tools/test_webdav_local.py)仅监听 127.0.0.1 的临时端口，使用独立空目录和虚构账单，覆盖跨日两次备份、旧版五笔与新版六笔分别恢复、最新一份的十二个图片文件核对。退出时关闭子进程并清理目录。这里没有测试公网、TLS、第三方网盘配额或真实账号。
+
+在 app 目录执行 `flutter test --no-pub test/cloud_backup_page_test.dart test/cloud_backup_test.dart test/ledger_backup_test.dart test/restore_as_new_test.dart`。分别设置 `TZ=Asia/Shanghai` 和 `TZ=America/New_York` 复核本地时间。重点检查以下情形。
+
+- 取消选择、最新快照截断和改选旧版。验证新账本笔数、原账本未变、临时 ZIP 清理与恢复后切换失败的提示。
+- 等长损坏的本地原图、图标、空缩略图、网盘文件损坏，以及第二张原图下载返回 503。核对恢复字节及 GET 次数。
+- ZIP 编码器在摘要校验后重新读取临时原图失败，或临时原图已被系统清理。检查半成品、缺图计数与重试。
 
 ## Android 资源与启动
 

@@ -63,6 +63,19 @@ Future<bool> recountItems(AppDatabase db, Set<String>? uuids) async {
   return changed;
 }
 
+/// 这些没删的流水加起来该剩多少，顺序和算法同 [recountItems]。
+int replayQuantity(Iterable<ItemLog> logs) {
+  int rank(bool later) => later ? 1 : 0;
+  final sorted = logs.toList()
+    ..sort((a, b) {
+      var order = rank(a.kind != 'create') - rank(b.kind != 'create');
+      if (order == 0) order = a.createdAt.compareTo(b.createdAt);
+      if (order == 0) order = rank(a.deltaQuantity < 0) - rank(b.deltaQuantity < 0);
+      return order != 0 ? order : a.uuid.compareTo(b.uuid);
+    });
+  return sorted.fold(0, (n, l) => math.max(0, n + l.deltaQuantity));
+}
+
 /// 差额能不能由写这一行的设备没看到的别人的流水解释：多记的取正，删掉的取负，凑某几条之和。
 ///
 /// 解释不了的当作手动改过的花费（旧版手动改不留流水），保持原值。

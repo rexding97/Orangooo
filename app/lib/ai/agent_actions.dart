@@ -1745,9 +1745,72 @@ class AgentActionExecutor {
     return AgentExecution(
       cardSummary: '已导入 ${ids.length} 笔$lost',
       observationSummary: '已导入 ${ids.length} 笔账单$lost',
-      undo: {'action': 'import.preview', 'bill_ids': ids},
+      undo: {'action': 'import.preview', 'bill_ids': ids, 'marks': await _importMarks(ids)},
       observationData: {'bill_ids': ids},
     );
+  }
+
+  /// 导入的每笔账单现在的样子，撤销时靠它认出后来动过的。
+  /// 退款和图片改了账单版本号不动，连删掉的一起记各自的版本号；标签另记一份。
+  Future<Map<String, Map<String, dynamic>>> _importMarks(List<int> billIds) async {
+    final bills = await BillRepository(db).getBillsByIds(billIds);
+    // 一次导入可能很多笔，整表读出来分组，不按编号拼查询。
+    final refunds = await db.select(db.refunds).get();
+    final images = await db.select(db.attachments).get();
+    final links = await (db.select(db.billTags)..where((t) => t.deletedAt.isNull())).get();
+    final byBill = {for (final b in bills) b.id: <String>[]};
+    final billOfRefund = {for (final r in refunds) r.id: r.billId};
+    for (final r in refunds) {
+      byBill[r.billId]?.add('r${r.id}:${r.rev}');
+    }
+    // 物品、存钱目标的图片编号可能和退款撞上，只认账单和退款的。
+    for (final a in images) {
+      final owner = switch (a.ownerType) {
+        AttachmentOwnerType.bill => a.ownerId,
+        AttachmentOwnerType.refund => billOfRefund[a.ownerId],
+        AttachmentOwnerType.item || AttachmentOwnerType.savingsGoal => null,
+      };
+      byBill[owner]?.add('a${a.id}:${a.rev}');
+    }
+    final tags = <int, List<int>>{};
+    for (final l in links) {
+      (tags[l.billId] ??= []).add(l.tagId);
+    }
+    return {
+      for (final b in bills)
+        '${b.id}': {
+          'rev': b.rev,
+          'tags': (tags[b.id] ?? <int>[])..sort(),
+          'rows': byBill[b.id]!..sort(),
+        },
+    };
+  }
+
+  /// 撤销导入：只删导入后没再动过的。
+  Future<String> _undoImport(Map<String, dynamic> undo) async {
+    final ids = [for (final id in undo['bill_ids'] as List) (id as num).toInt()];
+    final bills = await BillRepository(db).getBillsByIds(ids);
+    final now = await _importMarks(ids);
+    final marks = undo['marks'] as Map?;
+    // 整个标签被删掉不算改过这笔账单。
+    final alive = {for (final t in await (db.select(db.tags)..where((t) => t.deletedAt.isNull())).get()) t.id};
+    bool untouched(Bill b) {
+      final current = now['${b.id}']!;
+      // 旧版记录没存版本号，分不清退款和图片是不是导入时带的：有就留下。
+      if (marks == null) return b.rev == 1 && (current['rows'] as List).isEmpty;
+      final then = marks['${b.id}'] as Map?;
+      return then != null &&
+          then['rev'] == b.rev &&
+          (then['rows'] as List).join(',') == (current['rows'] as List).join(',') &&
+          (then['tags'] as List).where(alive.contains).join(',') == (current['tags'] as List).join(',');
+    }
+
+    final gone = [for (final b in bills) if (untouched(b)) b.id];
+    final kept = bills.length - gone.length;
+    final why = marks == null ? '后来改过或分不清有没有改过' : '后来改过';
+    if (gone.isEmpty && kept > 0) throw AgentActionException('这次导入的账单$why，没有撤销');
+    await BillRepository(db).batchDeleteBills(gone);
+    return '已撤销，删掉了这次导入的 ${gone.length} 笔${kept > 0 ? '，$kept 笔$why，没有动' : ''}';
   }
 
   Future<void> _assertRev(int billId, int expectedRev) async {
@@ -2264,10 +2327,7 @@ class AgentActionExecutor {
         final kept = ids.length - restored;
         return '已恢复 $restored 笔账单${kept > 0 ? '，$kept 笔后来又动过，没有动' : ''}';
       case 'import.preview':
-        final ids = [for (final id in undo['bill_ids'] as List) (id as num).toInt()];
-        final left = await BillRepository(db).getBillsByIds(ids);
-        await BillRepository(db).batchDeleteBills([for (final b in left) b.id]);
-        return '已撤销，删掉了这次导入的 ${left.length} 笔';
+        return _undoImport(undo);
       case 'refund.create':
         return undoRefundCreate(undo);
       case 'refund.update':

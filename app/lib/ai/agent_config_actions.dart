@@ -1,4 +1,5 @@
 import 'dart:convert';
+import 'dart:math' as math;
 
 import 'package:drift/drift.dart';
 import 'package:flutter/foundation.dart' show listEquals;
@@ -20,6 +21,7 @@ import '../data/repositories/models.dart';
 import '../data/repositories/recurring_repository.dart';
 import '../data/repositories/savings_repository.dart';
 import '../data/repositories/tag_repository.dart';
+import '../sync/item_recount.dart';
 import 'agent_actions.dart';
 import 'ai_preferences.dart';
 import 'ai_private_words.dart';
@@ -400,11 +402,15 @@ extension AgentConfigActions on AgentActionExecutor {
     ];
     var restored = 0;
     var kept = 0;
+    final blocked = <String>[];
     for (final entry in entries.reversed) {
       var ok = false;
       try {
         // 单独一层：这一项撤到一半出错时只回滚它自己。
         ok = await db.transaction(() => _undoConfigEntry(db, entry));
+      } on _UndoBlocked catch (e) {
+        blocked.add(e.reason);
+        continue;
       } catch (_) {
         ok = false;
       }
@@ -414,7 +420,10 @@ extension AgentConfigActions on AgentActionExecutor {
         kept++;
       }
     }
-    return '已撤销 $restored 项${kept > 0 ? '，$kept 项后来已经在用，没有动' : ''}';
+    // 一项都没撤成：卡片保持「已完成」，只说原因。
+    if (restored == 0 && blocked.isNotEmpty) throw AgentActionException('没有撤销：${blocked.join('；')}');
+    return '已撤销 $restored 项${kept > 0 ? '，$kept 项后来已经在用，没有动' : ''}'
+        '${blocked.isEmpty ? '' : '，${blocked.length} 项没有撤销（${blocked.join('；')}）'}';
   }
 
   /// 支出和收入里都找；[kind] 写了就只找那一边。
@@ -866,7 +875,13 @@ Future<_ConfigBatchResult> _applyConfigChanges(
   final result = _ConfigBatchResult();
   for (var i = 0; i < changes.length; i++) {
     try {
+      final had = result.undo.length;
       await _applyConfigChange(db, ledgerId, changes[i], result, recordUndo: recordUndo);
+      // 记下改完的样子。排序和物品那几种自己记。
+      final entry = result.undo.length > had ? result.undo.last : null;
+      if (entry != null && !_sortLabels.containsKey(entry['do']) && !_moreChanges.contains(entry['do'])) {
+        entry['new'] = await _rowFields(db, entry['do'] as String, entry['id'] as int);
+      }
     } on AgentActionException catch (e) {
       throw AgentActionException('第 ${i + 1} 条：${e.message}');
     } on StateError catch (e) {
@@ -1755,7 +1770,7 @@ Future<void> _reorder(
 
   result.diff.add(AgentDiffLine('${_sortLabels[what]}顺序', show(old), show(next)));
   if (recordUndo) {
-    result.undo.add({'do': what, 'order': old, 'kind': change['kind'], 'parent_id': parentId});
+    result.undo.add({'do': what, 'order': old, 'new': next, 'kind': change['kind'], 'parent_id': parentId});
   }
 }
 
@@ -1789,6 +1804,12 @@ Future<bool> _undoOrder(AppDatabase db, Map<String, dynamic> entry) async {
     _ => [for (final t in await _activeItemTypes(db, ledgerId)) t.id],
   };
   final old = [for (final id in entry['order'] as List) (id as num).toInt()];
+  if (entry['new'] case final List saved) {
+    final after = [for (final id in saved) (id as num).toInt()];
+    if (after.where(now.contains).join(',') != now.where(after.contains).join(',')) {
+      throw _UndoBlocked('${_sortLabels[what]}顺序后来又调过');
+    }
+  }
   await _writeOrder(
     db,
     what,
@@ -1815,6 +1836,10 @@ Future<bool> _undoConfigEntry(AppDatabase db, Map<String, dynamic> entry) async 
   if (_moreChanges.contains(doName)) return _undoMore(db, entry);
   final id = (entry['id'] as num?)?.toInt();
   if (id == null) return false;
+  if (entry['new'] is Map) {
+    final current = await _rowFields(db, doName, id);
+    if (current != null) entry = _keepLaterChanges(entry, current);
+  }
   switch (doName) {
     case 'category.icon':
       await CategoryRepository(db).updateCategory(
@@ -1879,6 +1904,8 @@ Future<bool> _undoConfigEntry(AppDatabase db, Map<String, dynamic> entry) async 
     case 'tag.add':
       final tag = await _tagById(db, id);
       if (tag == null) return true;
+      // 周期记账用上了的不能删，删了会从它的模板里摘掉。
+      if ((await RecurringRepository(db).getRules()).any((r) => r.tagUuids.contains(tag.uuid))) return false;
       final children = await (db.select(db.tags)
             ..where((t) => t.parentId.equals(id) & t.deletedAt.isNull()))
           .get();
@@ -1969,6 +1996,11 @@ Future<bool> _undoConfigEntry(AppDatabase db, Map<String, dynamic> entry) async 
             ..where((e) => e.goalId.equals(id) & e.deletedAt.isNull()))
           .get();
       if (entries.isNotEmpty) return false;
+      final images = await (db.select(db.attachments)
+            ..where((a) =>
+                a.ownerType.equalsValue(AttachmentOwnerType.savingsGoal) & a.ownerId.equals(id) & a.deletedAt.isNull()))
+          .get();
+      if (images.isNotEmpty) return false;
       await SavingsRepository(db).deleteGoal(id);
       return true;
 
@@ -2006,6 +2038,133 @@ Future<bool> _undoConfigEntry(AppDatabase db, Map<String, dynamic> entry) async 
     default:
       return false;
   }
+}
+
+/// 改动涉及的那一行现在的样子，键名和撤销记录里的 old 一致。行不在了是 null。
+/// 做完时存一份，撤销时靠它认出后来又改过没有。
+Future<Map<String, Object?>?> _rowFields(AppDatabase db, String doName, int id) async {
+  switch (doName.split('.').first) {
+    case 'category':
+      final c = await _categoryById(db, id);
+      if (c == null) return null;
+      return {
+        'name': c.name,
+        'parent_id': c.parentId,
+        'icon_type': c.iconType,
+        'icon_ref': c.iconRef,
+        'color_slot': c.colorSlot,
+        'hidden': c.hidden,
+      };
+    case 'tag':
+      final t = await _tagById(db, id);
+      if (t == null) return null;
+      return {'name': t.name, 'parent_id': t.parentId, 'color': t.color, 'emoji': t.emoji};
+    case 'account':
+      final a = await AccountRepository(db).getAccount(id);
+      if (a == null) return null;
+      return {
+        'name': a.name,
+        'kind': a.kind.name,
+        'note': a.note,
+        'member_id': a.memberId,
+        'initial_balance': a.initialBalance,
+        'archived': a.archived,
+        'color_slot': a.colorSlot,
+      };
+    case 'recurring':
+      final r = await RecurringRepository(db).getRule(id);
+      if (r == null) return null;
+      return {
+        'title': r.title,
+        'amount_cents': r.amount,
+        'type': r.type.name,
+        'frequency': r.frequency.name,
+        'every_n': r.everyN,
+        'start_date': occurrenceDateKey(dateOnly(r.startDate)),
+        'end_date': r.endDate == null ? null : occurrenceDateKey(dateOnly(r.endDate!)),
+        'category_id': r.categoryId,
+        // 有账户 id 时名字只是跟着走的（账户改名会改它）。
+        'account': r.accountId == null ? r.account : null,
+        'account_id': r.accountId,
+        'note': r.note,
+        'merchant': r.merchant,
+        'member_id': r.memberId,
+        'tag_ids': [...await _tagIdsFromUuids(db, r.tagUuids)]..sort(),
+        'enabled': r.enabled,
+      };
+    case 'savings':
+      final g = await (db.select(db.savingsGoals)..where((g) => g.id.equals(id) & g.deletedAt.isNull()))
+          .getSingleOrNull();
+      if (g == null) return null;
+      return {
+        'name': g.name,
+        'target_cents': g.targetAmount,
+        'deadline': g.deadline == null ? null : occurrenceDateKey(dateOnly(g.deadline!)),
+        'note': g.note,
+        'archived': g.archived,
+      };
+    case 'item_type':
+      final t = await (db.select(db.itemTypes)..where((t) => t.id.equals(id) & t.deletedAt.isNull()))
+          .getSingleOrNull();
+      return t == null ? null : {'name': t.name};
+    default:
+      final item = (await ItemRepository(db).getItemDetail(id))?.item;
+      return item == null ? null : {'name': item.name};
+  }
+}
+
+/// 撤销记录里这一步改之前的值，键名同 [_rowFields]；新建的没有。
+Map<String, Object?>? _oldFields(Map<String, dynamic> entry) {
+  switch (entry['do']) {
+    case 'category.icon':
+      return {'icon_type': entry['type'], 'icon_ref': entry['ref'], 'color_slot': entry['slot']};
+    case 'category.rename' || 'tag.rename' || 'item_type.rename' || 'item.rename':
+      return {'name': entry['old']};
+    case 'category.move' || 'tag.move':
+      return {'parent_id': entry['old_parent_id']};
+    case 'category.hide':
+      return {'hidden': entry['old']};
+    case 'tag.style':
+      return {'color': entry['color'], 'emoji': entry['emoji']};
+    case 'account.color':
+      return {'color_slot': entry['color']};
+    case 'recurring.pause':
+      return {'enabled': entry['old_enabled']};
+    case 'account.update' || 'savings.update':
+      return Map<String, Object?>.from(entry['old'] as Map);
+    case 'recurring.update':
+      final old = Map<String, Object?>.from(entry['old'] as Map);
+      return {
+        ...old,
+        'account': old['account_id'] == null ? old['account'] : null,
+        'tag_ids': [for (final id in old['tag_ids'] as List) (id as num).toInt()]..sort(),
+      };
+    default:
+      return null;
+  }
+}
+
+/// 这一步改过（新建的是全部）的项后来又变了就不撤；这次没改的项按现在的写回，不盖掉后来的改动。
+Map<String, dynamic> _keepLaterChanges(Map<String, dynamic> entry, Map<String, Object?> current) {
+  final after = entry['new'] as Map;
+  final old = _oldFields(entry);
+  bool same(Object? a, Object? b) => jsonEncode(a) == jsonEncode(b);
+  final changed = {
+    for (final key in old?.keys ?? after.keys.cast<String>())
+      if (old == null || !same(old[key], after[key])) key,
+  };
+  if (changed.any((k) => !same(current[k], after[k]))) {
+    throw _UndoBlocked('「${current['name'] ?? current['title']}」后来又改过');
+  }
+  final next = {...entry};
+  final values = next['old'] is Map ? next['old'] = Map<String, dynamic>.from(next['old'] as Map) : next;
+  const names = {'icon_type': 'type', 'icon_ref': 'ref', 'color_slot': 'slot'};
+  for (final key in old?.keys ?? const <String>[]) {
+    // 有账户 id 时名字没单独比，留着原来记下的：账户在别的手机上删了，还能显示名字。
+    if (key == 'account' && current[key] == null) continue;
+    if (!changed.contains(key)) values[identical(values, next) ? names[key] ?? key : key] = current[key];
+  }
+  return next;
 }
 
 // ---------------------------------------------------------------------------

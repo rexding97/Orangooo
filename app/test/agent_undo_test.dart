@@ -8,8 +8,12 @@ import 'package:chengtuan_ledger/data/repositories/account_repository.dart';
 import 'package:chengtuan_ledger/data/repositories/attachment_repository.dart';
 import 'package:chengtuan_ledger/data/repositories/bill_repository.dart';
 import 'package:chengtuan_ledger/data/repositories/budget_repository.dart';
+import 'package:chengtuan_ledger/data/repositories/item_repository.dart';
+import 'package:chengtuan_ledger/data/repositories/recurring_repository.dart';
 import 'package:chengtuan_ledger/data/repositories/refund_repository.dart';
+import 'package:chengtuan_ledger/data/repositories/tag_repository.dart';
 import 'package:chengtuan_ledger/data/seed/seed_data.dart';
+import 'package:chengtuan_ledger/sync/item_recount.dart';
 import 'package:drift/native.dart';
 import 'package:flutter_test/flutter_test.dart';
 
@@ -184,5 +188,402 @@ void main() {
     final result = await agent.execute(plan);
     expect(result.observationData['bill_ids'], [ids[0]]);
     expect(result.cardSummary, contains('已批量修改 1 笔'));
+  });
+
+  group('物品修改', () {
+    late ItemRepository items;
+    setUp(() => items = ItemRepository(db));
+
+    Future<int> diaper({int quantity = 10, int cost = 1000}) => items.createItem(
+      ledgerId: ledger,
+      name: '团子的纸尿裤',
+      quantity: quantity,
+      totalCostCents: cost,
+      purchasedAt: at,
+    );
+    Future<Map<String, dynamic>> change(Map<String, dynamic> values) => run('config.update', {
+      'changes': [
+        {'do': 'item.update', 'item': '团子的纸尿裤', ...values},
+      ],
+    });
+    Map<String, dynamic> legacy(Map<String, dynamic> undo) => {
+      ...undo,
+      'entries': [for (final e in undo['entries'] as List) {...e as Map}..remove('new')],
+    };
+    Future<Item> item(int id) async => (await items.getItemDetail(id))!.item;
+    Future<void> buy(int id, int n, int cents) =>
+        items.addBuy(itemId: id, quantity: n, amountCents: cents, occurredAt: at);
+    Future<void> use(int id, int n) => items.addUse(itemId: id, quantity: n, occurredAt: at);
+
+    /// [库存, 花费, 使用次数, 有效流水条数]；同时确认同步重算不会再改它。
+    Future<List<int>> state(int id) async {
+      expect(await recountItems(db, null), isFalse, reason: '撤完要和流水对得上');
+      final d = (await items.getItemDetail(id))!;
+      return [d.item.quantity, d.item.totalCost, d.item.usedCount, d.logs.length];
+    }
+
+    test('改数量后又买又用：按差额退，之后的都留着', () async {
+      final id = await diaper();
+      final undo = await change({'quantity': 20});
+      await buy(id, 5, 500);
+      await use(id, 3);
+      await agent.undo(undo);
+      expect(await state(id), [12, 1500, 3, 3]);
+    });
+
+    test('改花费后又买：花费按差额退，和流水之和一致', () async {
+      final id = await diaper();
+      final undo = await change({'cost_cents': 1800});
+      await buy(id, 2, 300);
+      await agent.undo(undo);
+      expect(await state(id), [12, 1300, 0, 2]);
+      final logs = (await items.getItemDetail(id))!.logs;
+      expect(logs.fold<int>(0, (n, l) => n + l.amount), 1300);
+    });
+
+    test('调整之后用掉的比原来的库存多：撤完和流水仍对得上', () async {
+      final down = await diaper();
+      final undo = await change({'quantity': 2});
+      await use(down, 5);
+      await agent.undo(undo);
+      expect(await state(down), [5, 1000, 5, 2]);
+    });
+
+    test('改过名又改名：整项不撤；只改了别的字段的照常撤，后来改名保留', () async {
+      final id = await diaper();
+      final renamed = await change({'name': '团子的大号纸尿裤', 'quantity': 20});
+      await items.renameItem(id, '团子的夜用纸尿裤');
+      await expectLater(agent.undo(renamed), refused);
+      expect([(await item(id)).name, (await item(id)).quantity], ['团子的夜用纸尿裤', 20]);
+
+      await items.renameItem(id, '团子的纸尿裤');
+      final moved = await change({'location': '阳台'});
+      await items.renameItem(id, '团子的夜用纸尿裤');
+      await agent.undo(moved);
+      expect([(await item(id)).name, (await item(id)).location], ['团子的夜用纸尿裤', '']);
+    });
+
+    test('原来的名字被占、原来的类型删了：不撤', () async {
+      final id = await diaper();
+      final renamed = await change({'name': '旧纸尿裤'});
+      await diaper();
+      await expectLater(agent.undo(renamed), refused);
+      expect((await item(id)).name, '旧纸尿裤');
+
+      final type = await items.createType(ledgerId: ledger, name: '团子用品');
+      await items.createType(ledgerId: ledger, name: '橙子用品');
+      final other = await items.createItem(ledgerId: ledger, typeId: type, name: '围兜', purchasedAt: at);
+      final undo = await run('config.update', {
+        'changes': [
+          {'do': 'item.update', 'item': '围兜', 'type': '橙子用品'},
+        ],
+      });
+      await items.deleteType(type);
+      await expectLater(agent.undo(undo), refused);
+      expect((await item(other)).typeId, isNot(type));
+    });
+
+    test('一次改两件，一件后来改过：那件不动也不撤一半，另一件照常撤', () async {
+      final a = await diaper();
+      final b = await items.createItem(ledgerId: ledger, name: '橙子的杯子', quantity: 1, purchasedAt: at);
+      final undo = await run('config.update', {
+        'changes': [
+          {'do': 'item.update', 'item': '团子的纸尿裤', 'location': '阳台', 'quantity': 12},
+          {'do': 'item.update', 'item': '橙子的杯子', 'quantity': 4},
+        ],
+      });
+      await db.customStatement("UPDATE items SET location = '玄关' WHERE id = $a");
+      final text = await agent.undo(undo);
+      expect(text, contains('已撤销 1 项'));
+      expect(text, contains('「团子的纸尿裤」后来又改过'));
+      expect([(await item(a)).quantity, (await item(a)).location, (await item(b)).quantity], [12, '玄关', 1]);
+    });
+
+    /// 在物品编辑页手动改数量、花费。
+    Future<void> count(int id, {int? quantity, int? cost}) async {
+      final i = await item(id);
+      await items.updateItem(
+        id: id,
+        name: i.name,
+        quantity: quantity ?? i.quantity,
+        totalCostCents: cost ?? i.totalCost,
+        purchasedAt: i.purchasedAt,
+      );
+    }
+
+    test('改过数量后又手动盘点过：整项不撤；改过花费同理', () async {
+      final id = await diaper();
+      final quantity = await change({'quantity': 20});
+      await count(id, quantity: 7);
+      await expectLater(agent.undo(quantity), refused);
+      expect((await item(id)).quantity, 7);
+
+      final cost = await change({'cost_cents': 3000});
+      await count(id, cost: 2500);
+      await expectLater(agent.undo(cost), refused);
+      expect((await item(id)).totalCost, 2500);
+    });
+
+    test('改的是数量、后来手动改的是花费（或反过来）互不影响', () async {
+      final id = await diaper();
+      final quantity = await change({'quantity': 20});
+      await count(id, cost: 2000);
+      await agent.undo(quantity);
+      expect(await state(id), [10, 2000, 0, 2]);
+
+      final cost = await change({'cost_cents': 3000});
+      await count(id, quantity: 4);
+      await agent.undo(cost);
+      expect(await state(id), [4, 2000, 0, 3]);
+    });
+
+    test('后来那次助手修改撤销掉以后，不再挡住前一次的撤销', () async {
+      final id = await diaper();
+      final first = await change({'quantity': 20});
+      final second = await change({'quantity': 30});
+      await expectLater(agent.undo(first), refused);
+      await agent.undo(second);
+      await agent.undo(first);
+      expect(await state(id), [10, 1000, 0, 1]);
+    });
+
+    test('买入、使用之后盘点过，也不按差额退', () async {
+      final id = await diaper();
+      Future<Map<String, dynamic>> step(String name, Map<String, dynamic> values) => run('config.update', {
+        'changes': [
+          {'do': name, 'item': '团子的纸尿裤', ...values},
+        ],
+      });
+      final bought = await step('item.buy', {'quantity': 5, 'amount_cents': 500});
+      final used = await step('item.use', {'quantity': 3});
+      await count(id, quantity: 8);
+      await expectLater(agent.undo(used), refused);
+      await expectLater(agent.undo(bought), refused);
+      expect([(await item(id)).quantity, (await item(id)).totalCost], [8, 1500]);
+    });
+
+    test('新建的物品后来改过名、位置或加了图片：不删', () async {
+      Future<Map<String, dynamic>> create(String name) => run('config.update', {
+        'changes': [
+          {'do': 'item.add', 'name': name},
+        ],
+      });
+      Future<int> idOf(String name) async =>
+          (await db.select(db.items).get()).singleWhere((i) => i.name == name && i.deletedAt == null).id;
+
+      final renamed = await create('围兜');
+      final bib = await idOf('围兜');
+      await items.renameItem(bib, '团子的围兜');
+      await expectLater(agent.undo(renamed), refused);
+      await expectLater(agent.undo(legacy(renamed)), refused);
+
+      final pictured = await create('水杯');
+      final cup = await idOf('水杯');
+      await AttachmentRepository(db).addAttachments(
+        ownerType: AttachmentOwnerType.item,
+        ownerId: cup,
+        items: [NewAttachment(sha256: 'x', originalPath: 'o', thumbPath: 't')],
+      );
+      expect(await agent.undo(pictured), contains('后来已经在用'));
+      expect([await items.getItemDetail(bib), await items.getItemDetail(cup)], everyElement(isNotNull));
+
+      final untouched = await create('奶瓶');
+      final bottle = await idOf('奶瓶');
+      await agent.undo(legacy(untouched));
+      expect(await items.getItemDetail(bottle), isNull);
+    });
+
+    test('旧版记录：之后没人动过才撤，分不清的不撤', () async {
+      final id = await diaper();
+      await agent.undo(legacy(await change({'quantity': 20, 'location': '阳台'})));
+      expect(await state(id), [10, 1000, 0, 1]);
+      expect((await item(id)).location, '');
+
+      final bought = legacy(await change({'quantity': 20}));
+      await buy(id, 1, 100);
+      await expectLater(agent.undo(bought), refused);
+
+      final edited = legacy(await change({'quantity': 30}));
+      await db.customStatement('UPDATE items SET updated_at = updated_at + 60 WHERE id = $id');
+      await expectLater(agent.undo(edited), refused);
+
+      // 没改数量和花费时没有流水可对。
+      await expectLater(agent.undo(legacy(await change({'location': '玄关'}))), refused);
+      expect((await item(id)).quantity, 30);
+    });
+  });
+
+  group('配置改动：后来又改过的不盖掉、不删', () {
+    Future<Map<String, dynamic>> config(List<Map<String, dynamic>> changes) =>
+        run('config.update', {'changes': changes});
+
+    test('改名、隐藏之后又改名：改名跳过，其余照常撤', () async {
+      final undo = await config([
+        {'do': 'tag.add', 'name': '橙子'},
+      ]);
+      final tags = TagRepository(db);
+      final renamed = await config([
+        {'do': 'tag.rename', 'tag': '橙子', 'name': '团子'},
+      ]);
+      final id = (await tags.getTags()).single.id;
+      await tags.renameTag(id: id, name: '橙子和团子');
+      await expectLater(agent.undo(renamed), refused);
+      await expectLater(agent.undo(undo), refused);
+      expect((await tags.getTags()).single.name, '橙子和团子');
+    });
+
+    test('同一批里新建再改名，照常整批撤掉', () async {
+      final undo = await config([
+        {'do': 'category.add', 'kind': 'expense', 'name': '团子零食'},
+        {'do': 'category.rename', 'kind': 'expense', 'category': '团子零食', 'name': '橙子零食'},
+        {'do': 'account.add', 'name': '团子的卡'},
+        {'do': 'savings.add', 'name': '旅行', 'target_cents': 10000},
+      ]);
+      expect(await agent.undo(undo), '已撤销 4 项');
+    });
+
+    test('账户：只退这次改的字段；同一字段后来改过就不撤；改过的新账户不删', () async {
+      final accounts = AccountRepository(db);
+      final added = await config([
+        {'do': 'account.add', 'name': '团子的卡'},
+      ]);
+      final changed = await config([
+        {'do': 'account.update', 'account': '团子的卡', 'note': '工资'},
+      ]);
+      Future<Account> card() async => (await accounts.getAccounts()).singleWhere((a) => a.name.startsWith('团子'));
+      Future<void> edit({required String name, required String note}) async {
+        final a = await card();
+        await accounts.updateAccount(
+          id: a.id,
+          name: name,
+          kind: a.kind,
+          note: note,
+          memberId: a.memberId,
+          initialBalanceCents: a.initialBalance,
+        );
+      }
+
+      await edit(name: '团子的工资卡', note: '工资');
+      await agent.undo(changed);
+      expect([(await card()).name, (await card()).note], ['团子的工资卡', '']);
+      await expectLater(agent.undo(added), refused);
+      expect(await card(), isNotNull);
+    });
+
+    test('周期记账、存钱目标：后来改过的字段保留', () async {
+      final rule = await config([
+        {
+          'do': 'recurring.add',
+          'title': '房租',
+          'amount_cents': 100000,
+          'frequency': 'monthly',
+          'start_date': '2027-01-01',
+        },
+      ]);
+      final price = await config([
+        {'do': 'recurring.update', 'rule': '房租', 'amount_cents': 120000},
+      ]);
+      final paused = RecurringRepository(db);
+      final id = (await paused.getRules()).single.id;
+      await paused.setRuleEnabled(id, false);
+      await agent.undo(price);
+      final after = (await paused.getRules()).single;
+      expect([after.amount, after.enabled], [100000, false]);
+
+      // 改了金额之后，规则用的账户在别的手机上删掉了：撤销金额不能把账户名字清空。
+      final card = await AccountRepository(db).createAccount(ledgerId: 1, name: '团子的卡');
+      await db.customStatement('UPDATE recurring_rules SET account_id = ?, account = ? WHERE id = ?', [
+        card,
+        '团子的卡',
+        id,
+      ]);
+      final again = await config([
+        {'do': 'recurring.update', 'rule': '房租', 'amount_cents': 130000},
+      ]);
+      await db.customStatement('UPDATE accounts SET deleted_at = updated_at WHERE id = ?', [card]);
+      await agent.undo(again);
+      final kept = (await paused.getRules()).single;
+      expect([kept.amount, kept.account], [100000, '团子的卡']);
+      await expectLater(agent.undo(rule), refused);
+
+      final goal = await config([
+        {'do': 'savings.add', 'name': '旅行', 'target_cents': 10000},
+      ]);
+      final target = await config([
+        {'do': 'savings.update', 'goal': '旅行', 'target_cents': 20000},
+      ]);
+      await db.customStatement("UPDATE savings_goals SET target_amount = 30000");
+      await expectLater(agent.undo(target), refused);
+      await expectLater(agent.undo(goal), refused);
+    });
+
+    test('排序之后又排过：不动现在的顺序', () async {
+      final tags = TagRepository(db);
+      final ids = [for (final n in ['甲', '乙', '丙']) await tags.createTag(ledgerId: ledger, name: n)];
+      final sorted = await config([
+        {'do': 'tag.sort', 'first': ['丙']},
+      ]);
+      await tags.reorderSiblings(orderedIds: [ids[1], ids[2], ids[0]]);
+      await expectLater(agent.undo(sorted), refused);
+      expect([for (final t in await tags.getTags()) t.id], [ids[1], ids[2], ids[0]]);
+    });
+  });
+
+  group('调整图片', () {
+    late AttachmentRepository files;
+    late int bill;
+    late List<int> ids;
+    NewAttachment image(String name) => NewAttachment(sha256: name, originalPath: name, thumbPath: name);
+    Future<int> addImage(String name) async =>
+        (await files.addAttachments(ownerType: AttachmentOwnerType.bill, ownerId: bill, items: [image(name)])).single;
+    Future<List<int>> order() async =>
+        [for (final a in await files.getAttachments(AttachmentOwnerType.bill, bill)) a.id];
+    Future<void> reorder(List<int> next) =>
+        files.reorderAttachments(ownerType: AttachmentOwnerType.bill, ownerId: bill, orderedIds: next);
+    Future<Map<String, dynamic>> adjust({List<int> delete = const [], List<int> first = const []}) =>
+        run('bill.images', {'bill_id': bill, 'delete': delete, 'first': first});
+
+    setUp(() async {
+      files = AttachmentRepository(db);
+      bill = await add();
+      ids = [for (final n in ['a', 'b', 'c']) await addImage(n)];
+    });
+
+    test('之后又加图、又删图：原顺序照样恢复，新加的排后面', () async {
+      final undo = await adjust(delete: [2], first: [3]);
+      final extra = await addImage('d');
+      await files.removeAttachment(ids[0]);
+      expect(await agent.undo(undo), '已恢复原来的图片');
+      expect(await order(), [ids[1], ids[2], extra]);
+    });
+
+    test('之后又调过顺序：顺序不动，删掉的图排到最后', () async {
+      final undo = await adjust(delete: [2], first: [3]);
+      await reorder([ids[0], ids[2]]);
+      expect(await agent.undo(undo), contains('后来又调过顺序，顺序没有动'));
+      expect(await order(), [ids[0], ids[2], ids[1]]);
+    });
+
+    test('只调了顺序、后来又调过：没有撤销', () async {
+      final undo = await adjust(first: [3]);
+      await reorder([ids[1], ids[0], ids[2]]);
+      await expectLater(agent.undo(undo), refused);
+      expect(await order(), [ids[1], ids[0], ids[2]]);
+    });
+
+    test('旧版记录：只恢复图，不动顺序；没删图的不撤', () async {
+      final sorted = {...await adjust(first: [3])}..remove('left');
+      await expectLater(agent.undo(sorted), refused);
+      final undo = {...await adjust(delete: [1])}..remove('left');
+      expect(await agent.undo(undo), contains('顺序没有动'));
+      expect(await order(), ids);
+    });
+
+    test('账单删掉以后，不把图恢复到删掉的账单上', () async {
+      final undo = await adjust(delete: [1]);
+      await bills.softDeleteBill(bill);
+      await expectLater(agent.undo(undo), refused);
+      expect(await order(), isEmpty);
+    });
   });
 }

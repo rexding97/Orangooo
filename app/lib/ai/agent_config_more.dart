@@ -170,7 +170,8 @@ Future<void> _applyMore(
         targetCostCents: item.target,
       );
       result.diff.add(AgentDiffLine('新建物品', '', '${item.name} · ${item.quantity}${item.unit} · ${_yuan(item.cost)}'));
-      undo({'id': id});
+      final created = (await ItemRepository(db).getItemDetail(id))!.item;
+      undo({'id': id, 'new': _ItemFields.of(created).toJson()});
       return;
 
     case 'item.update':
@@ -184,7 +185,17 @@ Future<void> _applyMore(
       for (final k in changed) {
         result.diff.add(AgentDiffLine('「${old.name}」$k', before[k]!, after[k]!));
       }
-      undo({'id': old.id, 'old': _ItemFields.of(old).toJson(), 'log': log});
+      // 记下实际写成了什么，撤销时靠它认出改了哪几项、后来又被改过没有。
+      final written = (await ItemRepository(db).getItemDetail(old.id))!.item;
+      // seen：这次改完时最新的流水，撤销时用来认出之后的手动调整（只改了花费时可能没有自己的流水）。
+      final seen = (await ItemRepository(db).getItemDetail(old.id))!.logs.fold(0, (n, l) => math.max(n, l.id));
+      undo({
+        'id': old.id,
+        'old': _ItemFields.of(old).toJson(),
+        'new': _ItemFields.of(written).toJson(),
+        'log': log,
+        'seen': seen,
+      });
       return;
 
     case 'item.buy':
@@ -254,21 +265,32 @@ Future<bool> _undoMore(AppDatabase db, Map<String, dynamic> entry) async {
     case 'item.add':
       final detail = await ItemRepository(db).getItemDetail(id);
       if (detail == null) return true;
-      // 后来又买过、用过的不能整个删掉。
-      if (detail.logs.any((l) => l.kind != 'create')) return false;
+      // 后来又买过、用过、加了图片的不能整个删掉。
+      if (detail.logs.any((l) => l.kind != 'create') || detail.attachments.isNotEmpty) return false;
+      // 只改名称、位置这些不留流水。旧版记录没存新建时的值，版本号还是初始的才算没人动过。
+      final created = entry['new'] as Map?;
+      final current = _ItemFields.of(detail.item).toJson();
+      if (detail.item.archived ||
+          (created == null ? detail.item.rev != 1 : current.keys.any((k) => current[k] != created[k]))) {
+        throw _UndoBlocked('「${detail.item.name}」后来又改过');
+      }
       await ItemRepository(db).deleteItem(id);
       return true;
     case 'item.update':
-      if (await ItemRepository(db).getItemDetail(id) == null) return false;
-      final added = await _writeItem(db, id, _ItemFields.fromJson(Map<String, dynamic>.from(entry['old'] as Map)));
-      for (final log in [entry['log'], added]) {
-        if (log != null) await ItemRepository(db).removeLog((log as num).toInt());
-      }
-      return true;
+      return _undoItemUpdate(db, id, entry);
     case 'item.buy':
     case 'item.use':
       final item = (await ItemRepository(db).getItemDetail(id))?.item;
       if (item == null) return false;
+      if (await _adjustedSince(
+        db,
+        id,
+        (entry['log'] as num).toInt(),
+        quantity: entry['quantity'] != 0,
+        cost: entry['cost'] != 0,
+      )) {
+        throw _UndoBlocked('「${item.name}」后来又改过');
+      }
       int back(int now, String key) {
         final v = now + (entry[key] as num).toInt();
         return v < 0 ? 0 : v;
@@ -297,6 +319,95 @@ Future<bool> _undoMore(AppDatabase db, Map<String, dynamic> entry) async {
       );
       return true;
   }
+}
+
+/// 这一项后来又改过等原因撤不了。抛它之前什么都没写。
+class _UndoBlocked implements Exception {
+  const _UndoBlocked(this.reason);
+
+  final String reason;
+}
+
+/// 第 [log] 条流水之后又手动改过数量或花费（只看这次也动过的那样）。
+/// 用户填的是盘出来的数，再按差额退会得到两次都没填过的值。撤销掉的调整流水已删，不算。
+Future<bool> _adjustedSince(AppDatabase db, int itemId, int log, {required bool quantity, required bool cost}) async {
+  final later = await (db.select(db.itemLogs)
+        ..where((l) =>
+            l.itemId.equals(itemId) &
+            l.id.isBiggerThanValue(log) &
+            l.kind.equals('adjust') &
+            l.deletedAt.isNull()))
+      .get();
+  return later.any((l) => (quantity && l.deltaQuantity != 0) || (cost && l.amount != 0));
+}
+
+/// 只把这次改过的换回去：数量和花费按差额退，之后的买入、使用照样算数。
+Future<bool> _undoItemUpdate(AppDatabase db, int id, Map<String, dynamic> entry) async {
+  final item = (await ItemRepository(db).getItemDetail(id))?.item;
+  if (item == null) return false;
+  final logId = (entry['log'] as num?)?.toInt();
+  final logs = await (db.select(db.itemLogs)..where((l) => l.itemId.equals(id) & l.deletedAt.isNull())).get();
+  final old = Map<String, dynamic>.from(entry['old'] as Map);
+  final current = _ItemFields.of(item).toJson();
+  var after = entry['new'] is Map ? Map<String, dynamic>.from(entry['new'] as Map) : null;
+  if (after == null) {
+    // 旧版记录没存改后的值：这一行最后一次写入就是这次改动，才能确定没人再动过。
+    final log = logs.where((l) => l.id == logId).firstOrNull;
+    if (log == null || item.updatedAt != log.updatedAt || logs.any((l) => l.id > log.id)) {
+      throw _UndoBlocked('「${item.name}」的记录是旧版本存的，分不清后来有没有改过');
+    }
+    after = current;
+  }
+  final changed = {for (final k in old.keys) if (old[k] != after[k]) k};
+  if (changed.any((k) => k != 'quantity' && k != 'cost' && current[k] != after![k]) ||
+      await _adjustedSince(
+        db,
+        id,
+        ((entry['seen'] ?? logId ?? 0) as num).toInt(),
+        quantity: changed.contains('quantity'),
+        cost: changed.contains('cost'),
+      )) {
+    throw _UndoBlocked('「${item.name}」后来又改过');
+  }
+  final before = _ItemFields.fromJson(old);
+  if (changed.contains('type_id') &&
+      before.typeId != null &&
+      !(await _typeNames(db, item.ledgerId)).containsKey(before.typeId)) {
+    throw _UndoBlocked('「${item.name}」原来的类型已经删掉了');
+  }
+  if (changed.contains('name') &&
+      (await _activeItems(db, item.ledgerId)).any((i) => i.id != id && i.name == before.name)) {
+    throw _UndoBlocked('「${before.name}」这个名字已经被用了');
+  }
+  int back(int now, String key) => math.max(0, now - ((after![key] as num).toInt() - (old[key] as num).toInt()));
+  var quantity = back(item.quantity, 'quantity');
+  // 调整之后用到过 0，按差额退会和流水对不上：本来对得上的，照剩下的流水算，和同步时一致。
+  if (logId != null && logs.any((l) => l.kind == 'create') && item.quantity == replayQuantity(logs)) {
+    quantity = replayQuantity(logs.where((l) => l.id != logId));
+  }
+  Value<T> put<T>(String key, T value) => changed.contains(key) ? Value(value) : const Value.absent();
+  await (db.update(db.items)..where((i) => i.id.equals(id))).write(
+    ItemsCompanion(
+      typeId: put('type_id', before.typeId),
+      name: put('name', before.name),
+      brand: put('brand', before.brand),
+      spec: put('spec', before.spec),
+      unit: put('unit', before.unit),
+      quantity: Value(quantity),
+      totalCost: Value(back(item.totalCost, 'cost')),
+      purchasedAt: put('purchased_at', before.purchasedAt),
+      channel: put('channel', before.channel),
+      location: put('location', before.location),
+      expiryAt: put('expiry_at', before.expiryAt),
+      trackingMode: put('tracking', before.tracking),
+      targetCost: put('target', before.target),
+      updatedAt: Value(DateTime.now()),
+      deviceId: Value(db.deviceId),
+      rev: Value(item.rev + 1),
+    ),
+  );
+  if (logId != null) await ItemRepository(db).removeLog(logId);
+  return true;
 }
 
 /// 物品能编辑的内容。

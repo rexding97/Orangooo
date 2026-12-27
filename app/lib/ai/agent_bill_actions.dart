@@ -300,25 +300,38 @@ extension AgentBillActions on AgentActionExecutor {
     return AgentExecution(
       cardSummary: gone.isEmpty ? '已调整图片顺序' : '已删除 ${gone.length} 张图片',
       observationSummary: '已调整账单 #$billId 的图片',
-      undo: {'action': 'bill.images', 'bill_id': billId, 'all': all, 'gone': gone},
+      undo: {'action': 'bill.images', 'bill_id': billId, 'all': all, 'gone': gone, 'left': v['left']},
     );
   }
 
   Future<String> undoBillImages(Map<String, dynamic> undo) async {
     final billId = _id(undo['bill_id'], 'bill_id');
+    List<int> ids(String key) => [for (final id in undo[key] as List) (id as num).toInt()];
+    final all = ids('all'), gone = ids('gone');
+    final left = undo['left'] is List ? ids('left') : null;
     final repo = AttachmentRepository(db);
-    await db.transaction(() async {
-      for (final id in undo['gone'] as List) {
-        await repo.restoreAttachment((id as num).toInt());
+    Future<List<int>> order() async =>
+        [for (final a in await repo.getAttachments(AttachmentOwnerType.bill, billId)) a.id];
+    return db.transaction(() async {
+      if (await BillRepository(db).getBill(billId) == null) {
+        throw const AgentActionException('账单已经删掉了，没有撤销');
       }
-      final now = [for (final a in await repo.getAttachments(AttachmentOwnerType.bill, billId)) a.id];
-      final old = [for (final id in undo['all'] as List) (id as num).toInt()];
+      final before = await order();
+      // 这次留下的图相对先后变了就是后来又调过；旧版记录没存改后的顺序，分不清，也不动顺序。
+      final reordered = left == null || left.where(before.contains).join(',') != before.where(left.contains).join(',');
+      final why = left == null ? '这条记录是旧版本存的，分不清后来有没有调过顺序' : '后来又调过顺序';
+      if (reordered && gone.isEmpty) throw AgentActionException('$why，顺序没有动，没有撤销');
+      for (final id in gone) {
+        await repo.restoreAttachment(id);
+      }
+      final now = await order();
+      final first = reordered ? before : [...all.where(now.contains)];
       await repo.reorderAttachments(
         ownerType: AttachmentOwnerType.bill,
         ownerId: billId,
-        orderedIds: [...old.where(now.contains), ...now.where((id) => !old.contains(id))],
+        orderedIds: [...first, ...now.where((id) => !first.contains(id))],
       );
+      return reordered ? '已恢复删掉的图片。$why，顺序没有动' : '已恢复原来的图片';
     });
-    return '已恢复原来的图片';
   }
 }

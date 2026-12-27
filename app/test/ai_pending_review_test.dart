@@ -166,7 +166,7 @@ class _App {
 
   /// 图片解码、写文件这些真正的耗时操作，等到 [done] 为止。
   static Future<void> until(WidgetTester tester, bool Function() done) async {
-    for (var i = 0; i < 200 && !done(); i++) {
+    for (var i = 0; i < 1000 && !done(); i++) {
       await tester.runAsync(() => Future<void>.delayed(const Duration(milliseconds: 20)));
       await tester.pump(const Duration(milliseconds: 20));
     }

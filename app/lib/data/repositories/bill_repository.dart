@@ -325,6 +325,31 @@ class BillRepository {
     }
   }
 
+  /// 只留本次撤销会删除的行。关联的新增、移除或改动也算冲突。
+  /// 在保存事务结束前读取一次，撤销事务内再读取一次。Drift 行按字段比较。
+  Future<Set<Object>> deletionSnapshot(Iterable<int> bills, Iterable<int> refunds) async {
+    final ids = bills.toSet();
+    final standalone = refunds.toSet();
+    if (ids.isEmpty && standalone.isEmpty) return const {};
+    final related = await (db.select(db.refunds)
+          ..where((r) => r.deletedAt.isNull() & (r.billId.isIn(ids) | r.id.isIn(standalone))))
+        .get();
+    final refundIds = related.map((r) => r.id);
+    return {
+      ...await _activeBills(ids),
+      ...related,
+      if (ids.isNotEmpty)
+        ...await (db.select(db.billTags)
+              ..where((l) => l.deletedAt.isNull() & l.billId.isIn(ids)))
+            .get(),
+      ...await (db.select(db.attachments)
+            ..where((a) => a.deletedAt.isNull() &
+                ((a.ownerType.equalsValue(AttachmentOwnerType.bill) & a.ownerId.isIn(ids)) |
+                    (a.ownerType.equalsValue(AttachmentOwnerType.refund) & a.ownerId.isIn(refundIds)))))
+          .get(),
+    };
+  }
+
   /// 软删除账单，并级联软删除它的退款与全部图片附件（同步时作为墓碑推送）。
   Future<void> softDeleteBill(int id) async {
     final current = await getBill(id);

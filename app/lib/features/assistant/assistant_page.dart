@@ -101,11 +101,7 @@ class _AssistantPageState extends ConsumerState<AssistantPage> {
       context,
       '记好了 ${saved.count} 笔${saved.held > 0 ? '，还有 ${saved.held} 笔待核对' : ''}',
       actionLabel: undo == null ? null : '撤销',
-      onAction: undo == null
-          ? null
-          : () => undo().catchError((Object e) {
-              if (mounted) showAppSnack(context, '没撤销成：$e');
-            }),
+      onAction: undo == null ? null : () => saved.undoWithFeedback(context),
     );
   }
 

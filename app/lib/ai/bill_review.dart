@@ -1,6 +1,6 @@
 import 'dart:io';
 
-import 'package:flutter/foundation.dart' show listEquals;
+import 'package:flutter/foundation.dart' show listEquals, setEquals;
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:path/path.dart' as p;
 
@@ -93,6 +93,13 @@ class ReviewSaved {
   bool get canUndo => _canUndo();
 
   int get count => billIds.length + refunds;
+}
+
+class ReviewUndoConflict implements Exception {
+  const ReviewUndoConflict();
+
+  @override
+  String toString() => '账单或待核对内容后来有变动，已保留当前记录';
 }
 
 class BillReview {
@@ -513,9 +520,11 @@ class BillReview {
     final billIds = <AiDraftState, int>{};
     final refundIds = <int>[];
     final created = <AiDraftState, int>{};
+    final newRefunds = <int>[];
+    late final Set<Object> savedRows;
+    final billRepo = _ref.read(billRepositoryProvider);
+    final refundRepo = _ref.read(refundRepositoryProvider);
     await db.transaction(() async {
-      final billRepo = _ref.read(billRepositoryProvider);
-      final refundRepo = _ref.read(refundRepositoryProvider);
       final attachments = _ref.read(attachmentRepositoryProvider);
       for (final e in go) {
         if (e.isRefund) continue;
@@ -582,11 +591,27 @@ class BillReview {
           reason: d.note.trim().isNotEmpty ? d.note.trim() : d.merchant.trim(),
         );
         refundIds.add(id);
+        newRefunds.add(id);
         if (images[d]!.isNotEmpty) {
           await attachments.addAttachments(ownerType: AttachmentOwnerType.refund, ownerId: id, items: images[d]!);
         }
       }
+      savedRows = await billRepo.deletionSnapshot(created.values, newRefunds);
     });
+    // 并发确认同一批时，只有实际写入的一方能结束任务和恢复草稿。
+    // 重放方不能清理第一次确认仍在使用的截图。
+    if (created.isEmpty && newRefunds.isEmpty && (billIds.isNotEmpty || refundIds.isNotEmpty)) {
+      return ReviewSaved._(
+        billIds: [...billIds.values],
+        billDates: [for (final d in billIds.keys) d.occurredAt ?? now],
+        refunds: refundIds.length,
+        skippedDuplicates: 0,
+        held: held.length,
+        originals: const {},
+        canUndo: () => false,
+        undo: () async {},
+      );
+    }
     await _learn(created, ledger.id);
 
     _jobs.discardFinished();
@@ -618,9 +643,34 @@ class BillReview {
     }
 
     var undone = false;
-    bool canUndo() => !undone && after.entries.every((e) => e.value.isEmpty
+    Future<void>? inFlight;
+    bool unchanged() => after.entries.every((e) => e.value.isEmpty
         ? _jobs.isFinished(e.key)
         : _jobs.byId(e.key.id) == e.key && listEquals(e.key.drafts, e.value));
+
+    Future<void> undoOnce() async {
+      if (undone) return;
+      if (!unchanged()) throw const ReviewUndoConflict();
+      await db.transaction(() async {
+        final current = await billRepo.deletionSnapshot(created.values, newRefunds);
+        if (!setEquals(savedRows, current) || !unchanged()) throw const ReviewUndoConflict();
+        for (final id in newRefunds) {
+          await refundRepo.softDeleteRefund(id);
+        }
+        await billRepo.batchDeleteBills(created.values);
+      });
+      undone = true;
+      for (final d in relinked) {
+        d.refundBillId = null;
+      }
+      for (final (job, drafts, saved) in before) {
+        job
+          ..drafts = drafts
+          ..savedBillIds = saved;
+        _jobs.restoreFinished(job);
+      }
+    }
+
     return ReviewSaved._(
       billIds: [...billIds.values],
       billDates: [for (final d in billIds.keys) d.occurredAt ?? now],
@@ -628,27 +678,8 @@ class BillReview {
       skippedDuplicates: all.where((e) => picked.contains(e.draft) && e.draft.skip && (e.draft.duplicate != null || e.draft.twin != null)).length,
       held: held.length,
       originals: originals,
-      canUndo: canUndo,
-      undo: () async {
-        if (undone) return;
-        undone = true;
-        await db.transaction(() async {
-          final refundRepo = _ref.read(refundRepositoryProvider);
-          for (final id in refundIds) {
-            await refundRepo.softDeleteRefund(id);
-          }
-          await _ref.read(billRepositoryProvider).batchDeleteBills(billIds.values);
-        });
-        for (final d in relinked) {
-          d.refundBillId = null;
-        }
-        for (final (job, drafts, saved) in before) {
-          job
-            ..drafts = drafts
-            ..savedBillIds = saved;
-          _jobs.restoreFinished(job);
-        }
-      },
+      canUndo: () => !undone && inFlight == null && unchanged(),
+      undo: () => inFlight ??= undoOnce().whenComplete(() { inFlight = null; }),
     );
   }
 

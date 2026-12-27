@@ -10,6 +10,7 @@ import 'package:image_picker/image_picker.dart';
 import 'package:material_ui/material_ui.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 import 'package:chengtuan_ledger/ai/ai_channel.dart';
+import 'package:chengtuan_ledger/ai/bill_review.dart' show ReviewUndoConflict;
 import 'package:chengtuan_ledger/ai/ai_import_api.dart';
 import 'package:chengtuan_ledger/ai/ai_draft_store.dart';
 import 'package:chengtuan_ledger/ai/ai_import_job.dart';
@@ -410,6 +411,35 @@ void main() {
     await loadTestFonts();
     await SvgAssetCache.preload();
   });
+
+  for (final conflict in [false, true]) {
+    testWidgets('撤销写入失败可重试，账单冲突不重试：冲突=$conflict', (tester) async {
+      await tester.pumpWidget(MaterialApp(theme: buildAppTheme(appThemes.first), home: const Scaffold()));
+      final context = tester.element(find.byType(Scaffold));
+      var attempts = 0, opened = 0;
+      final saved = AiImportSaveResult(
+        count: 1, billDates: const [], canRetryUndo: () => true,
+        undo: () async {
+          attempts++;
+          if (conflict) throw const ReviewUndoConflict();
+          if (attempts == 1) throw StateError('write failed');
+        },
+      );
+      await saved.undoWithFeedback(context, onSuccess: () async { opened++; });
+      await tester.pumpAndSettle();
+      expect(opened, 0);
+      final retry = find.text('重试撤销');
+      if (conflict) {
+        expect(retry, findsNothing);
+        expect(find.textContaining('已保留当前记录'), findsOneWidget);
+      } else {
+        await tester.tap(retry);
+        await tester.pumpAndSettle();
+        expect(attempts, 2);
+        expect(opened, 1);
+      }
+    });
+  }
 
   testWidgets('AI 导入主流程：组装 context、合并/未归类/编辑/排序、保存账单退款与图片顺序', (tester) async {
     late int parentTagId;

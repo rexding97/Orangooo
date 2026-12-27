@@ -751,7 +751,7 @@ class _HomePageState extends ConsumerState<HomePage>
     final undo = result.undo;
     final label = undo == null ? '跳转' : '撤销';
     final action = undo != null
-        ? () => _undoReview(undo)
+        ? () => result.undoWithFeedback(context, onSuccess: _openPending)
         : savedBillId == null
         ? null
         : () => _jumpToBill(savedBillId);
@@ -768,18 +768,6 @@ class _HomePageState extends ConsumerState<HomePage>
         onAction: action,
       );
     }
-  }
-
-  /// 刚记的这批都不算，回到清单里重新核对。
-  Future<void> _undoReview(Future<void> Function() undo) async {
-    ScaffoldMessenger.of(context).hideCurrentSnackBar();
-    try {
-      await undo();
-    } catch (e) {
-      if (mounted) showAppSnack(context, '没撤销成：$e');
-      return;
-    }
-    if (mounted) await _openPending();
   }
 
   // ---------------------------------------------------------------------------

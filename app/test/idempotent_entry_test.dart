@@ -106,6 +106,53 @@ void main() {
     expect(saved[0].billIds, saved[1].billIds);
   });
 
+  test('撤销整批前核对新增退款，冲突时任何一笔都不删除', () async {
+    await legacy([_draft('午饭', 1000), _draft('晚饭', 2000)]);
+    final saved = await (await review(await boot())).save();
+    await RefundRepository(db).addRefund(billId: saved.billIds.last, amountCents: 100, occurredAt: DateTime(2026,12,19));
+    await expectLater(saved.undo(), throwsA(isA<ReviewUndoConflict>()));
+    expect(await bills(), hasLength(2));
+    expect((await refunds()).single.amount, 100);
+  });
+
+  test('截图保存后改备注不会被旧撤销删掉', () async {
+    await legacy([_draft('午饭', 1000)]);
+    final saved = await (await review(await boot())).save();
+    await BillRepository(db).updateTexts(saved.billIds.single, note: '手工修改');
+    await expectLater(saved.undo(), throwsA(isA<ReviewUndoConflict>()));
+    expect((await bills()).single.note, '手工修改');
+  });
+
+  test('撤销回滚后可重试，并发重试只恢复一份草稿', () async {
+    await legacy([_draft('午饭', 1000)]);
+    final saved = await (await review(await boot())).save();
+    await db.customStatement("CREATE TRIGGER fail_undo BEFORE UPDATE OF deleted_at ON bills BEGIN SELECT RAISE(ABORT,'blocked'); END");
+    final failure = throwsA(predicate((e) => e.toString().contains('blocked')));
+    await Future.wait([expectLater(saved.undo(), failure), expectLater(saved.undo(), failure)]);
+    expect(saved.canUndo, isTrue);
+    expect(await bills(), hasLength(1));
+    await db.customStatement('DROP TRIGGER fail_undo');
+    await Future.wait([saved.undo(), saved.undo()]);
+    expect(saved.canUndo, isFalse);
+    expect(await bills(), isEmpty);
+    expect(drafts.readAll(), hasLength(1));
+  });
+
+  test('重复确认返回旧账单，第二次撤销不能删掉第一次的记录', () async {
+    await legacy([_draft('午饭', 1000)]);
+    final r = await review(await boot());
+    final saves = await Future.wait([r.save(), r.save()]);
+    final replay = saves.singleWhere((s) => !s.canUndo);
+    await replay.undo();
+    expect((await bills()).single.id, saves.first.billIds.single);
+    // readAll 会清理没有 JSON 的目录，模拟重启前不能调用它。
+    expect(File(drafts.imagePath(_key, 'draft.json')).existsSync(), isFalse);
+    await saves.singleWhere((s) => s.canUndo).undo();
+    expect(await bills(), isEmpty);
+    expect(drafts.readAll(), hasLength(1));
+    expect(File(drafts.imagePath(_key, '0.png')).existsSync(), isTrue);
+  });
+
   test('部分保存后重启：留下的不串号，记过的不重复', () async {
     final old = await legacy([
       _draft('橙子的奶茶', 1000),

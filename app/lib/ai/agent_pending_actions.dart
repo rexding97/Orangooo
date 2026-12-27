@@ -445,7 +445,11 @@ extension AssistantPending on AgentActionExecutor {
           drop ? '已去掉 ${list.length} 笔' : '已记下 ${saved.count} 笔${saved.held > 0 ? '，还有 ${saved.held} 笔待核对' : ''}',
           () async {
             if (!saved.canUndo) throw const AgentActionException('后来又处理过别的待核对，放不回去了。要改的话到账单里改');
-            await saved.undo();
+            try {
+              await saved.undo();
+            } on ReviewUndoConflict catch (e) {
+              throw AgentActionException(e.toString());
+            }
             if (drop) {
               for (final (d, skip, chosen) in skips) {
                 d

@@ -7,7 +7,7 @@ dart analyze scenarios
 flutter test --no-pub --concurrency=1 --reporter expanded scenarios
 ```
 
-2026-12-27 治理后，上海时区 148 项全部通过，纽约时区的 29 项也通过。多台设备离线后合并超额时，明细都保留并标出「待核对」：账单按 0 元计入，存钱余额照实为负。G01 和 Y12 直连两处的判据按这条规则改过。各轮小节里“当前存在失败项”指当轮审查时的状态。
+2026-12-27 前二十轮治理后，上海时区原 148 项全部通过，纽约时区的 29 项也通过。多台设备离线后合并超额时，明细都保留并标出「待核对」：账单按 0 元计入，存钱余额照实为负。G01 和 Y12 直连两处的判据按这条规则改过。各轮小节里“当前存在失败项”指当轮审查时的状态。
 
 这组测试独立于默认的 `flutter test`。已知问题保留正确行为的断言，缺陷存在时命令会返回非零值。可用编号定位单个场景，例如 `flutter test --no-pub scenarios/sync_test.dart --plain-name A02`。
 
@@ -146,3 +146,23 @@ flutter test --no-pub --reporter expanded scenarios/kill_test.dart --plain-name 
 | Z07 | v2 旧库升级到回填账户时被杀。版本号、表结构、账单原样，重开后升到最新。 |
 
 这组只模拟进程被杀，不模拟断电、系统缓存丢失或安卓上的文件系统行为。
+
+## 性能复测
+
+按原数据规模复跑 P01、P02、P04、P10、P15、P16、Y19。P01 使用生产路径的单图引用查询，保留全量枚举用于查找缺图。Y19 使用生产分批保存逻辑，并计入结束时的写入。累计字节是每次保存后的文件大小之和，不等于磁盘物理写入量。
+
+```bash
+TZ=Asia/Shanghai flutter test --no-pub --concurrency=1 --reporter expanded scenarios --name 'P01|P02|P04|P10|P15|P16|Y19'
+```
+
+## 第 21–30 轮增量验证
+
+[连续操作](continuity_test.dart)覆盖存钱撤销、旧图清点、直连重放、逻辑引用、随机账务模型和截断备份恢复。[截图撤销](capture_undo_test.dart)覆盖手工编辑与事务失败。每个时区 13 项。V21 删除目标分支、V25 已编辑分支和 V29 已修复并加入默认回归。V25 同时要求返回明确的冲突提示并保留编辑。目录测试已包含这两个文件。默认回归还检查重复确认只有一份撤销凭据，并发撤销收到相同的事务结果，重试后原截图仍可用。
+
+```bash
+TZ=Asia/Shanghai flutter test --no-pub --concurrency=1 --reporter expanded scenarios/continuity_test.dart scenarios/capture_undo_test.dart
+TZ=America/New_York flutter test --no-pub --concurrency=1 --reporter expanded scenarios/continuity_test.dart scenarios/capture_undo_test.dart
+TZ=Asia/Shanghai flutter test --no-pub --reporter expanded scenarios/decade_benchmark.dart
+```
+
+[十年规模基准](decade_benchmark.dart)单独运行，使用临时磁盘库，最大一百万笔。主库约 252 MB，另需日志和临时空间。输出重开首查、后五次中位数、主库字节和进程 RSS。只核对金额，不设时间门槛。

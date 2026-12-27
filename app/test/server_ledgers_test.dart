@@ -376,9 +376,9 @@ void main() {
       await settle(tester);
     }
 
-    /// 下载要真的读写数据库，等它做完。
+    /// 下载要真的读写数据库，等它做完。平时十几轮，机器忙时见过五十多轮，上限留足。
     Future<void> work(WidgetTester tester, bool Function() done) async {
-      for (var i = 0; i < 100 && !done(); i++) {
+      for (var i = 0; i < 500 && !done(); i++) {
         await tester.runAsync(() => Future<void>.delayed(const Duration(milliseconds: 20)));
         await tester.pump();
       }

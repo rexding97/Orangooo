@@ -7,7 +7,7 @@ dart analyze scenarios
 flutter test --no-pub --concurrency=1 --reporter expanded scenarios
 ```
 
-2026-12-27 第一批治理后，上海时区 148 项中 142 项通过。仍失败的 6 项是 A02、Y12 两项、G01（多台设备离线后合并超额）、I02（多台设备补货后库存对不上）和 K01（两个分类都有预算时的迁移），等规则确定后处理。各轮小节里“当前存在失败项”指当轮审查时的状态。
+2026-12-27 治理后，上海时区 148 项全部通过，纽约时区的 29 项也通过。多台设备离线后合并超额时，明细都保留并标出「待核对」：账单按 0 元计入，存钱余额照实为负。G01 和 Y12 直连两处的判据按这条规则改过。各轮小节里“当前存在失败项”指当轮审查时的状态。
 
 这组测试独立于默认的 `flutter test`。已知问题保留正确行为的断言，缺陷存在时命令会返回非零值。可用编号定位单个场景，例如 `flutter test --no-pub scenarios/sync_test.dart --plain-name A02`。
 
@@ -25,13 +25,13 @@ flutter test --no-pub --concurrency=1 --reporter expanded scenarios
 | 文件 | 场景与检查目标 |
 | --- | --- |
 | [operations_test.dart](operations_test.dart) | F01–F05 检查导入并发、跨日查重、事务回滚、附件失败及选择保持。B01–B03 验证撤销、批量回滚和大 ID 列表。C01–C02 核对账户迁移和恢复引用。I01 检查并发补货。P10 测量导入预览。 |
-| [shared_data_test.dart](shared_data_test.dart) | I02 两端同时补货后核对流水、数量和成本。G01 观察两端离线取款合并后的余额，当前用例按不静默透支的建议检查。 |
+| [shared_data_test.dart](shared_data_test.dart) | I02 两端同时补货后核对流水、数量和成本。G01 核对两端离线取款合并后余额照实为负、流水都在，并能查出透支的目标和金额。 |
 | [upgrade_test.dart](upgrade_test.dart) | M01 在临时库中模拟旧版缺少预算唯一索引，分别测试一条和两条同周期预算。仅复现该项升级条件。 |
 
 ## 解释结果
 
 - S06 通过重建 Provider 容器和回放提交前的文件模拟中断，数据库保留。真机进程终止和文件系统行为需要另测。
-- A02 的负数断言用于发现异常合并。修复时还要验证退款明细、冲突提示和两端最终一致性，不能仅把负值显示成零。
+- A02、Y12 除了支出不为负，还核对每台设备都查得出超额的准确金额，不能仅把负值显示成零。
 - P10 包含工作区打开、脚本和查重，用 `flutter test --no-pub scenarios/operations_test.dart --plain-name P10` 单独运行。P01 和 P02 的性能比较请单独运行 `flutter test --no-pub --reporter expanded scenarios/scale_test.dart`。保持机器、模式、数据规模一致。指标不含网络耗时，点查询仅用作对照。
 - 修复时在相同场景先复现再验证。将稳定通过的正确性用例纳入默认回归，更新本页和对应审查记录。避免跳过失败断言或把错误结果设为预期。
 

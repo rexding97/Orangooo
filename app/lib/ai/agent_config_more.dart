@@ -145,7 +145,7 @@ Future<void> _applyMore(
         '${occurrenceDateKey(entry.occurredAt)} ${entry.amount > 0 ? '存入' : '取出'} ${_yuan(entry.amount.abs())}',
         '删除',
       ));
-      undo({'id': id});
+      undo({'id': id, 'uuid': entry.uuid, 'rev': entry.rev + 1, 'goal': entry.goalId});
       return;
 
     case 'item.add':
@@ -258,6 +258,14 @@ Future<bool> _undoMore(AppDatabase db, Map<String, dynamic> entry) async {
     case 'savings.entry_delete':
       final row = await (db.select(db.savingsEntries)..where((e) => e.id.equals(id))).getSingleOrNull();
       if (row == null || row.deletedAt == null) return false;
+      if (entry.containsKey('uuid') &&
+          (entry['uuid'] != row.uuid || entry['rev'] != row.rev || entry['goal'] != row.goalId)) {
+        throw const _UndoBlocked('这条存取记录后来又改过');
+      }
+      final goal = await (db.select(db.savingsGoals)
+            ..where((g) => g.id.equals(row.goalId) & g.deletedAt.isNull()))
+          .getSingleOrNull();
+      if (goal == null) throw const _UndoBlocked('原来的存钱目标已删除');
       await (db.update(db.savingsEntries)..where((e) => e.id.equals(id))).write(
         SavingsEntriesCompanion(deletedAt: const Value(null), updatedAt: Value(now), rev: Value(row.rev + 1)),
       );

@@ -66,6 +66,16 @@ void main() {
         ],
       );
 
+  test('存钱目标已删除时，撤销不得单独复活流水', () async {
+    final repo = SavingsRepository(db);
+    final goal = await repo.createGoal(ledgerId: ledgerId, name: '旅行', targetAmountCents: 10000);
+    final entry = await repo.addEntry(goalId: goal, amountCents: 500, occurredAt: DateTime(2026));
+    final result = await run(config([{'do': 'savings.entry_delete', 'entry_id': entry}]));
+    await repo.deleteGoal(goal);
+    await expectLater(executor.undo(result.undo), throwsA(isA<AgentActionException>()));
+    expect((await db.select(db.savingsEntries).getSingle()).deletedAt, isNotNull);
+  });
+
   test('看一笔的全部内容；改退款、删退款都能撤销，超过可退金额不让改', () async {
     final id = await bill();
     final refunds = RefundRepository(db);

@@ -4,11 +4,9 @@
 
 ## 开发流程
 
-1. Fork 仓库并创建分支。
-2. 范围尽量小：一个 PR 解决一个问题。
-3. 提交前本地运行：
-   - `cd server && go test ./...`
-   - `cd app && flutter analyze && flutter test`
+1. 先开 Issue 描述问题或需求，小改动可以直接提交 PR。Fork 仓库并创建分支。
+2. 一个 PR 解决一个问题。
+3. 提交前按[运行测试](docs/development.md#运行测试)检查同步服务、发现服务和 Flutter 客户端。
 4. PR 描述里写清楚：改了什么、为什么、怎么验证、是否有迁移/同步兼容影响。
 
 ## 许可

@@ -5,7 +5,8 @@
   <a href="https://orangooo.rexding.cn">官网和下载</a> ·
   <a href="https://github.com/rexding97/Orangooo/releases/latest">安装包</a> ·
   <a href="docs/how-it-works.md">它怎么工作</a> ·
-  <a href="docs/self-hosting.md">自己搭服务器</a>
+  <a href="docs/self-hosting.md">自己搭服务器</a> ·
+  <a href="docs/README.md">文档索引</a>
 </p>
 
 ## 1. 截图就能记
@@ -107,13 +108,14 @@ HTTPS、公网访问、备份恢复、Linux systemd 和不用 Docker 的装法�
 | `--data` / `LEDGERD_DATA` | 数据目录 | `./data` |
 | `--addr` / `LEDGERD_ADDR` | 监听地址 | `127.0.0.1:50009` |
 | `--ai-env` / `LEDGERD_AI_ENV` | AI 配置文件 | `ai.env` |
+| `--closed-registration` / `LEDGERD_CLOSED_REGISTRATION=1` | 关闭自助注册，仍可用 CLI 创建账号 | 默认开放 |
 | `--plan` / `LEDGERD_PLAN_FILE` | 用户等级和额度，对外开放注册时才需要，见[自托管](docs/self-hosting.md) | 空 = 不限 |
 | `DEEPSEEK_API_KEY` | 服务端 AI Key（也可写在 `ai.env`） | 空 = AI 关闭 |
 | `DEEPSEEK_BASE_URL` | OpenAI 兼容 Chat Completions Base URL | `https://api.deepseek.com` |
 | `DEEPSEEK_MODEL` | 模型名 | `deepseek-chat` |
 | `DEEPSEEK_THINKING` | `disabled` / `enabled`，是否让模型先思考（思考更慢） | 不传（服务商默认） |
 
-说明：服务端不配置 AI 时，同步、账本、预算等所有基础功能照常工作；AI 接口返回 `503 ai_not_configured`。旧版服务端 OCR（`server/ocr/main.swift`）是 macOS 可选的兼容组件；新客户端已经使用手机端本地 OCR，自托管 Linux 环境不需要它。
+说明：服务端不配置 AI 时，同步、账本、预算等所有基础功能照常工作；AI 接口返回 `503 ai_not_configured`。手机本地识别有文字时无需服务端 OCR。若要处理整批无文字的图片或兼容旧版图片识别，请参阅[自托管指南](docs/self-hosting.md)。
 
 </details>
 
@@ -131,7 +133,7 @@ docker-compose.yml   服务端一键启动
 <details>
 <summary>构建安卓应用</summary>
 
-要求：Flutter 3.50+ / Dart 3.14+、Android SDK、JDK 17。
+要求：Flutter 3.50+ / Dart ^3.14.3、Android SDK、JDK 17。
 
 ```bash
 cd app
@@ -155,9 +157,10 @@ go build -o ledgerd .
 ./ledgerd --data ./data serve --addr 127.0.0.1:50009
 ```
 
-首次使用在另一个终端创建用户：
+首次使用时，在另一个终端从仓库根目录运行以下命令创建用户：
 
 ```bash
+cd server
 ./ledgerd --data ./data user add --username alice --display 我 --ledger home
 ```
 
@@ -174,17 +177,7 @@ data/
 
 ## 文档
 
-- [工作流程图解](docs/how-it-works.md)：用流程图看懂每个功能
-- [自托管指南](docs/self-hosting.md)：Docker、手动部署、HTTPS、账号管理、常见问题
-- [备份与恢复](docs/backup-restore.md)：备份文件、恢复步骤、校验
-- [架构与数据模型](docs/architecture.md)：客户端/服务端/同步/AI 数据流
-- [同步协议 v1](docs/sync-protocol.md)
-- [AI 导入接口](docs/ai-import.md)
-- [账号、多账本与共享](docs/accounts-ledger.md)
-- [隐私与数据边界](docs/privacy.md)
-- [已知限制](docs/known-limitations.md)
-- [开发与贡献指南](docs/development.md)
-- [更新记录](CHANGELOG.md)
+[完整文档索引](docs/README.md)按使用、部署和开发分类。常用入口包括[隐私说明](docs/privacy.md)、[备份与恢复](docs/backup-restore.md)、[开发指南](docs/development.md)和[更新日志](CHANGELOG.md)。
 
 ## 许可
 

@@ -24,7 +24,7 @@
 - `POST /v1/auth/login` `{username, password, device_id, device_name}` → `200 {token, user:{uuid, username, display, member_uuid}, ledger:{uuid, name}}`
 - token：32 字节随机数，base64url；服务端只存 sha256。每个设备一个 token，可 `ledgerd token revoke` 吊销。
 - 之后所有请求带 `Authorization: Bearer <token>`；无效返回 `401 {error:"unauthorized"}`，App 回到登录页但**不清本地数据**。
-- 每个请求只作用于 token 当前所属的账本（多账本见 [accounts-ledger.md](accounts-ledger.md)）。服务端按 token 的账本隔离数据，客户端不能指定 ledger。
+- 同步和附件请求可用 `X-Ledger-Uuid` 指定账本。服务端校验成员关系并回显账本 UUID。仅在未带该头时使用账号当前激活的账本。详见[多账本约定](accounts-ledger.md)。
 
 ## 3. 同步模型
 
@@ -155,6 +155,7 @@
 ### 4.2 图片
 
 - 推送记录前，先确保该附件的 blob 已上传：`HEAD /v1/blobs/<sha>` 不存在就 `PUT /v1/blobs/<sha>`（原图）和 `PUT /v1/blobs/<sha>/thumb`（缩略图）。
+- 图片空间已满、或本机原图/图标的内容和 sha256 对不上时，客户端跳过这张图、记在本机补传清单里，记录照常推送；清单在记录出队前落盘，之后每次同步重试。
 - 拉到别人的附件：后台下载缩略图；原图在**全屏查看时**才下载，下载中显示缩略图 + 转圈。
 - 本地缺图时 UI 不能崩，显示占位。
 

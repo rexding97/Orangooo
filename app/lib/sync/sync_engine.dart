@@ -2190,8 +2190,7 @@ class SyncEngine {
     final file = task.isIcon
         ? mediaStore.iconFile(task.relativePath)
         : mediaStore.thumbFile(task.relativePath);
-    await file.parent.create(recursive: true);
-    await file.writeAsBytes(bytes, flush: true);
+    await MediaStore.writeFile(file, bytes);
   }
 
   /// 需要上传 blob 的附件 / 自定义图标（来自待推送记录）。
@@ -2237,7 +2236,6 @@ class SyncEngine {
     required String relativePath,
   }) async {
     final file = mediaStore.originalFile(relativePath);
-    await file.parent.create(recursive: true);
-    await file.writeAsBytes(bytes, flush: true);
+    await MediaStore.writeFile(file, bytes);
   }
 }

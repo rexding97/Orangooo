@@ -160,8 +160,10 @@ class CloudBackupController extends Notifier<CloudBackupStatus> {
   Future<void> setEnabled(bool on) async {
     final s = _state()
       ..enabled = on
-      ..enabledAt = on ? DateTime.now() : null
-      ..save();
+      ..enabledAt = on ? DateTime.now() : null;
+    // 自己关掉的，不再挂着上次的失败。
+    if (!on) s.lastError = '';
+    s.save();
     state = CloudBackupStatus(config: state.config, state: s);
     // 关掉以后，别的手机上不再显示「这部手机在备份」。
     if (!on) {

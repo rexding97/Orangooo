@@ -4,6 +4,7 @@ import 'dart:typed_data';
 import 'dart:ui' as ui;
 
 import 'package:crypto/crypto.dart';
+import 'package:flutter/foundation.dart' show listEquals;
 import 'package:flutter_image_compress/flutter_image_compress.dart';
 import 'package:path/path.dart' as p;
 import 'package:path_provider/path_provider.dart';
@@ -69,6 +70,39 @@ class MediaStore {
     await iconsDir.create(recursive: true);
   }
 
+  static final _random = math.Random();
+
+  /// 文件在、内容的 sha256 也对得上。边读边算，不把整张图放进内存。
+  static Future<bool> hasDigest(File file, String digest) async {
+    try {
+      if (!await file.exists()) return false;
+      return (await sha256.bind(file.openRead()).first).toString() == digest;
+    } on FileSystemException {
+      return false;
+    }
+  }
+
+  /// 手头有正确内容时，逐字节比对就行，不用再算一遍摘要。文件不超过 2MB，直接同步读。
+  static bool _holds(File file, Uint8List bytes) =>
+      file.existsSync() && file.lengthSync() == bytes.length && listEquals(file.readAsBytesSync(), bytes);
+
+  /// 先写到旁边再改名：写到一半被杀不会留下半张图。临时文件名各不相同，同一张图并发写也互不影响。
+  static Future<void> writeFile(File target, List<int> bytes) async {
+    await target.parent.create(recursive: true);
+    final part = File(
+      '${target.path}.${DateTime.now().microsecondsSinceEpoch}-${_random.nextInt(1 << 32)}.tmp',
+    );
+    try {
+      await part.writeAsBytes(bytes, flush: true);
+      await part.rename(target.path);
+    } catch (_) {
+      try {
+        await part.delete();
+      } catch (_) {}
+      rethrow;
+    }
+  }
+
   /// 自定义图标的绝对路径（[relativePath] 例如 `media/icons/<sha256>.png`）。
   File iconFile(String relativePath) => File(p.join(rootDir.path, relativePath));
 
@@ -78,9 +112,7 @@ class MediaStore {
     final digest = sha256.convert(bytes).toString();
     final relativePath = 'media/icons/$digest.png';
     final file = iconFile(relativePath);
-    if (!await file.exists()) {
-      await file.writeAsBytes(bytes, flush: true);
-    }
+    if (!_holds(file, bytes)) await writeFile(file, bytes);
     return relativePath;
   }
 
@@ -145,14 +177,12 @@ class MediaStore {
     final originalPath = _originalRelPath(digest, extension);
     final thumbPath = _thumbRelPath(digest);
 
+    // 只看文件在不在的话，坏掉的同名文件会一直留着。
     final original = originalFile(originalPath);
-    if (!await original.exists()) {
-      await original.parent.create(recursive: true);
-      await original.writeAsBytes(bytes, flush: true);
-    }
+    if (!_holds(original, bytes)) await writeFile(original, bytes);
 
     final thumb = thumbFile(thumbPath);
-    if (!await thumb.exists()) {
+    if (!_readableThumb(thumb)) {
       await _writeThumbnail(bytes, thumb);
     }
 
@@ -167,16 +197,28 @@ class MediaStore {
     );
   }
 
+  /// 缩略图没有摘要可核对：认得出宽高、结尾也在（没被截断）就算好的。
+  static bool _readableThumb(File thumb) {
+    if (!thumb.existsSync()) return false;
+    final bytes = thumb.readAsBytesSync();
+    if (parseImageSize(bytes) == null) return false;
+    // PNG 以 IEND 块收尾，JPEG 以 FFD9 收尾。
+    final tail = bytes[0] == 0x89
+        ? const [0x49, 0x45, 0x4E, 0x44, 0xAE, 0x42, 0x60, 0x82]
+        : const [0xFF, 0xD9];
+    return bytes.length > tail.length && listEquals(bytes.sublist(bytes.length - tail.length), tail);
+  }
+
   Future<void> _writeThumbnail(Uint8List bytes, File target) async {
     try {
       final thumbBytes = await buildThumbnailBytes(bytes);
       if (thumbBytes != null && thumbBytes.isNotEmpty) {
-        await target.writeAsBytes(thumbBytes, flush: true);
+        await writeFile(target, thumbBytes);
         return;
       }
     } catch (_) {}
     // 极端格式压缩失败时退回原图字节，保证列表仍能显示。
-    await target.writeAsBytes(bytes, flush: true);
+    await writeFile(target, bytes);
   }
 
   /// 生成 720px 宽、顶部最多保留 1.25 高宽比的缩略图。

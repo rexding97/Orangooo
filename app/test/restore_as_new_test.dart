@@ -205,6 +205,21 @@ void main() {
       await until(tester, find.text('→ /'));
     });
 
+    testWidgets('恢复好了但打不开：账本留着，不说恢复失败', (tester) async {
+      await open(tester);
+      await tapKey(tester, 'backup-restore-new');
+      await until(tester, key('name-field'));
+      await tapKey(tester, 'name-ok');
+      await until(tester, key('confirm-ok'));
+      manager.error = StateError('打不开');
+      await tapKey(tester, 'confirm-ok');
+      await until(tester, find.textContaining('没能打开'));
+      expect(find.textContaining('已恢复为新账本'), findsOneWidget);
+      expect(find.textContaining('恢复失败'), findsNothing);
+      expect(manager.calls.last, 'activate new');
+      expect(manager.ledgers.map((l) => l.localId), ['a', 'new']);
+    });
+
     testWidgets('备份是坏的：删掉没建完的新账本，说明现有账本没变', (tester) async {
       final bad = File('${Directory.systemTemp.path}/chengtuan-bad-backup')..writeAsStringSync('{}');
       await open(tester, pick: bad);

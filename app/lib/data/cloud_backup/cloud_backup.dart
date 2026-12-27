@@ -1,13 +1,12 @@
 import 'dart:convert';
 import 'dart:io';
+import 'dart:typed_data';
 
 import 'package:archive/archive_io.dart';
 import 'package:crypto/crypto.dart' as hash;
 import 'package:path/path.dart' as p;
 
 import '../../ai/ai_preferences.dart';
-import '../../sync/sync_engine.dart';
-import '../../sync/versions/record_schema.dart';
 import '../backup/ledger_backup.dart';
 import '../database/app_database.dart';
 import '../media/media_store.dart';
@@ -27,6 +26,8 @@ class CloudBackupState {
 
   final File _file;
 
+  static const unreadable = '备份记录读不出来，请重新打开自动备份';
+
   /// 这本账开没开自动备份，什么时候开的。
   bool enabled = false;
   DateTime? enabledAt;
@@ -38,6 +39,10 @@ class CloudBackupState {
 
   /// 上次传上去的账单数据的指纹，没变就不重复传。
   String lastHash = '';
+
+  /// 这部手机最近传成功的那份账单数据的文件名；网盘上没有它了就得重传。
+  /// 只认自己传的：别的手机传的更新一份，未必带着这里还没同步出去的账单。
+  String lastSnapshot = '';
   int images = 0;
 
   /// 还没传上去的图片数（没连 Wi-Fi，或者中途断了）。
@@ -46,6 +51,10 @@ class CloudBackupState {
   /// 手机上没有原图（或分类图标）、也没要到的张数。
   int thumbOnly = 0;
   final Set<String> uploaded = {};
+
+  /// 传过的每个文件在网盘上应有的大小。定期核对清空 [uploaded] 时留着：
+  /// 本机没有原图的，只能靠它认出网盘上那份坏没坏。
+  final Map<String, int> sizes = {};
 
   /// 上面这些记的是哪个网盘位置、哪个恢复码；换了就都不算数。
   String target = '';
@@ -56,7 +65,9 @@ class CloudBackupState {
   /// 忘掉「已经传过什么」，下次对着网盘重新核对。
   void forgetUploaded() {
     lastHash = '';
+    lastSnapshot = '';
     uploaded.clear();
+    sizes.clear();
     checkedAt = null;
   }
 
@@ -64,6 +75,7 @@ class CloudBackupState {
 
   static CloudBackupState load(MediaStore store) {
     final state = CloudBackupState(fileOf(store));
+    if (!state._file.existsSync()) return state;
     try {
       final j = jsonDecode(state._file.readAsStringSync()) as Map<String, dynamic>;
       DateTime? time(Object? v) => v is String ? DateTime.tryParse(v) : null;
@@ -74,33 +86,45 @@ class CloudBackupState {
         ..lastTry = time(j['last_try'])
         ..lastError = '${j['last_error'] ?? ''}'
         ..lastHash = '${j['last_hash'] ?? ''}'
+        ..lastSnapshot = '${j['last_snapshot'] ?? ''}'
         ..images = j['images'] as int? ?? 0
         ..pending = j['pending'] as int? ?? 0
         ..thumbOnly = j['thumb_only'] as int? ?? 0
         ..target = '${j['target'] ?? ''}'
         ..checkedAt = time(j['checked_at'])
-        ..uploaded.addAll([for (final n in j['uploaded'] as List? ?? const []) '$n']);
-    } catch (_) {}
+        ..uploaded.addAll([for (final n in j['uploaded'] as List? ?? const []) '$n'])
+        ..sizes.addAll(Map<String, int>.from(j['sizes'] as Map? ?? const {}));
+    } catch (_) {
+      // 读出来的会是「没开」：不说一声的话，自动备份就悄悄停了。
+      state.lastError = unreadable;
+    }
     return state;
   }
 
-  void save() => _file.writeAsStringSync(
-    jsonEncode({
-      'enabled': enabled,
-      'enabled_at': enabledAt?.toIso8601String(),
-      'last_ok': lastOk?.toIso8601String(),
-      'last_try': lastTry?.toIso8601String(),
-      'last_error': lastError,
-      'last_hash': lastHash,
-      'images': images,
-      'pending': pending,
-      'thumb_only': thumbOnly,
-      'target': target,
-      'checked_at': checkedAt?.toIso8601String(),
-      'uploaded': uploaded.toList(),
-    }),
-    flush: true,
-  );
+  /// 先写到旁边再改名：写到一半被杀，读出来的会是全空的状态，自动备份就悄悄关掉了。
+  void save() {
+    final part = File('${_file.path}.tmp')
+      ..writeAsStringSync(
+        jsonEncode({
+          'enabled': enabled,
+          'enabled_at': enabledAt?.toIso8601String(),
+          'last_ok': lastOk?.toIso8601String(),
+          'last_try': lastTry?.toIso8601String(),
+          'last_error': lastError,
+          'last_hash': lastHash,
+          'last_snapshot': lastSnapshot,
+          'images': images,
+          'pending': pending,
+          'thumb_only': thumbOnly,
+          'target': target,
+          'checked_at': checkedAt?.toIso8601String(),
+          'uploaded': uploaded.toList(),
+          'sizes': sizes,
+        }),
+        flush: true,
+      );
+    part.renameSync(_file.path);
+  }
 }
 
 /// 网盘上的一本账。
@@ -243,10 +267,9 @@ class CloudBackup {
             ..limit(1))
           .getSingle();
       final dir = '$root/ledgers/${ledger.uuid}';
+      final (all: exported, :images) = await LedgerBackupService(db: db, mediaStore: mediaStore).read();
       final records = [
-        for (final r in RecordSchema.dropDangling(
-          await SyncEngine(db: db, mediaStore: mediaStore).exportAllRecords(),
-        ))
+        for (final r in exported)
           // 各手机的备份情况不算账本内容：每次备份完都会变，算进去就天天都要重传。
           if (!(r.table == 'ai_memories' && r.data['kind'] == AiPreferencesRepository.backupKind))
             r.toJson(),
@@ -254,7 +277,7 @@ class CloudBackup {
       final digest = hash.sha256.convert(utf8.encode(jsonEncode(records))).toString();
       final at = (now ?? DateTime.now()).toUtc();
       final kept = await dav.list('$dir/snapshots') ?? const <String>[];
-      if (digest != state.lastHash || !kept.any(_snapshot.hasMatch)) {
+      if (digest != state.lastHash || !kept.contains(state.lastSnapshot)) {
         await dav.ensureDir('$dir/snapshots');
         final manifest = jsonEncode({
           'format': LedgerBackupService.format,
@@ -264,16 +287,17 @@ class CloudBackup {
           'include_images': false,
           'records': records,
         });
+        final name = snapshotName(at);
         await dav.putSafely(
-          '$dir/snapshots/${snapshotName(at)}',
+          '$dir/snapshots/$name',
           await key.seal(gzip.encode(utf8.encode(manifest)), 'snapshot'),
         );
         state
           ..lastHash = digest
+          ..lastSnapshot = name
           ..save();
       }
 
-      final images = await LedgerBackupService(db: db, mediaStore: mediaStore).images();
       final shards = <String, Map<String, int?>>{};
       var pending = 0;
       var thumbOnly = 0;
@@ -286,7 +310,17 @@ class CloudBackup {
         Future<File?> Function() onPhone, [
         Future<File?> Function()? orElse,
       ]) async {
-        Future<File?> source() async => await onPhone() ?? await orElse?.call();
+        /// 要传的内容。原图和图标按内容命名，对不上就是坏了，不能顶着这个名字传上去。
+        Future<Uint8List?> content() async {
+          for (final get in [onPhone, ?orElse]) {
+            final file = await get();
+            if (file == null) continue;
+            final bytes = await file.readAsBytes();
+            if (kind == 't' ? bytes.isNotEmpty : hash.sha256.convert(bytes).toString() == sha) return bytes;
+          }
+          return null;
+        }
+
         final name = key.name(kind, sha);
         if (state.uploaded.contains('$kind$name')) return true;
         if (!withImages) return false;
@@ -298,14 +332,23 @@ class CloudBackup {
           have = shards[shard] = {...?listed};
         }
         final there = have.containsKey('$name.ogb');
-        final file = there ? await onPhone() : await source();
-        // 传到一半断了，有的网盘会留下半个文件：大小对不上就重传。
         final size = have['$name.ogb'];
-        final whole =
-            there && (file == null || size == null || size == await file.length() + BackupKey.overhead);
-        if (!whole) {
-          if (file == null) return false;
-          await dav.put('$shard/$name.ogb', await key.seal(await file.readAsBytes(), 'blob'));
+        final recorded = state.sizes['$kind$name'];
+        final file = there ? await onPhone() : null;
+        final onDisk = file == null ? null : await file.length() + BackupKey.overhead;
+        // 缩略图会重新生成，以手机上现有的为准；原图和图标内容不会变，以传成功时记下的为准。
+        final expected = kind == 't' ? onDisk ?? recorded : recorded ?? onDisk;
+        // 传到一半断了，有的网盘会留下半个文件：大小对不上就重传。没记过大小、手机上也没有的，
+        // 只能认出连加密开销都不够的。大小一样但内容坏了的，不下载下来发现不了。
+        final broken =
+            there && size != null && (expected == null ? size <= BackupKey.overhead : size != expected);
+        if (there && !broken) {
+          if (size != null && expected != null) state.sizes['$kind$name'] = size;
+        } else {
+          final bytes = await content();
+          if (bytes == null) return false;
+          await dav.put('$shard/$name.ogb', await key.seal(bytes, 'blob'));
+          state.sizes['$kind$name'] = bytes.length + BackupKey.overhead;
         }
         state.uploaded.add('$kind$name');
         if (++sinceSave >= 20) {
@@ -370,6 +413,8 @@ class CloudBackup {
       // 清理旧的账单数据文件；清不掉不算这次备份失败，下次再清。
       try {
         for (final old in expired(await dav.list('$dir/snapshots') ?? const [])) {
+          // 别的手机时钟快一点，自己刚传的就不是当天最后一份：删了等于这次白备份。
+          if (old == state.lastSnapshot) continue;
           await dav.delete('$dir/snapshots/$old');
         }
       } on WebDavException {

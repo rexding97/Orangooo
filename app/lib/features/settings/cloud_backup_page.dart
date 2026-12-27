@@ -10,6 +10,7 @@ import '../../core/router/app_router.dart';
 import '../../core/theme/app_colors.dart';
 import '../../core/theme/app_tints.dart';
 import '../../core/utils/format.dart';
+import '../../core/widgets/candy_widgets.dart';
 import '../../ai/ai_preferences.dart';
 import '../../data/backup/ledger_backup.dart';
 import '../../data/cloud_backup/backup_crypto.dart';
@@ -351,8 +352,13 @@ class _CloudBackupPageState extends ConsumerState<CloudBackupPage> {
           danger: false,
         );
         if (!open || !mounted) return;
-        await manager.activate(made.localId);
-        if (mounted) context.go(AppRoutes.home);
+        // 账本已经恢复好了，打不开不能报成恢复失败，不然会再恢复出一本。
+        try {
+          await manager.activate(made.localId);
+          if (mounted) context.go(AppRoutes.home);
+        } catch (_) {
+          if (mounted) showAppSnack(context, '没能打开，请到「我的账本」里再试');
+        }
       } catch (_) {
         if (created != null) {
           try {
@@ -660,11 +666,12 @@ class _CloudBackupPageState extends ConsumerState<CloudBackupPage> {
           const SizedBox(height: 8),
           _bar(c, status.progress?.fraction, const ValueKey('cloud-progress')),
         ],
-        if (!status.running && status.on && (s?.lastError ?? '').isNotEmpty)
+        // 没开着也要显示：备份记录读不出来时，开关就是关着的。
+        if (!status.running && (s?.lastError ?? '').isNotEmpty)
           Padding(
             padding: const EdgeInsets.only(top: 8),
             child: NoticeBox(
-              '上次没成功：${s!.lastError}',
+              status.on ? '上次没成功：${s!.lastError}' : s!.lastError,
               key: const ValueKey('cloud-error'),
               tone: NoticeTone.warning,
             ),

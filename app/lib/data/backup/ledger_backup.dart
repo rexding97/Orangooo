@@ -33,7 +33,7 @@ class LedgerBackupExport {
   /// 备份了多少张图（账单图片和自定义图标）。
   final int imageCount;
 
-  /// 其中多少张拿不到原图，只有缩略图。
+  /// 其中多少张拿不到完好的原图，只有缩略图（图标则是没有）。
   final int missingOriginals;
   final int bytes;
 }
@@ -87,15 +87,14 @@ class LedgerBackupService {
   // 导出
   // -------------------------------------------------------------------------
 
-  /// 写到 [target]。手机上没有的原图用 [fetchOriginal] 临时取一份（取不到返回 null）。
+  /// 写到 [target]。手机上没有、或者已经损坏的原图用 [fetchOriginal] 临时取一份（取不到返回 null）。
   Future<LedgerBackupExport> exportTo(
     File target, {
     bool includeImages = true,
     Future<File?> Function(String sha256)? fetchOriginal,
     BackupProgress? onProgress,
   }) async {
-    final records = RecordSchema.dropDangling(await _engine.exportAllRecords());
-    final images = includeImages ? await this.images() : const <BackupImage>[];
+    final (all: records, :images) = await read(includeImages: includeImages);
     final ledger = await (db.select(db.ledgers)
           ..where((l) => l.deletedAt.isNull())
           ..limit(1))
@@ -122,18 +121,19 @@ class LedgerBackupService {
         if (image.thumb != null && await image.thumb!.exists()) {
           await zip.addFile(image.thumb!, 'thumbs/${image.sha}.jpg', ZipFileEncoder.store);
         }
+        // 坏掉的当作本机没有：装进去的话，恢复时才发现用不了。
         final local = image.file;
-        if (await local.exists()) {
+        if (await MediaStore.hasDigest(local, image.sha)) {
           await zip.addFile(local, '${image.folder}/${image.sha}', ZipFileEncoder.store);
           continue;
         }
         final fetched = image.isIcon ? null : await fetchOriginal?.call(image.sha);
-        if (fetched == null) {
+        if (fetched != null && await MediaStore.hasDigest(fetched, image.sha)) {
+          await zip.addFile(fetched, '${image.folder}/${image.sha}', ZipFileEncoder.store);
+        } else {
           missing++;
-          continue;
         }
-        await zip.addFile(fetched, '${image.folder}/${image.sha}', ZipFileEncoder.store);
-        await fetched.delete();
+        await fetched?.delete();
       }
       onProgress?.call(images.length, images.length);
       await zip.close();
@@ -151,6 +151,17 @@ class LedgerBackupService {
       bytes: await target.length(),
     );
   }
+
+  /// 要备份的记录和图片清单。两样在同一个事务里读：分两次读的话，中间删掉或新加的图
+  /// 会让备份里的账单和图片对不上。读文件、传网络都放在事务外面。
+  Future<({List<SyncRecord> all, List<BackupImage> images})> read({bool includeImages = true}) =>
+      db.transaction(() async {
+        final records = await _engine.exportAllRecords();
+        return (
+          all: RecordSchema.dropDangling(records),
+          images: includeImages ? await images() : <BackupImage>[],
+        );
+      });
 
   /// 这本账用到的全部图片（账单图片和自定义图标），同一张只列一次。
   Future<List<BackupImage>> images() async {
@@ -200,8 +211,10 @@ class LedgerBackupService {
     }
     final isZip = await _isZip(file);
     final staging = _Staging(Directory(p.join(mediaStore.rootDir.path, 'media-restoring')));
-    await staging.reset();
     try {
+      await staging.reset();
+      // 会失败的准备都要在换账本之前做完：换完才报错，用户会以为账本没变。
+      await mediaStore.ensureDirectories();
       final records = isZip
           ? await _readZip(file, staging, onProgress)
           : await _readOldJson(await file.readAsString(), staging);
@@ -209,14 +222,16 @@ class LedgerBackupService {
       await staging.mergeInto(Directory(p.join(mediaStore.rootDir.path, 'media')));
       mediaStore.forgetVerifiedThumbs();
       await _replaceRecords(asNew == null ? records : _renumber(records, asNew));
-      await mediaStore.ensureDirectories();
       return LedgerBackupImportResult(
         recordCount: records.length,
         imageCount: staging.images.length,
         damagedImages: staging.damaged,
       );
     } finally {
-      await staging.discard();
+      // 临时目录删不掉不要紧，下次恢复开头会再清；不能让它盖住原来的错误，或把恢复成功报成失败。
+      try {
+        await staging.discard();
+      } catch (_) {}
     }
   }
 

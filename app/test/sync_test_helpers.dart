@@ -119,6 +119,9 @@ class FakeSyncBackend {
   /// 注册要填的邀请码；null 表示不用邀请码。
   String? registerInvite;
 
+  /// 服务端收下推送之后做点什么（比如断网）。
+  void Function()? afterPush;
+
   /// 图片空间满了：新图片一律拒收。
   bool storageFull = false;
   int blobGetCalls = 0;
@@ -390,7 +393,9 @@ class FakeSyncApiClient implements SyncApiClient {
     final during = backend.duringPush;
     backend.duringPush = null;
     await during?.call();
-    return backend.push(records);
+    final result = backend.push(records);
+    backend.afterPush?.call();
+    return result;
   }
 
   @override

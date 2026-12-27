@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
 
@@ -251,4 +252,195 @@ void main() {
     expect(await Directory(p.join(store.rootDir.path, 'media-restoring')).exists(), isFalse);
   });
 
+  Future<(AppDatabase, MediaStore, int)> ledgerWithBill(
+    Directory tmp,
+    String name,
+    int cents, {
+    QueryInterceptor? hook,
+  }) async {
+    final store = MediaStore(Directory(p.join(tmp.path, name)));
+    await store.ensureDirectories();
+    QueryExecutor executor = NativeDatabase.memory();
+    if (hook != null) executor = executor.interceptWith(hook);
+    final db = AppDatabase(executor, deviceId: name);
+    addTearDown(db.close);
+    await seedIfNeeded(db, now: DateTime(2026, 12, 1));
+    final ledger = (await db.select(db.ledgers).get()).single;
+    final billId = await BillRepository(db).createBill(
+      ledgerId: ledger.id,
+      type: BillType.expense,
+      amountCents: cents,
+      occurredAt: DateTime(2026, 12, 18),
+    );
+    return (db, store, billId);
+  }
+
+  Future<String> attach(AppDatabase db, MediaStore store, int billId) async {
+    final bytes = Uint8List.fromList(List<int>.generate(128, (i) => i));
+    final sha = sha256.convert(bytes).toString();
+    final original = 'media/originals/${sha.substring(0, 2)}/$sha.jpg';
+    await store.originalFile(original).parent.create(recursive: true);
+    await store.originalFile(original).writeAsBytes(bytes);
+    await AttachmentRepository(db).addAttachment(
+      ownerType: AttachmentOwnerType.bill,
+      ownerId: billId,
+      sha256: sha,
+      originalPath: original,
+      thumbPath: 'media/thumbs/$sha.jpg',
+      kind: 'bill',
+    );
+    return sha;
+  }
+
+  test('导出遇到损坏的原图和图标：能要到好的就装好的，要不到就如实计数', () async {
+    final tmp = await Directory.systemTemp.createTemp('chengtuan_backup_damaged_');
+    addTearDown(() => tmp.delete(recursive: true));
+    final store = MediaStore(Directory(p.join(tmp.path, 'a')));
+    final db = AppDatabase(NativeDatabase.memory(), deviceId: 'damaged');
+    addTearDown(db.close);
+    await seedIfNeeded(db, now: DateTime(2026, 12, 1));
+    final ledger = (await db.select(db.ledgers).get()).first;
+    final bill = await BillRepository(db).createBill(
+      ledgerId: ledger.id,
+      type: BillType.expense,
+      amountCents: 900,
+      occurredAt: DateTime(2026, 12, 18),
+      title: '团子的午饭',
+      account: '微信支付',
+    );
+    final good = File('assets/demo/demo_1.png').readAsBytesSync();
+    final image = await store.importBytes(good, extension: '.png');
+    await AttachmentRepository(db).addAttachment(
+      ownerType: AttachmentOwnerType.bill,
+      ownerId: bill,
+      sha256: image.sha256,
+      originalPath: image.originalPath,
+      thumbPath: image.thumbPath,
+      kind: 'bill',
+    );
+    final icon = await store.saveIconPng(Uint8List.fromList([137, 80, 78, 71, 1, 2, 3, 4]));
+    await (db.update(db.categories)..where((c) => c.name.equals('奶茶')))
+        .write(CategoriesCompanion(iconType: const Value('custom'), iconRef: Value(icon)));
+    store.originalFile(image.originalPath).writeAsBytesSync([...good]..[20] ^= 1);
+    store.iconFile(icon).writeAsBytesSync([1]);
+
+    final service = LedgerBackupService(db: db, mediaStore: store);
+    final zip = File(p.join(tmp.path, 'out.zip'));
+    final fetched = File(p.join(tmp.path, 'fetched'));
+    final repaired = await service.exportTo(
+      zip,
+      fetchOriginal: (_) async => fetched..writeAsBytesSync(good),
+    );
+    expect((repaired.imageCount, repaired.missingOriginals), (2, 1), reason: '图标没有别处可要');
+    final entry = ZipDecoder().decodeBytes(zip.readAsBytesSync()).findFile('originals/${image.sha256}')!;
+    expect(sha256.convert(entry.readBytes()!).toString(), image.sha256);
+    expect(fetched.existsSync(), isFalse);
+
+    // 要来的也是坏的，一样算缺。
+    final missed = await service.exportTo(
+      zip,
+      fetchOriginal: (_) async => fetched..writeAsBytesSync(good.sublist(1)),
+    );
+    expect(missed.missingOriginals, 2);
+    final names = [for (final f in ZipDecoder().decodeBytes(zip.readAsBytesSync()).files) f.name];
+    expect(names.where((n) => n.startsWith('originals/') || n.startsWith('icons/')), isEmpty);
+    expect(fetched.existsSync(), isFalse);
+  });
+
+  test('导出读记录的同时附件被删：备份里的记录和图片对得上', () async {
+    final tmp = await Directory.systemTemp.createTemp('chengtuan_backup_read_');
+    addTearDown(() => tmp.delete(recursive: true));
+    final hook = _AfterAttachmentsRead();
+    final (db, store, billId) = await ledgerWithBill(tmp, 'a', 100, hook: hook);
+    final sha = await attach(db, store, billId);
+    final outside = Zone.current;
+    Future<void>? removed;
+    // 附件记录刚读出来就删：从事务外面发起，和界面上点删除一样。
+    hook.action = () => outside.run(() {
+      removed = db.customStatement('UPDATE attachments SET deleted_at = 1');
+    });
+
+    final zip = File(p.join(tmp.path, 'a.zip'));
+    final exported = await LedgerBackupService(db: db, mediaStore: store).exportTo(zip);
+    await removed;
+    expect(exported.imageCount, 1);
+    expect(
+      ZipDecoder().decodeBytes(await zip.readAsBytes()).files.map((f) => f.name),
+      contains('originals/$sha'),
+    );
+  });
+
+  test('覆盖恢复：换账本之前出错，旧账不动，报的是原来的错；换完以后清理出错仍算成功', () async {
+    final tmp = await Directory.systemTemp.createTemp('chengtuan_restore_fail_');
+    final locked = <String>[];
+    addTearDown(() async {
+      for (final dir in locked) {
+        await Process.run('chmod', ['700', dir]);
+      }
+      await tmp.delete(recursive: true);
+    });
+    final (source, sourceStore, _) = await ledgerWithBill(tmp, 'source', 222);
+    final zip = File(p.join(tmp.path, 'backup.zip'));
+    await LedgerBackupService(db: source, mediaStore: sourceStore).exportTo(zip);
+    final (db, store, _) = await ledgerWithBill(tmp, 'target', 111);
+    final service = LedgerBackupService(db: db, mediaStore: store);
+    Future<int> amount() async => (await db.select(db.bills).get()).single.amount;
+
+    // 图片目录建不出来。
+    await store.iconsDir.delete();
+    File(store.iconsDir.path).createSync();
+    await expectLater(service.importFile(zip), throwsA(isA<FileSystemException>()));
+    expect(await amount(), 111);
+    File(store.iconsDir.path).deleteSync();
+
+    // 让临时目录删不掉。
+    void lockStaging(int done, int total) {
+      final dir = p.join(store.rootDir.path, 'media-restoring', 'locked');
+      Directory(p.join(dir, 'child')).createSync(recursive: true);
+      Process.runSync('chmod', ['500', dir]);
+      locked.add(dir);
+    }
+
+    void unlock() {
+      for (final dir in locked) {
+        Process.runSync('chmod', ['700', dir]);
+      }
+      locked.clear();
+    }
+
+    await db.customStatement(
+      """CREATE TRIGGER fail_bill BEFORE INSERT ON bills BEGIN SELECT RAISE(ABORT,'写不进去'); END""",
+    );
+    await expectLater(
+      service.importFile(zip, onProgress: lockStaging),
+      throwsA(predicate((e) => '$e'.contains('写不进去'))),
+    );
+    expect(await amount(), 111);
+    unlock();
+
+    await db.customStatement('DROP TRIGGER fail_bill');
+    await service.importFile(zip, onProgress: lockStaging);
+    expect(await amount(), 222);
+    expect(locked, isNotEmpty);
+  }, skip: Platform.isWindows ? '靠 chmod 让目录删不掉' : false);
+}
+
+/// 读完附件记录后插一脚。
+class _AfterAttachmentsRead extends QueryInterceptor {
+  void Function()? action;
+
+  @override
+  Future<List<Map<String, Object?>>> runSelect(
+    QueryExecutor executor,
+    String statement,
+    List<Object?> args,
+  ) async {
+    final rows = await super.runSelect(executor, statement, args);
+    if (statement.contains('FROM attachments')) {
+      final run = action;
+      action = null;
+      run?.call();
+    }
+    return rows;
+  }
 }

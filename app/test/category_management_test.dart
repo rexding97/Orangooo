@@ -3,6 +3,7 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:chengtuan_ledger/data/database/app_database.dart';
 import 'package:chengtuan_ledger/data/database/tables.dart';
 import 'package:chengtuan_ledger/data/repositories/bill_repository.dart';
+import 'package:chengtuan_ledger/data/repositories/budget_repository.dart';
 import 'package:chengtuan_ledger/data/repositories/category_repository.dart';
 import 'package:chengtuan_ledger/data/repositories/ledger_repository.dart';
 import 'package:chengtuan_ledger/data/repositories/recurring_repository.dart';
@@ -318,6 +319,184 @@ void main() {
       expect(await categories.deleteCategoryTree(categoryId: medical.id), 0);
       final all = await categories.getCategories(includeHidden: true);
       expect(all.any((c) => c.id == medical.id), isFalse);
+    });
+
+    test('迁移到同周期已有预算的目标：目标预算保留，旧预算停用并进同步队列', () async {
+      final snackId = await categories.createCategory(ledgerId: ledgerId, name: '零食');
+      final diningId = await categories.createCategory(ledgerId: ledgerId, name: '餐饮预算');
+      final budgets = BudgetRepository(db);
+      final snackBudget = await budgets.createBudget(
+        ledgerId: ledgerId,
+        categoryId: snackId,
+        period: BudgetPeriod.monthly,
+        amountCents: 5000,
+      );
+      final diningBudget = await budgets.createBudget(
+        ledgerId: ledgerId,
+        categoryId: diningId,
+        period: BudgetPeriod.monthly,
+        amountCents: 8000,
+      );
+      await db.customStatement('DELETE FROM sync_outbox');
+      final forecast = await categories.budgetsToDisableOnDeleteTree(
+        categoryId: snackId,
+        targetCategoryId: diningId,
+      );
+      expect(forecast.map((b) => b.id), [snackBudget]);
+      // 只读提示不改数据。
+      expect((await budgets.getBudgets()).length, 2);
+
+      await categories.deleteCategoryTree(
+        categoryId: snackId,
+        targetCategoryId: diningId,
+      );
+      final active = await budgets.getBudgets();
+      expect(active.map((b) => b.id), [diningBudget]);
+      expect(active.single.amount, 8000);
+      expect(active.single.rev, 1);
+
+      final stored = (await db.select(db.budgets).get()).firstWhere((b) => b.id == snackBudget);
+      expect(stored.deletedAt, isNotNull);
+      expect(stored.rev, 2);
+      final outbox = await db.select(db.syncOutbox).get();
+      expect(
+        outbox.any((o) => o.tableKey == 'budgets' && o.rowUuid == stored.uuid),
+        isTrue,
+      );
+    });
+
+    test('只有年度冲突：年度旧预算停用，月度预算照常挪到目标', () async {
+      final aId = await categories.createCategory(ledgerId: ledgerId, name: '零食A');
+      final bId = await categories.createCategory(ledgerId: ledgerId, name: '餐饮B');
+      final budgets = BudgetRepository(db);
+      final aMonthly = await budgets.createBudget(
+        ledgerId: ledgerId,
+        categoryId: aId,
+        period: BudgetPeriod.monthly,
+        amountCents: 5000,
+      );
+      final aYearly = await budgets.createBudget(
+        ledgerId: ledgerId,
+        categoryId: aId,
+        period: BudgetPeriod.yearly,
+        amountCents: 50000,
+      );
+      final bYearly = await budgets.createBudget(
+        ledgerId: ledgerId,
+        categoryId: bId,
+        period: BudgetPeriod.yearly,
+        amountCents: 80000,
+      );
+
+      await categories.deleteCategoryTree(categoryId: aId, targetCategoryId: bId);
+      final active = await budgets.getBudgets();
+      expect(active.map((b) => b.id).toSet(), {aMonthly, bYearly});
+      expect(active.firstWhere((b) => b.id == aMonthly).categoryId, bId);
+      expect(active.firstWhere((b) => b.id == bYearly).amount, 80000);
+      final storedYearly = (await db.select(db.budgets).get()).firstWhere((b) => b.id == aYearly);
+      expect(storedYearly.deletedAt, isNotNull);
+      expect(storedYearly.rev, 2);
+    });
+
+    test('目标是二级分类时旧预算停用', () async {
+      final aId = await categories.createCategory(ledgerId: ledgerId, name: '零食C');
+      final tea = await cat('奶茶');
+      final budgets = BudgetRepository(db);
+      final aBudget = await budgets.createBudget(
+        ledgerId: ledgerId,
+        categoryId: aId,
+        period: BudgetPeriod.monthly,
+        amountCents: 5000,
+      );
+      await categories.deleteCategoryTree(categoryId: aId, targetCategoryId: tea.id);
+      expect(await budgets.getBudgets(), isEmpty);
+      final stored = (await db.select(db.budgets).get()).firstWhere((b) => b.id == aBudget);
+      expect(stored.deletedAt, isNotNull);
+      expect(stored.rev, 2);
+    });
+
+    test('没有账单也不给目标时旧预算停用；软删分类和直接迁移同样处理', () async {
+      final budgets = BudgetRepository(db);
+      final aId = await categories.createCategory(ledgerId: ledgerId, name: '零食D');
+      final aBudget = await budgets.createBudget(
+        ledgerId: ledgerId,
+        categoryId: aId,
+        period: BudgetPeriod.monthly,
+        amountCents: 5000,
+      );
+      await categories.deleteCategoryTree(categoryId: aId);
+      expect(await budgets.getBudgets(), isEmpty);
+      expect(
+        (await db.select(db.budgets).get()).firstWhere((b) => b.id == aBudget).deletedAt,
+        isNotNull,
+      );
+
+      final softId = await categories.createCategory(ledgerId: ledgerId, name: '零食E');
+      final softBudget = await budgets.createBudget(
+        ledgerId: ledgerId,
+        categoryId: softId,
+        period: BudgetPeriod.yearly,
+        amountCents: 30000,
+      );
+      await categories.softDeleteCategory(softId);
+      expect(await budgets.getBudgets(), isEmpty);
+      expect(
+        (await db.select(db.budgets).get()).firstWhere((b) => b.id == softBudget).deletedAt,
+        isNotNull,
+      );
+
+      final moveId = await categories.createCategory(ledgerId: ledgerId, name: '零食F');
+      final targetId = await categories.createCategory(ledgerId: ledgerId, name: '餐饮F');
+      final moveBudget = await budgets.createBudget(
+        ledgerId: ledgerId,
+        categoryId: moveId,
+        period: BudgetPeriod.monthly,
+        amountCents: 5000,
+      );
+      await budgets.createBudget(
+        ledgerId: ledgerId,
+        categoryId: targetId,
+        period: BudgetPeriod.monthly,
+        amountCents: 8000,
+      );
+      await categories.deleteCategoryWithMigration(categoryId: moveId, targetCategoryId: targetId);
+      expect((await budgets.getBudgets()).single.amount, 8000);
+      expect(
+        (await db.select(db.budgets).get()).firstWhere((b) => b.id == moveBudget).deletedAt,
+        isNotNull,
+      );
+    });
+
+    test('一次删两个分类迁到同一目标：先删的预算挪过去，后删的停用', () async {
+      final aId = await categories.createCategory(ledgerId: ledgerId, name: '零食G');
+      final bId = await categories.createCategory(ledgerId: ledgerId, name: '零食H');
+      final cId = await categories.createCategory(ledgerId: ledgerId, name: '餐饮G');
+      final budgets = BudgetRepository(db);
+      final aBudget = await budgets.createBudget(
+        ledgerId: ledgerId,
+        categoryId: aId,
+        period: BudgetPeriod.monthly,
+        amountCents: 5000,
+      );
+      final bBudget = await budgets.createBudget(
+        ledgerId: ledgerId,
+        categoryId: bId,
+        period: BudgetPeriod.monthly,
+        amountCents: 6000,
+      );
+      await categories.deleteCategoryTree(categoryId: aId, targetCategoryId: cId);
+      final afterA = await budgets.getBudgets();
+      expect(afterA.map((b) => b.id).toSet(), {aBudget, bBudget});
+      expect(afterA.firstWhere((b) => b.id == aBudget).categoryId, cId);
+
+      await categories.deleteCategoryTree(categoryId: bId, targetCategoryId: cId);
+      final afterB = await budgets.getBudgets();
+      expect(afterB.single.id, aBudget);
+      expect(afterB.single.amount, 5000);
+      expect(
+        (await db.select(db.budgets).get()).firstWhere((b) => b.id == bBudget).deletedAt,
+        isNotNull,
+      );
     });
 
     test('setSortOrder 只改顺序变了的分类', () async {

@@ -150,25 +150,29 @@ void main() {
     expect([row.accountId, row.account], [null, '团子的卡']);
   });
 
-  test('删分类：预算和周期规则跟到目标；目标已有预算或是二级分类时预算不动', () async {
+  test('删分类：预算和周期规则跟到目标；同周期已有预算或是二级分类时旧预算停用', () async {
     Future<List<(int?, int)>> current() async => [for (final b in await budgets.getBudgets()) (b.categoryId, b.amount)];
-    Future<void> budget(int id, int cents, [BudgetPeriod period = BudgetPeriod.monthly]) =>
+    Future<int> budget(int id, int cents, [BudgetPeriod period = BudgetPeriod.monthly]) =>
         budgets.createBudget(ledgerId: ledger, categoryId: id, period: period, amountCents: cents);
 
     final from = await category('旧类'), to = await category('新类'), keep = await category('不动');
     await budget(from, 5000);
-    await budget(from, 60000, BudgetPeriod.yearly);
+    final oldYearly = await budget(from, 60000, BudgetPeriod.yearly);
     await budget(to, 700000, BudgetPeriod.yearly);
     await budget(keep, 100);
     await rule(categoryId: from);
     await cats.deleteCategoryTree(categoryId: from, targetCategoryId: to);
-    // 月预算挪过去；年预算目标已经有了，原样留着。
-    expect(await current(), [(to, 5000), (from, 60000), (to, 700000), (keep, 100)]);
+    // 月预算挪过去；年预算目标已经有了，旧方停用，目标的不相加。
+    expect(await current(), [(to, 5000), (to, 700000), (keep, 100)]);
+    expect(
+      (await db.select(db.budgets).get()).firstWhere((b) => b.id == oldYearly).deletedAt,
+      isNotNull,
+    );
     expect((await rules.getRules()).single.categoryId, to);
 
     final parent = await category('父'), child = await category('子', parent: parent);
     await cats.deleteCategoryTree(categoryId: keep, targetCategoryId: child);
-    expect(await current(), contains((keep, 100)));
+    expect(await current(), isNot(contains((keep, 100))));
 
     final legacy = await category('旧接口'), dest = await category('接收');
     await budget(legacy, 900);
@@ -178,6 +182,7 @@ void main() {
     expect((await rules.getRule(r.id))!.categoryId, dest);
     await cats.softDeleteCategory(dest);
     expect((await rules.getRule(r.id))!.categoryId, isNull);
+    expect(await current(), isNot(contains((dest, 900))));
   });
 
   test('合并、删除标签时周期规则跟着换，不留重复', () async {

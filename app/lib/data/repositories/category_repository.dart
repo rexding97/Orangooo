@@ -8,6 +8,43 @@ import '../database/tables.dart';
 /// 每个一级分类下最多允许的二级分类数量。
 const int maxChildCategories = 20;
 
+/// 一批预算迁到 [target] 时的处理结果：挪到目标的 [moved] 和停用的 [disabled]。
+class BudgetMovePlan {
+  const BudgetMovePlan({required this.moved, required this.disabled});
+
+  final List<Budget> moved;
+  final List<Budget> disabled;
+}
+
+/// 判断 [fromBudgets] 迁到 [target] 时怎么处理，[_moveBudgets] 和确认提示共用这一份规则：
+/// - [target] 为空或是二级分类：全部停用；
+/// - 目标同一账本同一周期已有预算（包括同批里排在前面的预算刚挪过去的）：停用；
+/// - 其余挪到目标。
+BudgetMovePlan planBudgetMove({
+  required List<Budget> fromBudgets,
+  required List<Budget> targetBudgets,
+  required Category? target,
+}) {
+  if (target == null || target.parentId != null) {
+    return BudgetMovePlan(moved: const [], disabled: List<Budget>.from(fromBudgets));
+  }
+  final taken = {
+    for (final b in targetBudgets) (b.ledgerId, b.period),
+  };
+  final moved = <Budget>[];
+  final disabled = <Budget>[];
+  for (final budget in fromBudgets) {
+    final key = (budget.ledgerId, budget.period);
+    if (taken.contains(key)) {
+      disabled.add(budget);
+    } else {
+      moved.add(budget);
+      taken.add(key);
+    }
+  }
+  return BudgetMovePlan(moved: moved, disabled: disabled);
+}
+
 /// 分类（最多两级）。支出与收入分类通过 [CategoryKind] 分开管理。
 class CategoryRepository {
   CategoryRepository(this.db);
@@ -314,6 +351,7 @@ class CategoryRepository {
     final now = DateTime.now();
     // 周期规则和 [deleteCategoryTree] 一样处理：没有迁移目标就改成未分类。
     await _moveRules([id], null, now);
+    await _moveBudgets([id], null, now);
     await (db.update(db.categories)..where((c) => c.id.equals(id))).write(
       CategoriesCompanion(
         deletedAt: Value(now),
@@ -383,7 +421,7 @@ class CategoryRepository {
 
   /// 删除分类（一级分类连同它的二级分类一起删）。
   /// 下面有账单或周期规则时，全部迁到 [targetCategoryId]（必须同一收支类型、不在被删的这棵树里），预算见 [_moveBudgets]；
-  /// 没有账单时可以不给目标。返回迁移的账单数。
+  /// 没有账单时可以不给目标，这时旧预算也停用。返回迁移的账单数。
   Future<int> deleteCategoryTree({
     required int categoryId,
     int? targetCategoryId,
@@ -420,7 +458,7 @@ class CategoryRepository {
       );
     }
     await _moveRules(treeIds, targetCategoryId, now);
-    if (target != null) await _moveBudgets(treeIds, target, now);
+    await _moveBudgets(treeIds, target, now);
     for (final c in [...children, category]) {
       await (db.update(db.categories)..where((t) => t.id.equals(c.id))).write(
         CategoriesCompanion(
@@ -449,28 +487,63 @@ class CategoryRepository {
     }
   }
 
-  /// 被删分类的预算跟着账单挪到 [target]。预算只设在一级分类上；
-  /// 目标是二级分类、或目标同一周期已经有预算时原样不动。
-  Future<void> _moveBudgets(List<int> fromIds, Category target, DateTime now) async {
-    if (target.parentId != null) return;
-    final rows = await (db.select(db.budgets)
-          ..where((b) => b.categoryId.isIn(fromIds) & b.deletedAt.isNull())
+  /// 删除 [categoryId] 这棵树、把账单迁到 [targetCategoryId] 时，哪些有效预算会停用。
+  /// 只读；判断和 [_moveBudgets] 一样走 [planBudgetMove]，不实际改数据。
+  Future<List<Budget>> budgetsToDisableOnDeleteTree({
+    required int categoryId,
+    int? targetCategoryId,
+  }) async {
+    final category = await _getActive(categoryId);
+    if (category == null) return const [];
+    final children = await _activeChildren(categoryId);
+    final treeIds = [categoryId, for (final c in children) c.id];
+    final rows = await _activeBudgetsIn(treeIds);
+    if (rows.isEmpty) return const [];
+    final target = targetCategoryId == null ? null : await _getActive(targetCategoryId);
+    final targetRows = target == null || target.parentId != null
+        ? const <Budget>[]
+        : await _activeBudgetsIn([target.id]);
+    return planBudgetMove(
+      fromBudgets: rows,
+      targetBudgets: targetRows,
+      target: target,
+    ).disabled;
+  }
+
+  Future<List<Budget>> _activeBudgetsIn(List<int> categoryIds) {
+    if (categoryIds.isEmpty) return Future.value(const []);
+    return (db.select(db.budgets)
+          ..where((b) => b.categoryId.isIn(categoryIds) & b.deletedAt.isNull())
           ..orderBy([(b) => OrderingTerm.asc(b.id)]))
         .get();
-    for (final budget in rows) {
-      final taken = await (db.select(db.budgets)
-            ..where(
-              (b) =>
-                  b.ledgerId.equals(budget.ledgerId) &
-                  b.categoryId.equals(target.id) &
-                  b.period.equals(budget.period) &
-                  b.deletedAt.isNull(),
-            ))
-          .get();
-      if (taken.isNotEmpty) continue;
+  }
+
+  /// 被删分类的预算跟着账单挪到 [target]，见 [planBudgetMove]。
+  /// 目标为空、目标同一周期已有预算时旧预算停用（软删除，和 BudgetRepository.deleteBudget 一致，会进同步队列）。
+  Future<void> _moveBudgets(List<int> fromIds, Category? target, DateTime now) async {
+    final rows = await _activeBudgetsIn(fromIds);
+    if (rows.isEmpty) return;
+    final targetRows = target == null || target.parentId != null
+        ? const <Budget>[]
+        : await _activeBudgetsIn([target.id]);
+    final plan = planBudgetMove(
+      fromBudgets: rows,
+      targetBudgets: targetRows,
+      target: target,
+    );
+    for (final budget in plan.moved) {
       await (db.update(db.budgets)..where((b) => b.id.equals(budget.id))).write(
         BudgetsCompanion(
-          categoryId: Value(target.id),
+          categoryId: Value(target!.id),
+          updatedAt: Value(now),
+          rev: Value(budget.rev + 1),
+        ),
+      );
+    }
+    for (final budget in plan.disabled) {
+      await (db.update(db.budgets)..where((b) => b.id.equals(budget.id))).write(
+        BudgetsCompanion(
+          deletedAt: Value(now),
           updatedAt: Value(now),
           rev: Value(budget.rev + 1),
         ),

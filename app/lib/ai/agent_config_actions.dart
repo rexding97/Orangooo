@@ -1084,6 +1084,10 @@ Future<void> _applyConfigChange(
           .get();
       final path = _categoryPath(all, cat);
       final targetPath = target == null ? '' : _categoryPath(all, target);
+      final disabledBudgets = await CategoryRepository(db).budgetsToDisableOnDeleteTree(
+        categoryId: cat.id,
+        targetCategoryId: target?.id,
+      );
       await CategoryRepository(db).deleteCategoryTree(
         categoryId: cat.id,
         targetCategoryId: target?.id,
@@ -1096,6 +1100,15 @@ Future<void> _applyConfigChange(
         bills.isEmpty ? path : '$path（${bills.length} 笔账单）',
         target != null ? '账单移到 $targetPath' : '删除',
       ));
+      for (final budget in disabledBudgets) {
+        result.diff.add(AgentDiffLine(
+          '停用预算',
+          '${_budgetCategoryLabel(all, budget.categoryId)} '
+              '${budget.period == BudgetPeriod.yearly.name ? '每年' : '每月'} '
+              '${formatCents(budget.amount, withSymbol: true)}',
+          '停用',
+        ));
+      }
       result.hasDelete = true;
       return;
 

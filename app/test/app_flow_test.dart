@@ -23,6 +23,7 @@ import 'package:chengtuan_ledger/data/database/tables.dart';
 import 'package:chengtuan_ledger/data/demo_seed.dart';
 import 'package:chengtuan_ledger/data/media/media_store.dart';
 import 'package:chengtuan_ledger/data/providers.dart';
+import 'package:chengtuan_ledger/data/repositories/budget_repository.dart';
 import 'package:chengtuan_ledger/data/seed/seed_data.dart';
 import 'package:chengtuan_ledger/features/add_bill/add_bill_page.dart';
 import 'package:chengtuan_ledger/features/add_bill/widgets/image_order_grid.dart';
@@ -934,6 +935,184 @@ void main() {
     list = await billRepo.getBillList(start: start, end: end);
     final migrated = list.firstWhere((it) => it.bill.merchant == '超市采购');
     expect(migrated.category?.id, clothes.id);
+  });
+
+  testWidgets('分类管理：删没有账单的分类时确认框写明预算将停用，取消不删', (tester) async {
+    final h = await _pumpApp(tester);
+    final router = h.container.read(appRouterProvider);
+    final catRepo = h.container.read(categoryRepositoryProvider);
+    final budgetRepo = h.container.read(budgetRepositoryProvider);
+    final ledger = (await h.db.select(h.db.ledgers).get()).first;
+    final id = await catRepo.createCategory(ledgerId: ledger.id, name: '测试零食');
+    final budgetId = await budgetRepo.createBudget(
+      ledgerId: ledger.id,
+      categoryId: id,
+      period: BudgetPeriod.monthly,
+      amountCents: 5000,
+    );
+
+    router.push(AppRoutes.settingsCategoriesPath());
+    await tester.pumpAndSettle();
+    final more = find.byKey(ValueKey('cat-top-more-$id'));
+    await tester.scrollUntilVisible(
+      more,
+      200,
+      scrollable: find.byType(Scrollable).first,
+      maxScrolls: 30,
+    );
+    await tester.tap(more);
+    await tester.pumpAndSettle();
+    await tester.tap(find.byKey(const ValueKey('cat-action-delete')));
+    await tester.pumpAndSettle();
+    expect(find.textContaining('「测试零食」每月 ¥50.00 的预算将停用。'), findsOneWidget);
+
+    await tester.tap(find.text('取消'));
+    await tester.pumpAndSettle();
+    expect(find.byKey(ValueKey('cat-top-$id')), findsOneWidget);
+    expect((await budgetRepo.getBudgets()).any((b) => b.id == budgetId), isTrue);
+  });
+
+  testWidgets('分类管理：有账单且目标有预算时再确认，取消什么都不做', (tester) async {
+    final h = await _pumpApp(tester);
+    final router = h.container.read(appRouterProvider);
+    final catRepo = h.container.read(categoryRepositoryProvider);
+    final budgetRepo = h.container.read(budgetRepositoryProvider);
+    final ledger = (await h.db.select(h.db.ledgers).get()).first;
+    final all = await catRepo.getCategories(includeHidden: true);
+    final transport = all.firstWhere((c) => c.parentId == null && c.name == '交通');
+    final medical = all.firstWhere((c) => c.parentId == null && c.name == '医疗');
+    final oldBudget = await budgetRepo.createBudget(
+      ledgerId: ledger.id,
+      categoryId: transport.id,
+      period: BudgetPeriod.monthly,
+      amountCents: 5000,
+    );
+    final keptBudget = await budgetRepo.createBudget(
+      ledgerId: ledger.id,
+      categoryId: medical.id,
+      period: BudgetPeriod.monthly,
+      amountCents: 8000,
+    );
+
+    router.push(AppRoutes.settingsCategoriesPath());
+    await tester.pumpAndSettle();
+    final more = find.byKey(ValueKey('cat-top-more-${transport.id}'));
+    await tester.scrollUntilVisible(
+      more,
+      200,
+      scrollable: find.byType(Scrollable).first,
+      maxScrolls: 30,
+    );
+    await tester.tap(more);
+    await tester.pumpAndSettle();
+    await tester.tap(find.byKey(const ValueKey('cat-action-delete')));
+    await tester.pumpAndSettle();
+    await tester.tap(find.byKey(ValueKey('migrate-top-${medical.id}')));
+    await tester.pumpAndSettle();
+    await tester.tap(find.byKey(const ValueKey('migrate-confirm')));
+    await tester.pumpAndSettle();
+
+    expect(find.textContaining('账单会迁到「医疗」'), findsOneWidget);
+    expect(find.textContaining('「交通」每月 ¥50.00 的预算将停用。'), findsOneWidget);
+    expect(find.textContaining('目标分类的预算不变'), findsOneWidget);
+
+    await tester.tap(find.byKey(const ValueKey('category-delete-budget-cancel')));
+    await tester.pumpAndSettle();
+    expect(find.byKey(ValueKey('cat-top-${transport.id}')), findsOneWidget);
+    expect(find.byKey(const ValueKey('category-dirty-banner')), findsNothing);
+    final active = await budgetRepo.getBudgets();
+    expect(active.map((b) => b.id).toSet(), {oldBudget, keptBudget});
+    expect(active.firstWhere((b) => b.id == oldBudget).categoryId, transport.id);
+  });
+
+  testWidgets('分类管理：两个待删分类迁到同一新目标，提示只算后一个会停用的预算', (tester) async {
+    final h = await _pumpApp(tester);
+    final router = h.container.read(appRouterProvider);
+    final catRepo = h.container.read(categoryRepositoryProvider);
+    final budgetRepo = h.container.read(budgetRepositoryProvider);
+    final billRepo = h.container.read(billRepositoryProvider);
+    final ledger = (await h.db.select(h.db.ledgers).get()).first;
+    final a = await catRepo.createCategory(ledgerId: ledger.id, name: '甲类');
+    final b = await catRepo.createCategory(ledgerId: ledger.id, name: '乙类');
+    final c = await catRepo.createCategory(ledgerId: ledger.id, name: '丙类');
+    final budgetA = await budgetRepo.createBudget(
+      ledgerId: ledger.id,
+      categoryId: a,
+      period: BudgetPeriod.monthly,
+      amountCents: 5000,
+    );
+    final budgetB = await budgetRepo.createBudget(
+      ledgerId: ledger.id,
+      categoryId: b,
+      period: BudgetPeriod.monthly,
+      amountCents: 6000,
+    );
+    for (final (id, title) in [(a, '甲账单'), (b, '乙账单')]) {
+      await billRepo.createBill(
+        ledgerId: ledger.id,
+        type: BillType.expense,
+        amountCents: 1000,
+        categoryId: id,
+        occurredAt: DateTime(2026, 12, 18),
+        title: title,
+      );
+    }
+
+    router.push(AppRoutes.settingsCategoriesPath());
+    await tester.pumpAndSettle();
+
+    // 甲类的预算会挪到丙类，不用额外确认。
+    final moreA = find.byKey(ValueKey('cat-top-more-$a'));
+    await tester.scrollUntilVisible(
+      moreA,
+      200,
+      scrollable: find.byType(Scrollable).first,
+      maxScrolls: 40,
+    );
+    await tester.tap(moreA);
+    await tester.pumpAndSettle();
+    await tester.tap(find.byKey(const ValueKey('cat-action-delete')));
+    await tester.pumpAndSettle();
+    await tester.tap(find.byKey(ValueKey('migrate-top-$c')));
+    await tester.pumpAndSettle();
+    await tester.tap(find.byKey(const ValueKey('migrate-confirm')));
+    await tester.pumpAndSettle();
+    expect(find.textContaining('预算将停用'), findsNothing);
+
+    // 乙类也迁到丙类：丙类已有甲的月度预算，乙类的预算会停用。
+    final moreB = find.byKey(ValueKey('cat-top-more-$b'));
+    await tester.scrollUntilVisible(
+      moreB,
+      200,
+      scrollable: find.byType(Scrollable).first,
+      maxScrolls: 40,
+    );
+    await tester.tap(moreB);
+    await tester.pumpAndSettle();
+    await tester.tap(find.byKey(const ValueKey('cat-action-delete')));
+    await tester.pumpAndSettle();
+    await tester.tap(find.byKey(ValueKey('migrate-top-$c')));
+    await tester.pumpAndSettle();
+    await tester.tap(find.byKey(const ValueKey('migrate-confirm')));
+    await tester.pumpAndSettle();
+    expect(find.textContaining('「乙类」每月 ¥60.00 的预算将停用。'), findsOneWidget);
+    expect(find.textContaining('「甲类」每月'), findsNothing);
+    await tester.tap(find.byKey(const ValueKey('category-delete-budget-confirm')));
+    await tester.pumpAndSettle();
+
+    await tester.tap(find.byKey(const ValueKey('category-done')));
+    for (var i = 0; i < 100; i++) {
+      await tester.runAsync(() => Future<void>.delayed(const Duration(milliseconds: 5)));
+      await tester.pump();
+      if (find.byType(CategoryManagementPage).evaluate().isEmpty) break;
+    }
+    await tester.pumpAndSettle();
+    expect(find.byType(CategoryManagementPage), findsNothing);
+    final active = await budgetRepo.getBudgets();
+    expect(active.map((b) => b.id), [budgetA]);
+    expect(active.single.categoryId, c);
+    final storedB = (await h.db.select(h.db.budgets).get()).firstWhere((b) => b.id == budgetB);
+    expect(storedB.deletedAt, isNotNull);
   });
 
   testWidgets('分类管理：改了不保存直接退出，数据库不变', (tester) async {

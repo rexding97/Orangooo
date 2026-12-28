@@ -25,11 +25,12 @@ extension _SyncHandoff on SyncService {
     }
   }
 
-  /// [restoredEpoch] 不为空表示服务器恢复过：本机记录可能比服务器多，也要全部重新排队。
-  Future<void> _rewindHandoff({String? restoredEpoch}) async {
+  /// 进度退回起点，[epoch] 是要记下的服务器代号。
+  /// [restored] 表示服务器恢复过：本机记录可能比服务器多，也要全部重新排队。
+  Future<void> _rewindHandoff({String? epoch, bool restored = false}) async {
     await db.transaction(() async {
-      if (restoredEpoch != null) {
-        await engine.metaSet('server_epoch', restoredEpoch);
+      if (epoch != null) await engine.metaSet('server_epoch', epoch);
+      if (restored) {
         await engine.metaSet(_rebasedKey, '1');
         await engine.enqueueAll();
       }
@@ -72,6 +73,7 @@ extension _SyncHandoff on SyncService {
     }
 
     final source = await engine.metaGet('handoff_device_id');
+    // v0.6.7 及更早的版本不记服务器代号，升级后没同步过就交接的，这里是空的。
     var epoch = await engine.metaGet('server_epoch') ?? '';
     final ledger = await db
         .customSelect('SELECT uuid FROM ledgers WHERE deleted_at IS NULL')
@@ -79,12 +81,11 @@ extension _SyncHandoff on SyncService {
     if (await engine.metaGet(syncModeMetaKey) != LedgerMode.server.name ||
         source == null ||
         source.trim().isEmpty ||
-        epoch.isEmpty ||
         (_memberUuid?.isEmpty ?? true) ||
         (_ledgerUuid?.isEmpty ?? true) ||
         ledger?.read<String>('uuid') != _ledgerUuid ||
         _since < 0 ||
-        int.tryParse(await engine.metaGet('since_seq') ?? '') != _since) {
+        int.tryParse(await engine.metaGet('since_seq') ?? '0') != _since) {
       throw const SyncException('原账本缺少交接身份或同步进度，已暂停同步');
     }
     HandoffScope expected(int seq) => (
@@ -116,10 +117,12 @@ extension _SyncHandoff on SyncService {
       if (sameLedger(first.scope) &&
           first.scope.epoch.isNotEmpty &&
           (first.scope.epoch != epoch || first.scope.maxSeq < _since)) {
-        if (!acceptRestored) throw const HandoffRestoredException();
+        // 没记过代号的，看不出服务器有没有恢复过。进度没倒退就从头收一遍，不用重传。
+        final restored = epoch.isNotEmpty || first.scope.maxSeq < _since;
+        if (restored && !acceptRestored) throw const HandoffRestoredException();
         checkActive();
         epoch = first.scope.epoch;
-        await _rewindHandoff(restoredEpoch: epoch);
+        await _rewindHandoff(epoch: epoch, restored: restored);
         fromStart = true;
       }
       if (fromStart) first = null;

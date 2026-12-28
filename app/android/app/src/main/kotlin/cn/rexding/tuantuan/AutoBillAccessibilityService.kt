@@ -117,6 +117,15 @@ open class AutoBillAccessibilityService : AccessibilityService() {
         /** 结果先是一条带字的，这么久没点就收成小图标。 */
         const val JOB_PILL_MS = 10_000L
 
+        /** 能直接点「记下」的卡片要看清楚再点，多留一会儿。 */
+        const val JOB_CARD_MS = 15_000L
+
+        /** 卡片刚弹出来，这时翻了页也先不换成能截图的团子，不然正要点就没了。 */
+        private const val CARD_HOLD_MS = 8_000L
+
+        /** 刚弹出来的一瞬间手指可能正在点下面的应用，这时的点击不算。 */
+        private const val CARD_GUARD_MS = 500L
+
         /** 结果至少让人看清这么久，再让位给下一单。 */
         private const val NEXT_BILL_MS = 2_500L
 
@@ -169,6 +178,11 @@ open class AutoBillAccessibilityService : AccessibilityService() {
         }
 
         fun takeOpenTicket(): String? = openTicket.also { openTicket = null }
+
+        /** 用户在悬浮卡片上点了「记下」的是哪一次，App 在后台取走。 */
+        private var confirmTicket: String? = null
+
+        fun takeConfirmTicket(): String? = confirmTicket.also { confirmTicket = null }
 
         /** App 自己在前台时有自己的提示，不再叠一个悬浮的。 */
         fun setAppVisible(visible: Boolean) {
@@ -477,7 +491,9 @@ open class AutoBillAccessibilityService : AccessibilityService() {
         get() = job.let { if (it == null) overlayView != null else !it.settled || justReported } || captures.isNotEmpty()
 
     private val justReported: Boolean
-        get() = job?.expanded == true && android.os.SystemClock.uptimeMillis() - resultAt < NEXT_BILL_MS
+        get() = job?.expanded == true && android.os.SystemClock.uptimeMillis() - resultAt < holdMs(job)
+
+    private fun holdMs(current: CaptureJob?) = if (current?.brief?.confirm == true) CARD_HOLD_MS else NEXT_BILL_MS
     private var captureInFlight = false
 
     private var shots: SystemShots? = null
@@ -1408,7 +1424,7 @@ open class AutoBillAccessibilityService : AccessibilityService() {
         return when {
             captures.isNotEmpty() -> buildCapturePanel()
             current == null -> question?.let(::buildQuestion) ?: buildIdlePill()
-            current.expanded -> buildJobPill(current)
+            current.expanded -> current.brief?.let { buildJobCard(current, it) } ?: buildJobPill(current)
             else -> buildJobBubble(current)
         }
     }
@@ -1420,7 +1436,7 @@ open class AutoBillAccessibilityService : AccessibilityService() {
     }
 
     private fun jobBadge(current: CaptureJob): JobBadge {
-        val ok = current.state == CaptureJob.State.READY
+        val ok = current.state == CaptureJob.State.READY && current.brief?.hint.isNullOrEmpty()
         return JobBadge(this, ok, if (ok) THEME_OK else THEME_PRIMARY, if (ok) Color.WHITE else THEME_ON_PRIMARY)
     }
 
@@ -1433,7 +1449,7 @@ open class AutoBillAccessibilityService : AccessibilityService() {
             minimumHeight = dp(size)
             background = pillBackground(Color.WHITE)
             elevation = dp(6).toFloat()
-            contentDescription = if (working) "正在记账" else "${current.title}，点开确认"
+            contentDescription = if (working) "正在记账" else "${current.title}，点开核对"
         }
         bubble.addView(dumpling((size * 0.68f).roundToInt()))
         if (working) {
@@ -1443,7 +1459,7 @@ open class AutoBillAccessibilityService : AccessibilityService() {
             val badge = (size * 0.38f).roundToInt()
             bubble.addView(jobBadge(current), FrameLayout.LayoutParams(dp(badge), dp(badge), Gravity.BOTTOM or Gravity.END))
         }
-        attachDrag(bubble, clickable = true) { if (working) toast("正在记，好了提醒你") else openJob() }
+        attachDrag(bubble, clickable = true) { if (working) toast("正在记，好了提醒你") else if (current.brief != null) reopenJob() else openJob() }
         popIn(bubble)
         return bubble
     }
@@ -1493,6 +1509,84 @@ open class AutoBillAccessibilityService : AccessibilityService() {
         attachDrag(pill, clickable = true) { openJob() }
         popIn(pill)
         return pill
+    }
+
+    /** 认好的内容摆出来：核对没错点「记下」就入账，点别处打开 App 改，叉是先不管。 */
+    private fun buildJobCard(current: CaptureJob, brief: CaptureJob.Brief): View {
+        val shownAt = android.os.SystemClock.uptimeMillis()
+        val width = dp(264).coerceAtMost(resources.displayMetrics.widthPixels - dp(24))
+        val card = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            setPadding(dp(12), dp(8), dp(12), dp(12))
+            background = pillBackground(Color.WHITE, 20, THEME_BORDER)
+            elevation = dp(6).toFloat()
+            // 不在外面再包一层：阴影要由悬浮窗最外面的这个来画，不然会被切掉。
+            minimumWidth = width
+        }
+        fun line(text: String, size: Float, color: Int, lines: Int) = TextView(this).apply {
+            this.text = text
+            textSize = size
+            maxLines = lines
+            maxWidth = width - dp(24)
+            ellipsize = TextUtils.TruncateAt.END
+            setTextColor(color)
+        }
+        val head = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+        }
+        val icon = FrameLayout(this).apply {
+            addView(dumpling(32))
+            addView(jobBadge(current), FrameLayout.LayoutParams(dp(15), dp(15), Gravity.BOTTOM or Gravity.END))
+        }
+        head.addView(icon, LinearLayout.LayoutParams(dp(38), dp(36)))
+        head.addView(line(current.title, 15f, THEME_TEXT, 2).apply {
+            setPadding(dp(8), 0, 0, 0)
+            maxWidth = width - dp(24 + 38 + 32)
+            typeface = android.graphics.Typeface.DEFAULT_BOLD
+        }, LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f))
+        head.addView(TextView(this).apply {
+            text = "✕"
+            textSize = 14f
+            gravity = Gravity.CENTER
+            setTextColor(THEME_TEXT2)
+            contentDescription = "先不记，留在橙团记账里"
+            setOnClickListener { dismissJob() }
+        }, LinearLayout.LayoutParams(dp(40), dp(40)).apply { marginEnd = -dp(8) })
+        card.addView(head)
+        for (text in brief.lines) {
+            card.addView(line(text, 12.5f, THEME_TEXT2, 2).apply { setPadding(dp(2), dp(3), 0, 0) })
+        }
+        if (brief.hint.isNotEmpty()) {
+            card.addView(line(brief.hint, 12.5f, THEME_TEXT, 2).apply {
+                setPadding(dp(2), dp(5), 0, 0)
+                typeface = android.graphics.Typeface.DEFAULT_BOLD
+            })
+        }
+        val buttons = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL }
+        fun button(label: String, main: Boolean, onTap: () -> Unit) = TextView(this).apply {
+            text = label
+            textSize = 13.5f
+            gravity = Gravity.CENTER
+            minHeight = dp(42)
+            setTextColor(THEME_ON_PRIMARY)
+            background = pillBackground(if (main) THEME_PRIMARY else THEME_SURFACE2)
+            setOnClickListener { if (android.os.SystemClock.uptimeMillis() - shownAt >= CARD_GUARD_MS) onTap() }
+        }
+        val each = { LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f) }
+        buttons.addView(button("点开核对", !brief.confirm, ::openJob), each())
+        if (brief.confirm) {
+            buttons.addView(button("✓ 记下", true, ::confirmJob).apply {
+                contentDescription = "记下，${current.title}"
+            }, each().apply { marginStart = dp(8) })
+        }
+        card.addView(buttons, LinearLayout.LayoutParams(
+            LinearLayout.LayoutParams.MATCH_PARENT,
+            LinearLayout.LayoutParams.WRAP_CONTENT,
+        ).apply { topMargin = dp(10) })
+        attachDrag(card, clickable = true) { openJob() }
+        popIn(card)
+        return card
     }
 
     private fun ask(q: Question) {
@@ -1561,7 +1655,7 @@ open class AutoBillAccessibilityService : AccessibilityService() {
         val (after, change) = when {
             next.state == CaptureJob.State.WORKING ->
                 JOB_TIMEOUT_MS to CaptureJob(CaptureJob.State.ATTENTION, "这次还没记好", next.ticket)
-            next.expanded -> JOB_PILL_MS to next.collapsed()
+            next.expanded -> (if (next.brief == null) JOB_PILL_MS else JOB_CARD_MS) to next.collapsed()
             else -> return
         }
         val runnable = Runnable {
@@ -1619,7 +1713,46 @@ open class AutoBillAccessibilityService : AccessibilityService() {
         resultAt = android.os.SystemClock.uptimeMillis()
         setJob(if (appVisible) null else next)
         showJob()
-        mainHandler.postDelayed(::lookForNext, NEXT_BILL_MS + 50L)
+        mainHandler.postDelayed(::lookForNext, holdMs(next) + 50L)
+    }
+
+    /** 卡片收成小图标以后又点开。 */
+    private fun reopenJob() {
+        val current = job ?: return
+        resultAt = android.os.SystemClock.uptimeMillis()
+        setJob(current.reopened())
+        showJob()
+        mainHandler.postDelayed(::lookForNext, holdMs(current) + 50L)
+    }
+
+    /** 点了「记下」：先转圈，App 在后台记好了再说；只有它真的记进去了才算数。 */
+    private fun confirmJob() {
+        val current = job ?: return
+        if (current.brief?.confirm != true) return
+        confirmTicket = current.ticket
+        setJob(CaptureJob(CaptureJob.State.WORKING, ticket = current.ticket))
+        showJob()
+        try {
+            val app = application as ChengtuanApplication
+            app.engine()
+            app.channels.notifyCaptureConfirmed()
+        } catch (_: Exception) {
+            confirmTicket = null
+            onNotConfirmed(CaptureJob(CaptureJob.State.ATTENTION, "没记成，点开看看", current.ticket))
+        }
+    }
+
+    fun onConfirmed(ticket: String, message: String) {
+        toast(message)
+        // 这时可能已经在记下一笔了，团子归它。
+        if (job?.ticket != ticket) return
+        setJob(null)
+        putAway()
+        onSavedAndReturned()
+    }
+
+    fun onNotConfirmed(next: CaptureJob) {
+        if (job?.ticket == next.ticket) onJobReport(next)
     }
 
     /** 记的时候可能已经翻到下一单了，那时没理页面的消息，补看一次。 */

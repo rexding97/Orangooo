@@ -294,36 +294,49 @@ void main() {
       await tester.pumpAndSettle();
 
       expect(find.text('截屏记账'), findsOneWidget);
-      expect(find.text('还差一步就能用了'), findsOneWidget);
-      expect(find.text('需要先在系统设置里开启无障碍权限'), findsOneWidget);
+      expect(find.text('无障碍没开启'), findsOneWidget);
       expect(find.textContaining('允许受限制的设置'), findsOneWidget);
+      final switchFinder = find.byKey(const ValueKey('screenshot-capture-switch'));
+      Switch capture() => tester.widget<Switch>(switchFinder);
+      Future<void> back() async {
+        tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.resumed);
+        await tester.pumpAndSettle();
+      }
 
-      await tester.tap(
-        find.byKey(const ValueKey('screenshot-open-accessibility')),
+      // 无障碍状态在开关上面，不用往下翻。
+      expect(
+        tester.getTopLeft(find.byKey(const ValueKey('screenshot-accessibility'))).dy,
+        lessThan(tester.getTopLeft(switchFinder).dy),
       );
+      await tester.tap(find.byKey(const ValueKey('screenshot-open-accessibility')));
       await tester.pump();
       expect(fake.openSettingsCalls, 1);
-
-      final appDetailsFinder = find.byKey(
-        const ValueKey('screenshot-open-app-details'),
-      );
-      await tester.ensureVisible(appDetailsFinder);
-      await tester.tap(appDetailsFinder);
+      await tester.tap(find.byKey(const ValueKey('screenshot-open-app-details')));
       await tester.pumpAndSettle();
       expect(fake.openAppDetailsCalls, 1);
 
-      final switchFinder = find.byKey(
-        const ValueKey('screenshot-capture-switch'),
-      );
-      await tester.ensureVisible(switchFinder);
-      await tester.pumpAndSettle();
-      await tester.tap(switchFinder);
+      // 用过、后来无障碍被关掉：按关着显示，也打不开；能说不用了。
+      expect(find.text('截屏记账停了'), findsOneWidget);
+      expect((capture().value, capture().onChanged), (false, null));
+      await tester.tap(find.byKey(const ValueKey('screenshot-capture-give-up')));
       await tester.pumpAndSettle();
       expect(fake.captureEnabled, isFalse);
+      expect(find.text('还差一步就能用了'), findsOneWidget);
+      expect(find.byKey(const ValueKey('screenshot-capture-give-up')), findsNothing);
+      await tester.tap(switchFinder, warnIfMissed: false);
+      await tester.pumpAndSettle();
+      expect(fake.captureEnabled, isFalse, reason: '没开无障碍打不开');
+      expect(tester.widget<Switch>(find.byKey(const ValueKey('screenshot-always-show-switch'))).onChanged, isNull);
 
+      // 从系统设置开好回来，就能打开了。
+      fake.accessibilityOn = true;
+      await back();
+      expect(find.text('无障碍已开启'), findsOneWidget);
+      expect(find.byKey(const ValueKey('screenshot-open-app-details')), findsNothing);
       await tester.tap(switchFinder);
       await tester.pumpAndSettle();
       expect(fake.captureEnabled, isTrue);
+      expect(find.text('截屏记账已就绪'), findsOneWidget);
 
       final ocrSwitchFinder = find.byKey(
         const ValueKey('screenshot-ocr-only-switch'),
@@ -359,14 +372,6 @@ void main() {
       await tester.pumpAndSettle();
       expect(find.text('已连接'), findsOneWidget);
       expect(find.textContaining('还没收到支持应用的页面事件'), findsOneWidget);
-
-      await tester.drag(find.byType(ListView), const Offset(0, 900));
-      await tester.pumpAndSettle();
-      fake.accessibilityOn = true;
-      tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.resumed);
-      await tester.pumpAndSettle();
-      expect(find.text('无障碍权限已开启'), findsOneWidget);
-      expect(find.text('截屏记账已就绪'), findsOneWidget);
     });
 
     testWidgets('非 Android 平台显示仅支持 Android 的说明', (tester) async {
@@ -401,6 +406,8 @@ void main() {
       };
       final fake = _FakeScreenshotCaptureService()
         ..grants = PhotoAccess.some
+        ..accessibilityOn = true
+        ..captureEnabled = false
         ..pages = [page(1, '订单详情', 'auto'), page(2, '退款进度', 'ask', how: 'tile', count: 2), page(3, '', 'thin')];
       SharedPreferences.setMockInitialValues({});
       final prefs = await SharedPreferences.getInstance();
@@ -424,12 +431,34 @@ void main() {
         await tester.pumpAndSettle();
       }
 
+      Switch sw(String key) => tester.widget<Switch>(find.byKey(ValueKey(key)));
+      await tester.scrollUntilVisible(find.byKey(const ValueKey('trash-shots-switch')), 120, scrollable: find.byType(Scrollable).first);
+      expect(find.text('要先启用截屏记账'), findsWidgets);
+      expect(sw('screenshot-shots-switch').onChanged, isNull);
+      fake.captureEnabled = true;
+      tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.resumed);
+      await tester.pumpAndSettle();
+      expect(sw('trash-shots-switch').onChanged, isNull, reason: '没有系统截图可删');
+
       await tap('screenshot-shots-switch');
       expect(find.textContaining('始终允许全部'), findsOneWidget);
       expect(fake.shots.on, isFalse);
+      await tester.tap(find.text('去打开'));
+      await tester.pumpAndSettle();
+      expect(fake.openAppDetailsCalls, 1);
       fake.grants = PhotoAccess.all;
       await tap('screenshot-shots-switch');
       expect(fake.shots.working, isTrue);
+      expect(sw('trash-shots-switch').value, isTrue);
+      expect(sw('trash-shots-switch').onChanged, isNotNull);
+
+      // 打开以后又在系统里收回了相册权限：不能还显示开着。
+      fake.shots = const ShotWatch(on: true, access: PhotoAccess.none);
+      tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.resumed);
+      await tester.pumpAndSettle();
+      expect(sw('screenshot-shots-switch').value, isFalse);
+      expect(find.textContaining('没有相册权限'), findsOneWidget);
+      fake.shots = const ShotWatch(on: true, access: PhotoAccess.all);
 
       await tap('manual-auto-2');
       expect(fake.pages[1]['state'], 'auto');
@@ -443,6 +472,7 @@ void main() {
 
     testWidgets('说过不弹的页面能改回来，下拉开关能添加', (tester) async {
       final fake = _FakeScreenshotCaptureService()
+        ..accessibilityOn = true
         ..rules = [
           {'id': 1, 'at': 0, 'pkg': 'com.tencent.mm', 'title': '停车缴费', 'anchors': ['停车缴费'], 'mute': false},
           {'id': 2, 'at': 0, 'pkg': 'com.tencent.mm', 'title': '领奖中心', 'anchors': ['领奖中心'], 'mute': true},

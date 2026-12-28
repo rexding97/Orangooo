@@ -14,14 +14,23 @@ import android.view.animation.LinearInterpolator
  * 点了对勾、已经交给 App 在后台识别的这一次截图。
  *
  * [ticket] 由 Flutter 给，点开时原样还回去，用来找到是哪一笔；空的是还没开始识别，要先打开 App 处理。
- * [expanded] 刚有结果时是一条带字的，过一会儿收成小图标，不一直挡着别的应用。
+ * [expanded] 刚有结果时是一条带字的（有 [brief] 时是一张卡片），过一会儿收成小图标，不一直挡着别的应用。
  */
 class CaptureJob(
     val state: State,
     val title: String = "",
     val ticket: String = "",
     val expanded: Boolean = state != State.WORKING,
+    val brief: Brief? = null,
 ) {
+    /**
+     * 认出来的内容，给用户在悬浮卡片上核对。
+     *
+     * [hint] 是要用户留意的；[confirm] 为 true 才能直接点「记下」，其余的要点开 App 处理。
+     */
+    class Brief(val lines: List<String>, val hint: String, val confirm: Boolean)
+
+
     enum class State(val id: String) {
         WORKING("working"),
         READY("ready"),
@@ -39,7 +48,9 @@ class CaptureJob(
     val settled: Boolean
         get() = state == State.READY || (state == State.ATTENTION && !expanded)
 
-    fun collapsed() = CaptureJob(state, title, ticket, expanded = false)
+    fun collapsed() = CaptureJob(state, title, ticket, expanded = false, brief)
+
+    fun reopened() = CaptureJob(state, title, ticket, expanded = true, brief)
 }
 
 /** 团子外面转着的一圈，表示正在记。系统关了动画时停在原地。 */

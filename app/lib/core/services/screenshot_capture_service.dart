@@ -1,6 +1,7 @@
 import 'dart:async';
 import 'dart:io';
 
+import 'package:flutter/foundation.dart' show listEquals;
 import 'package:flutter/services.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 
@@ -321,8 +322,16 @@ class ScreenshotCaptureService {
   Future<bool> isCaptureSubmitted() async => await _quiet<bool>('isCaptureSubmitted') ?? false;
 
   /// 告诉悬浮团子识别到哪一步；[ticket] 用户点开时会从 [takeOpenCapture] 原样拿回来。
-  Future<void> reportCapture(CaptureProgress state, {String title = '', String ticket = ''}) =>
-      _quiet<void>('reportCapture', {'state': state.name, 'title': title, 'ticket': ticket});
+  /// 有 [brief] 时摆成一张卡片，用户能在上面直接记下。
+  Future<void> reportCapture(CaptureProgress state, {String title = '', String ticket = '', CaptureBrief? brief}) =>
+      _quiet<void>('reportCapture', {'state': state.name, 'title': title, 'ticket': ticket, ...?brief?.toMap()});
+
+  /// 用户刚在悬浮卡片上点了「记下」的是哪一次；没有就返回 null。
+  Future<String?> takeConfirmCapture() => _quiet<String>('takeConfirmCapture');
+
+  /// 告诉悬浮团子「记下」成没成。没成时给了 [brief] 就再摆一次卡片，没给就让用户点开看。
+  Future<void> answerConfirm(String ticket, {required bool saved, required String title, CaptureBrief? brief}) =>
+      _quiet<void>('answerConfirm', {'ticket': ticket, 'saved': saved, 'title': title, ...?brief?.toMap()});
 
   /// 用户刚从悬浮团子点开的是哪一次；不是从那里来的返回 null，空字符串是截图还没取走。
   Future<String?> takeOpenCapture() => _quiet<String>('takeOpenCapture');
@@ -386,10 +395,30 @@ enum CaptureSignal {
   opened('onCaptureReady'),
 
   /// 用户点了对勾，人还在别的应用里。
-  submitted('onCaptureSubmitted');
+  submitted('onCaptureSubmitted'),
+
+  /// 用户在悬浮卡片上点了「记下」，人还在别的应用里。
+  confirmed('onCaptureConfirmed');
 
   const CaptureSignal(this.method);
   final String method;
+}
+
+/// 悬浮卡片上给用户核对的内容。
+class CaptureBrief {
+  const CaptureBrief({this.lines = const [], this.hint = '', this.confirm = false});
+
+  final List<String> lines;
+
+  /// 要用户留意的，写了就不能直接记。
+  final String hint;
+
+  /// 可以直接在卡片上点「记下」；否则只能点开核对。
+  final bool confirm;
+
+  Map<String, Object> toMap() => {'lines': lines, 'hint': hint, 'confirm': confirm};
+
+  bool sameAs(CaptureBrief o) => confirm == o.confirm && hint == o.hint && listEquals(lines, o.lines);
 }
 
 /// 悬浮团子的状态，名字和 CaptureJob.State 对应；[none] 是这次不用管了。

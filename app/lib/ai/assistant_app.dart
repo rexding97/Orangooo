@@ -89,6 +89,12 @@ class AssistantSetting {
 
 const _hideSeconds = {5: '5 秒', 10: '10 秒', 15: '15 秒', 30: '30 秒', 60: '60 秒', 0: '不隐藏'};
 
+/// 和设置页一样：无障碍没开，截屏记账打不开。
+Future<void> _needAccessibility(Ref ref) async {
+  if (await ref.read(screenshotCaptureServiceProvider).isAccessibilityEnabled()) return;
+  throw const AgentActionException('无障碍还没开，截屏记账打不开；请用户到「截屏记账」页最上面点「去开启」，开好再来');
+}
+
 String? _needCapture(Ref ref) =>
     ref.read(screenshotCaptureServiceProvider).isSupported ? null : '截屏记账只有安卓手机能用';
 
@@ -159,9 +165,8 @@ final List<AssistantSetting> assistantSettings = [
     unavailable: _needCapture,
     read: (ref) => ref.read(screenshotCaptureServiceProvider).isCaptureEnabled(),
     write: (ref, v) async {
-      final service = ref.read(screenshotCaptureServiceProvider);
-      await _capture(service.setCaptureEnabled(v as bool), v);
-      return v && !await service.isAccessibilityEnabled() ? '还要在系统设置里打开无障碍权限才会出现悬浮球' : null;
+      if (v as bool) await _needAccessibility(ref);
+      return _capture(ref.read(screenshotCaptureServiceProvider).setCaptureEnabled(v), v);
     },
   ),
   AssistantSetting(
@@ -205,9 +210,14 @@ final List<AssistantSetting> assistantSettings = [
     unavailable: _needCapture,
     read: (ref) async => (await ref.read(screenshotCaptureServiceProvider).getShotWatch()).on,
     write: (ref, v) async {
-      final now = await ref.read(screenshotCaptureServiceProvider).setShotWatch(v as bool);
+      final service = ref.read(screenshotCaptureServiceProvider);
+      if (v as bool) {
+        await _needAccessibility(ref);
+        if (!await service.isCaptureEnabled()) throw const AgentActionException('要先打开「截屏记账」');
+      }
+      final now = await service.setShotWatch(v);
       if (now.on != v) throw AgentActionException(v ? now.problem : '手机没有改成，请到「截屏记账」里试试');
-      return v && !await ref.read(screenshotCaptureServiceProvider).isCaptureEnabled() ? '还要打开「截屏记账」才会问' : null;
+      return null;
     },
   ),
   AssistantSetting(

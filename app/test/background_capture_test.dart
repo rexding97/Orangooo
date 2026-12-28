@@ -9,9 +9,11 @@ import 'package:chengtuan_ledger/ai/local_ocr_service.dart';
 import 'package:chengtuan_ledger/ai/ai_providers.dart';
 import 'package:chengtuan_ledger/ai/ai_server.dart';
 import 'package:chengtuan_ledger/app.dart';
+import 'package:chengtuan_ledger/core/services/gallery_service.dart';
 import 'package:chengtuan_ledger/core/services/screenshot_capture_service.dart';
 import 'package:chengtuan_ledger/core/theme/theme_controller.dart';
 import 'package:chengtuan_ledger/data/database/app_database.dart';
+import 'package:chengtuan_ledger/data/database/tables.dart';
 import 'package:chengtuan_ledger/data/ledgers/ledger_storage.dart' show aiDraftsFolder;
 import 'package:chengtuan_ledger/data/media/media_store.dart';
 import 'package:chengtuan_ledger/data/providers.dart';
@@ -24,7 +26,7 @@ import 'package:drift/native.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_test/flutter_test.dart';
-import 'package:material_ui/material_ui.dart' show AppLifecycleState, Size, SizedBox, ValueKey;
+import 'package:material_ui/material_ui.dart' show AppLifecycleState, GlobalKey, MaterialApp, NavigatorState, Size, SizedBox, ValueKey;
 import 'package:shared_preferences/shared_preferences.dart';
 
 import 'test_fonts.dart';
@@ -56,6 +58,16 @@ class _Factory implements AiImportApiFactory {
   AiImportApi create({required String baseUrl, required String token}) => api;
 }
 
+class _Gallery extends GalleryService {
+  final trashed = <List<int>>[];
+
+  @override
+  Future<bool> trash(List<int> ids) async {
+    trashed.add(ids);
+    return false;
+  }
+}
+
 AiRecognizeResponse _response(List<Map<String, dynamic>> drafts) =>
     AiRecognizeResponse.fromJson({'drafts': drafts, 'unassigned_image_indexes': <int>[]});
 
@@ -75,6 +87,8 @@ void main() {
   String? opened;
   final reports = <Map<Object?, Object?>>[];
   final returned = <Object?>[];
+  String? confirming;
+  final answers = <Map<Object?, Object?>>[];
 
   Future<void> boot({bool consent = true}) async {
     SharedPreferences.setMockInitialValues({if (consent) AiServer.trialAllowedKey: true});
@@ -92,6 +106,8 @@ void main() {
     api = _Api();
     reports.clear();
     returned.clear();
+    confirming = null;
+    answers.clear();
     messenger.setMockMethodCallHandler(channel, (call) async {
       switch (call.method) {
         case 'isCaptureSubmitted':
@@ -105,6 +121,12 @@ void main() {
           return [...pending, ...(pending = const [])];
         case 'reportCapture':
           reports.add(call.arguments as Map<Object?, Object?>);
+        case 'takeConfirmCapture':
+          final ticket = confirming;
+          confirming = null;
+          return ticket;
+        case 'answerConfirm':
+          answers.add(call.arguments as Map<Object?, Object?>);
         case 'takeOpenCapture':
           final ticket = opened;
           opened = null;
@@ -162,7 +184,7 @@ void main() {
     expect(captureTitle([d(2350, merchant: '瑞幸咖啡', title: '拿铁')]), '¥23.50 瑞幸咖啡');
     expect(captureTitle([d(100, title: '停车')]), '¥1.00 停车');
     expect(captureTitle([d(100)]), '¥1.00');
-    expect(captureTitle([d(100), d(200)]), '记好了 2 笔');
+    expect(captureTitle([d(100), d(200)]), '认出 2 笔');
     expect(captureTitle(const []), isNull);
     expect(captureTitle([d(0, merchant: '团子面馆')]), isNull, reason: '没金额要点开填');
     expect(parseCaptureTicket(captureTicket('a#b', 12)), (ledgerId: 'a#b', jobId: 12));
@@ -181,6 +203,14 @@ void main() {
       });
     }
 
+    Future<List<AiJob>> reopen() async {
+      container.dispose();
+      container = makeContainer();
+      container.read(aiJobsProvider);
+      await container.read(aiJobsProvider.notifier).restored;
+      return container.read(aiJobsProvider);
+    }
+
     test('刚被拉起来也会自己去取截图，识别好了报金额和店名', () async {
       await run();
       capture.start();
@@ -190,7 +220,10 @@ void main() {
         {'type': 'expense', 'amount_cents': 2350, 'merchant': '瑞幸咖啡', 'title': '拿铁', 'image_indexes': [0]},
       ]));
       await until(() => reports.length == 2);
-      expect(reports.last, {'state': 'ready', 'title': '¥23.50 瑞幸咖啡', 'ticket': 'one#1'});
+      expect(reports.last, {
+        'state': 'ready', 'title': '¥23.50 瑞幸咖啡', 'ticket': 'one#1',
+        'lines': ['拿铁 · 微信支付 · 没认出时间，按现在记'], 'hint': '没认出分类，点开选', 'confirm': false,
+      });
       expect(container.read(aiJobsProvider).single.status, AiJobStatus.ready);
     });
 
@@ -225,6 +258,143 @@ void main() {
       ]));
       await until(() => reports.length == 2);
       expect((reports.last['state'], reports.last['title']), ('attention', '没认出金额，点我填'));
+    });
+
+    Map<String, dynamic> latte({int cents = 2350, String at = '2026-12-20T12:30:00', String? category = '餐饮/咖啡'}) => {
+      'type': 'expense', 'amount_cents': cents, 'merchant': '橙子咖啡', 'title': '拿铁', 'occurred_at': at,
+      'category': ?category, 'image_indexes': [0],
+    };
+    Future<void> recognized(List<Map<String, dynamic>> drafts) async {
+      await run();
+      capture.start();
+      await until(() => reports.isNotEmpty);
+      api.answer.complete(_response(drafts));
+      await until(() => reports.length == 2);
+    }
+
+    Future<void> tapSave([String ticket = 'one#1']) async {
+      final before = answers.length;
+      confirming = ticket;
+      await signal('onCaptureConfirmed');
+      await until(() => answers.length > before);
+    }
+
+    Future<List<Bill>> bills() => (db.select(db.bills)..where((b) => b.deletedAt.isNull())).get();
+
+    test('卡片上直接点记下：入账、任务收掉，再点一次不会记两遍', () async {
+      await recognized([latte()]);
+      expect(reports.last['confirm'], isTrue, reason: '${reports.last}');
+      expect(reports.last['hint'], '');
+      expect((reports.last['lines'] as List).single, allOf(contains('拿铁'), contains('餐饮/咖啡'), contains('微信支付'), contains('12月20日 12:30')));
+      expect(await bills(), isEmpty, reason: '没点之前不能入账');
+
+      await tapSave();
+      expect(answers.single, {'ticket': 'one#1', 'saved': true, 'title': '已记下 ¥23.50 橙子咖啡'});
+      final bill = (await bills()).single;
+      expect((bill.amount, bill.merchant, bill.occurredAt), (2350, '橙子咖啡', DateTime(2026, 12, 20, 12, 30)));
+      expect(bill.account, '微信支付', reason: '和点开保存一样带默认账户');
+      expect(container.read(aiJobsProvider), isEmpty);
+      expect((await db.select(db.attachments).get()), hasLength(1), reason: '截图跟着存进去');
+
+      await tapSave();
+      expect(answers.last['saved'], isFalse);
+      expect(await bills(), hasLength(1));
+      expect(await reopen(), isEmpty, reason: '重开 App 不会再让人核对一遍');
+    });
+
+    test('没点的留在待核对，重开还在', () async {
+      await recognized([latte()]);
+      expect(container.read(aiJobsProvider).single.reviewable, isTrue);
+      expect((await reopen()).single.drafts!.single.amountCents, 2350);
+      expect(await bills(), isEmpty);
+      // 同步服务在后台读完启动信息再关库。
+      await Future<void>.delayed(const Duration(milliseconds: 50));
+    });
+
+    test('几笔一起：都看得全、都没问题才能直接记', () async {
+      await recognized([latte(), latte(cents: 1800, at: '2026-12-21T09:00:00')]);
+      expect(reports.last['title'], '认出 2 笔');
+      expect(reports.last['lines'], ['¥23.50 · 拿铁 · 餐饮/咖啡', '¥18.00 · 拿铁 · 餐饮/咖啡']);
+      expect(reports.last['confirm'], isTrue);
+      await tapSave();
+      expect(answers.single['saved'], isTrue);
+      expect(await bills(), hasLength(2));
+    });
+
+    for (final (hint, drafts) in [
+      ('笔数', () => [for (var i = 1; i <= 4; i++) latte(cents: i * 100)]),
+      ('分类', () => [latte(category: null)]),
+      ('退款', () => [latte(), {...latte(cents: 100), 'type': 'refund', 'title': '退杯费', 'merchant': '团子超市'}]),
+      ('金额', () => [latte(), latte(cents: 0)]),
+    ]) {
+      test('卡片上不给直接记、发来了也不记：$hint', () async {
+        await recognized(drafts());
+        expect(reports.last['confirm'], isFalse);
+        expect(reports.last['hint'], contains(hint));
+        await tapSave();
+        expect(answers.single['saved'], isFalse);
+        expect(await bills(), isEmpty);
+      });
+    }
+
+    test('像是记过的不给直接记；弹出卡片以后才记过的，点了也拦住', () async {
+      await recognized([latte()]);
+      expect(reports.last['confirm'], isTrue);
+      final ledger = await db.select(db.ledgers).getSingle();
+      await container.read(billRepositoryProvider).createBill(
+        ledgerId: ledger.id, type: BillType.expense, amountCents: 2350,
+        occurredAt: DateTime(2026, 12, 20, 12, 30), merchant: '橙子咖啡',
+      );
+      await tapSave();
+      expect(answers.single['saved'], isFalse);
+      expect(answers.single['hint'], contains('记过'));
+      expect(answers.single['confirm'], isFalse);
+      expect(await bills(), hasLength(1));
+      expect(container.read(aiJobsProvider).single.reviewable, isTrue);
+    });
+
+    test('内容改过、换了账本：不照旧的记', () async {
+      await recognized([latte()]);
+      final jobs = container.read(aiJobsProvider.notifier);
+      jobs.byId(1)!.drafts!.single.setAmount(9900);
+      await tapSave();
+      expect((answers.last['saved'], answers.last['title']), (false, '¥99.00 橙子咖啡'));
+      expect(await bills(), isEmpty);
+      // 重新摆出来的是新内容，再点就按新的记。
+      await tapSave('other#1');
+      expect(answers.last['saved'], isFalse);
+      expect(answers.last['title'], contains('账本'));
+      await tapSave();
+      expect(answers.last['saved'], isTrue);
+      expect((await bills()).single.amount, 9900);
+    });
+
+    test('存不进去时说没记成，草稿还在，再点能记上', () async {
+      await recognized([latte()]);
+      await db.customStatement(
+        "CREATE TRIGGER stop_bill BEFORE INSERT ON bills BEGIN SELECT RAISE(ABORT, 'disk'); END",
+      );
+      await tapSave();
+      expect(answers.last['saved'], isFalse);
+      expect(answers.last['title'], contains('没记成'));
+      expect(await bills(), isEmpty);
+      expect(container.read(aiJobsProvider).single.reviewable, isTrue);
+      await db.customStatement('DROP TRIGGER stop_bill');
+      await tapSave();
+      expect(answers.last['saved'], isTrue);
+      expect(await bills(), hasLength(1));
+    });
+
+    test('系统截图来的：记下后先记着，等打开 App 再移到回收站', () async {
+      await run();
+      pending = [File('assets/demo/demo_1.png').copySync('${tmp.path}/cap_1_s43.png').path];
+      capture.start();
+      await until(() => reports.isNotEmpty);
+      api.answer.complete(_response([latte()]));
+      await until(() => reports.length == 2);
+      await tapSave();
+      expect(answers.last['saved'], isTrue);
+      expect(container.read(sharedPreferencesProvider).getStringList('trash_later'), ['43']);
     });
 
     test('识别到一半在 App 里丢弃了，团子收起来', () async {
@@ -271,14 +441,6 @@ void main() {
       expect(pending, hasLength(1));
       expect(container.read(aiJobsProvider), isEmpty);
     });
-
-    Future<List<AiJob>> reopen() async {
-      container.dispose();
-      container = makeContainer();
-      container.read(aiJobsProvider);
-      await container.read(aiJobsProvider.notifier).restored;
-      return container.read(aiJobsProvider);
-    }
 
     test('识别失败后关掉 App：截图还在，能接着重试', () async {
       await run();
@@ -482,5 +644,21 @@ void main() {
 
     await tester.pumpWidget(const SizedBox());
     await tester.runAsync(shutdown);
+  });
+
+  // 放在最后：它会留下上一个测试里的「正在移」，别的测试等不到。
+  testWidgets('卡片上记下的截图，打开 App 时一起移走，只问一次', (tester) async {
+    SharedPreferences.setMockInitialValues({});
+    final prefs = (await tester.runAsync(SharedPreferences.getInstance))!;
+    final gallery = _Gallery();
+    final key = GlobalKey<NavigatorState>();
+    await tester.pumpWidget(MaterialApp(navigatorKey: key, home: const SizedBox()));
+    await TrashOriginals.later(prefs, {43, 42});
+    await TrashOriginals.later(prefs, {43, 44});
+    await TrashOriginals.flushLater(gallery, key.currentState!, prefs);
+    await TrashOriginals.flushLater(gallery, key.currentState!, prefs);
+    expect(gallery.trashed, [
+      [43, 42, 44],
+    ]);
   });
 }

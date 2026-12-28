@@ -159,6 +159,22 @@ abstract final class TrashOriginals {
       if (chosen ?? (o.shot ? shotsByDefault(prefs) : byDefault(prefs))) ...[o.id, ...o.also],
   };
 
+  static const _laterKey = 'trash_later';
+
+  /// 在悬浮卡片上直接记下的：系统只让有界面的时候移，先记着，下次打开 App 再移。
+  static Future<void> later(SharedPreferences prefs, Set<int> ids) async {
+    if (ids.isEmpty) return;
+    await prefs.setStringList(_laterKey, {...?prefs.getStringList(_laterKey), for (final id in ids) '$id'}.toList());
+  }
+
+  /// 把上次记着的一起移走。先清掉再移：用户在系统弹窗里不同意，以后就不再问这几张。
+  static Future<void> flushLater(GalleryService gallery, NavigatorState navigator, SharedPreferences prefs) async {
+    final ids = [for (final id in prefs.getStringList(_laterKey) ?? const <String>[]) ?int.tryParse(id)];
+    if (ids.isEmpty) return;
+    await prefs.remove(_laterKey);
+    await trashOriginals(gallery, navigator, prefs, ids);
+  }
+
   /// 那一行勾没勾、写几张。没勾时写勾上以后会移走几张。
   static ({bool on, int count}) row(SharedPreferences prefs, Iterable<OriginalImage> all, bool? chosen) {
     final now = pick(prefs, all, chosen);

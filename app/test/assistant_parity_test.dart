@@ -136,7 +136,7 @@ const _byFile = {
     'cloud_backup_page.dart': 'setting:cloud_backup',
   },
   'run': {'cloud_backup_page.dart': 'app.run:cloud_backup', 'ledger_import_page.dart': 'page:并入账本'},
-  'save': {'bill_review_page.dart': 'app.run:pending.save', 'ai_advanced_settings_page.dart': 'setting:ai_channel'},
+  'save': {'bill_review_page.dart': 'app.run:pending.save', 'background_capture.dart': 'app.run:pending.save', 'ai_advanced_settings_page.dart': 'setting:ai_channel'},
 };
 
 /// 最后一步要人来做：助手打开页面，说清点哪里。值是页面名和原因。
@@ -199,7 +199,9 @@ const _notActions = {
   'refreshAction', 'syncWithStorage', 'recognizeText', 'propose', 'setCategory', 'take', 'pick',
   'pickFromCamera', 'pickMultiple', 'consumePendingCapture', 'allow',
   // 悬浮团子和 App 之间传话
-  'takeOpenCapture', 'returnToPreviousApp', 'reportCapture',
+  'takeOpenCapture', 'returnToPreviousApp', 'reportCapture', 'takeConfirmCapture', 'answerConfirm',
+  // 悬浮卡片上记下以后，把截图留到下次打开 App 再移走。
+  'later', 'flushLater',
   // 撤销刚做的
   'restoreAttachment', 'restoreDeletions',
   // 保存前只比较表单打开时的记录。

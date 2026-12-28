@@ -145,6 +145,7 @@ void main() {
     await tester.enterText(key('delete-password'), 'demo-pass');
     await tester.pump();
     await tap(tester, 'delete-confirm');
+    expect(find.textContaining('历史备份按服务器的保留策略清除'), findsOneWidget);
     await tap(tester, 'confirm-cancel');
     expect(server.managed, ['devices']);
 

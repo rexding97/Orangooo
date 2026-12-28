@@ -7,6 +7,7 @@ import '../../core/theme/app_colors.dart';
 import '../../core/theme/app_tints.dart';
 import '../../core/utils/money.dart';
 import '../../core/widgets/candy_widgets.dart';
+import '../../core/widgets/load_failure.dart';
 import '../../data/database/app_database.dart';
 import '../../data/database/tables.dart';
 import '../../data/providers.dart';
@@ -354,7 +355,10 @@ class _BudgetPageState extends ConsumerState<BudgetPage> {
     final c = context.colors;
     final budgetsAsync = ref.watch(budgetsProvider);
     final budgets = budgetsAsync.value ?? const <Budget>[];
-    final categories = ref.watch(categoriesProvider).value ?? const <Category>[];
+    final categoriesAsync = ref.watch(categoriesProvider);
+    final categories = categoriesAsync.value ?? const <Category>[];
+    final failed = budgetsAsync.hasError || categoriesAsync.hasError;
+    final ready = !failed && budgetsAsync.hasValue && categoriesAsync.hasValue;
     final billRepo = ref.watch(billRepositoryProvider);
 
     return Scaffold(
@@ -385,7 +389,7 @@ class _BudgetPageState extends ConsumerState<BudgetPage> {
                       key: const ValueKey('budget-add'),
                       label: '添加预算',
                       height: 30,
-                      onTap: () => _addBudget(categories),
+                      onTap: ready ? () => _addBudget(categories) : null,
                     ),
                   ],
                 ),
@@ -409,13 +413,28 @@ class _BudgetPageState extends ConsumerState<BudgetPage> {
               ),
             ),
             Expanded(
-              child: StreamBuilder<List<BillListItem>>(
+              child: failed
+                  ? LoadFailure(
+                      message: '预算或分类加载失败',
+                      onRetry: () {
+                        if (budgetsAsync.hasError) ref.invalidate(budgetsProvider);
+                        if (categoriesAsync.hasError) ref.invalidate(categoriesProvider);
+                      },
+                    )
+                  : !ready
+                  ? const Center(child: CircularProgressIndicator())
+                  : StreamBuilder<List<BillListItem>>(
+                key: ValueKey(_period),
                 stream: billRepo.watchBillList(
                   start: _periodStart,
                   end: _periodEnd,
                 ),
                 builder: (context, snap) {
-                  final items = snap.data ?? const <BillListItem>[];
+                  if (snap.hasError) {
+                    return LoadFailure(message: '预算支出加载失败', onRetry: () => setState(() {}));
+                  }
+                  if (!snap.hasData) return const Center(child: CircularProgressIndicator());
+                  final items = snap.requireData;
                   final expenses = items.where((it) => it.bill.type == BillType.expense);
                   final periodBudgets =
                       budgets.where((b) => b.period == _period.name).toList();

@@ -11,12 +11,10 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"io"
 	"math"
 	"os"
 	"path/filepath"
 	"strings"
-	"sync"
 	"syscall"
 	"time"
 
@@ -44,9 +42,6 @@ type Store struct {
 	dataDir  string
 	dbPath   string
 	blobsDir string
-
-	// blobMu：传图时读锁，注销账号删图片文件时写锁。
-	blobMu sync.RWMutex
 }
 
 type Ledger struct {
@@ -138,6 +133,9 @@ func openStore(dataDir string) (*Store, error) {
 		return nil, err
 	}
 	if err := requireMountedVolume(absData); err != nil {
+		return nil, err
+	}
+	if err := checkRestoreState(absData); err != nil {
 		return nil, err
 	}
 	blobsDir := filepath.Join(absData, "blobs")
@@ -263,7 +261,7 @@ func (s *Store) initSchema() error {
 	v3 := []string{
 		`ALTER TABLE ledger_invites ADD COLUMN expires_at TEXT`,
 	}
-	// v4：删除 / 退出账本。删除只打标记，记录和图片都留着，管理员可以找回；
+	// v4：删除 / 退出账本。删除先打标记，保留期内管理员可以找回，到期由 purgeDeletedLedgers 清除；
 	// 退出时记下成员身份，再次加入沿用原来的，旧账不会变成另一个人记的。
 	v4 := []string{
 		`ALTER TABLE ledgers ADD COLUMN deleted_at TEXT`,
@@ -318,10 +316,13 @@ func (s *Store) initSchema() error {
 		`CREATE TABLE IF NOT EXISTS server_meta (key TEXT PRIMARY KEY, value TEXT NOT NULL)`,
 		`INSERT OR IGNORE INTO server_meta (key, value) VALUES ('epoch', lower(hex(randomblob(16))))`,
 	}
+	v10 := []string{
+		"CREATE TABLE IF NOT EXISTS pending_blob_deletions (sha256 TEXT PRIMARY KEY NOT NULL)",
+	}
 	for _, m := range []struct {
 		version int
 		stmts   []string
-	}{{1, baseline}, {2, v2}, {3, v3}, {4, v4}, {5, v5}, {6, v6}, {7, v7}, {8, v8}, {9, v9}} {
+	}{{1, baseline}, {2, v2}, {3, v3}, {4, v4}, {5, v5}, {6, v6}, {7, v7}, {8, v8}, {9, v9}, {10, v10}} {
 		if err := s.applyMigration(m.version, m.stmts); err != nil {
 			return err
 		}
@@ -835,6 +836,10 @@ func (s *Store) RevokeToken(id int64) (bool, error) {
 
 // Push stores a batch of records in one transaction using record-level LWW.
 func (s *Store) Push(ledgerID int64, records []Record) (PushResponse, error) {
+	return s.push(ledgerID, records, nil)
+}
+
+func (s *Store) push(ledgerID int64, records []Record, guard *handoffGuard) (PushResponse, error) {
 	result := PushResponse{
 		Accepted: make([]string, 0, len(records)),
 		Rejected: make([]Record, 0),
@@ -844,6 +849,16 @@ func (s *Store) Push(ledgerID int64, records []Record) (PushResponse, error) {
 		return result, err
 	}
 	defer tx.Rollback()
+
+	if guard != nil {
+		current, err := readHandoffScope(tx, guard.auth)
+		if err != nil {
+			return result, err
+		}
+		if current != guard.scope {
+			return result, errHandoffChanged
+		}
+	}
 
 	// Allocate in input order within this transaction. Only winning writes
 	// consume sequence numbers, including repeated UUIDs in the same batch.
@@ -859,6 +874,10 @@ func (s *Store) Push(ledgerID int64, records []Record) (PushResponse, error) {
 		}
 		if found {
 			cmp := compareRecords(existing, rec)
+			// 接管不能把低版本或同版本不同内容当作重复成功，冲突时整批回滚。
+			if guard != nil && (existing.Table != rec.Table || cmp < 0 || (cmp == 0 && !sameHandoffRecord(existing, rec))) {
+				return result, errHandoffConflict
+			}
 			if cmp < 0 {
 				result.Rejected = append(result.Rejected, existing)
 				continue
@@ -942,13 +961,19 @@ func updateRecordTx(tx *sql.Tx, ledgerID int64, rec Record, seq int64) error {
 
 // Pull returns records with seq > since in ascending seq order.
 func (s *Store) Pull(ledgerID, since int64, limit int) ([]PulledRecord, int64, bool, error) {
+	return pullRecords(s.db, ledgerID, since, limit)
+}
+
+func pullRecords(db interface {
+	Query(string, ...any) (*sql.Rows, error)
+}, ledgerID, since int64, limit int) ([]PulledRecord, int64, bool, error) {
 	if limit <= 0 {
 		limit = MaxPullLimit
 	}
 	if limit > MaxPullLimit {
 		limit = MaxPullLimit
 	}
-	rows, err := s.db.Query(`SELECT table_name, uuid, rev, updated_at, device_id, deleted_at, data_json, seq
+	rows, err := db.Query(`SELECT table_name, uuid, rev, updated_at, device_id, deleted_at, data_json, seq
 		FROM records WHERE ledger_id = ? AND seq > ? ORDER BY seq ASC LIMIT ?`,
 		ledgerID, since, limit+1)
 	if err != nil {
@@ -1014,34 +1039,58 @@ func (s *Store) blobsWritable() bool {
 	return true
 }
 
-// AssociateBlob records that a ledger references a blob (upload or category import).
+// AssociateBlob 为已有图片登记引用，同时取消失效的清理任务。
 func (s *Store) AssociateBlob(ledgerID int64, sha string) error {
-	_, err := s.db.Exec(
-		`INSERT OR IGNORE INTO ledger_blobs(ledger_id, sha256, created_at) VALUES (?, ?, ?)`,
-		ledgerID, sha, nowISO(),
-	)
+	tx, err := s.db.Begin()
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback()
+	if err := associateBlob(tx, ledgerID, sha); err != nil {
+		return err
+	}
+	return tx.Commit()
+}
+
+func associateBlob(tx *sql.Tx, ledgerID int64, sha string) error {
+	if _, err := tx.Exec("INSERT OR IGNORE INTO ledger_blobs(ledger_id,sha256,created_at) VALUES (?,?,?)", ledgerID, sha, nowISO()); err != nil {
+		return err
+	}
+	_, err := tx.Exec("DELETE FROM pending_blob_deletions WHERE sha256=?", sha)
 	return err
 }
 
-// PutBlobForLedger stores a blob and records ownership for the uploading ledger.
+// PutBlobForLedger 在发布文件前先拿到 SQLite 写锁并核对账本。
+// 即使与注销、清理分属不同进程，写文件与登记引用也不会被清理任务截断。
 func (s *Store) PutBlobForLedger(ledgerID int64, sha string, data []byte, thumb bool) error {
-	s.blobMu.RLock()
-	defer s.blobMu.RUnlock()
-	if err := s.PutBlob(sha, data, thumb); err != nil {
+	// 写大文件期间不占用数据库连接。临时文件不会进入备份，最终重命名才需要和清理互斥。
+	path := s.blobPath(sha, thumb)
+	tmp, err := stageBlob(path, data)
+	if err != nil {
 		return err
 	}
-	if err := s.AssociateBlob(ledgerID, sha); err != nil {
+	defer os.Remove(tmp)
+	tx, err := s.db.Begin()
+	if err != nil {
 		return err
 	}
-	// 记下原图加缩略图一共占多少，算空间额度用。
+	defer tx.Rollback()
+	if err := associateBlob(tx, ledgerID, sha); err != nil {
+		return err
+	}
+	if err := os.Rename(tmp, path); err != nil {
+		return err
+	}
 	var size int64
 	for _, t := range []bool{false, true} {
 		if info, err := s.BlobStat(sha, t); err == nil {
 			size += info.Size()
 		}
 	}
-	_, err := s.db.Exec(`UPDATE ledger_blobs SET size = ? WHERE ledger_id = ? AND sha256 = ?`, size, ledgerID, sha)
-	return err
+	if _, err = tx.Exec("UPDATE ledger_blobs SET size=? WHERE ledger_id=? AND sha256=?", size, ledgerID, sha); err != nil {
+		return err
+	}
+	return tx.Commit()
 }
 
 // CanAccessBlob reports whether a ledger may read a blob.
@@ -1060,7 +1109,7 @@ func (s *Store) CanAccessBlob(ledgerID int64, sha string) bool {
 		return true
 	}
 	var total int
-	if err := s.db.QueryRow(`SELECT COUNT(*) FROM ledger_blobs WHERE sha256 = ?`, sha).Scan(&total); err != nil {
+	if err := s.db.QueryRow(`SELECT EXISTS(SELECT 1 FROM ledger_blobs WHERE sha256 = ?) OR EXISTS(SELECT 1 FROM pending_blob_deletions WHERE sha256 = ?)`, sha, sha).Scan(&total); err != nil {
 		return false
 	}
 	return total == 0
@@ -1077,13 +1126,22 @@ func (s *Store) blobPath(sha string, thumb bool) string {
 // PutBlob writes via a temp file in the same directory then atomically renames.
 func (s *Store) PutBlob(sha string, data []byte, thumb bool) error {
 	path := s.blobPath(sha, thumb)
+	tmp, err := stageBlob(path, data)
+	if err != nil {
+		return err
+	}
+	defer os.Remove(tmp)
+	return os.Rename(tmp, path)
+}
+
+func stageBlob(path string, data []byte) (string, error) {
 	dir := filepath.Dir(path)
 	if err := os.MkdirAll(dir, 0o755); err != nil {
-		return err
+		return "", err
 	}
 	tmp, err := os.CreateTemp(dir, ".upload-*")
 	if err != nil {
-		return err
+		return "", err
 	}
 	tmpName := tmp.Name()
 	cleanup := true
@@ -1094,19 +1152,16 @@ func (s *Store) PutBlob(sha string, data []byte, thumb bool) error {
 	}()
 	if _, err := tmp.Write(data); err != nil {
 		_ = tmp.Close()
-		return err
+		return "", err
 	}
 	if err := tmp.Close(); err != nil {
-		return err
+		return "", err
 	}
 	if err := os.Chmod(tmpName, 0o644); err != nil {
-		return err
-	}
-	if err := os.Rename(tmpName, path); err != nil {
-		return err
+		return "", err
 	}
 	cleanup = false
-	return nil
+	return tmpName, nil
 }
 
 func (s *Store) BlobStat(sha string, thumb bool) (os.FileInfo, error) {
@@ -1127,8 +1182,20 @@ func (s *Store) OpenBlob(sha string, thumb bool) (*os.File, os.FileInfo, error) 
 	return f, info, nil
 }
 
-// BackupTo runs SQLite VACUUM INTO for ledger.db and hardlinks (or copies) blobs.
+// BackupTo 生成完整快照。复制图片时可能正好有人注销，图片随之删除，此时换新的数据库快照重做。
+// 图片确实丢失时，几次都会失败，不会发布残缺备份。
 func (s *Store) BackupTo(destDir string) (BackupStats, error) {
+	for attempt := 1; ; attempt++ {
+		stats, err := s.backupOnce(destDir)
+		if !errors.Is(err, os.ErrNotExist) || attempt == 3 {
+			return stats, err
+		}
+	}
+}
+
+// backupOnce runs SQLite VACUUM INTO for ledger.db and hardlinks (or copies) blobs.
+// 失败时清空自己写入的内容，目标目录可以直接重用。
+func (s *Store) backupOnce(destDir string) (BackupStats, error) {
 	var stats BackupStats
 	destDir = strings.TrimSpace(destDir)
 	if destDir == "" {
@@ -1138,38 +1205,72 @@ func (s *Store) BackupTo(destDir string) (BackupStats, error) {
 	if err != nil {
 		return stats, err
 	}
-	if absDest == s.dataDir || strings.HasPrefix(absDest+string(os.PathSeparator), s.dataDir+string(os.PathSeparator)) {
-		return stats, errors.New("backup destination must be outside the data directory")
-	}
-	if err := os.MkdirAll(absDest, 0o755); err != nil {
+	if err := requireMountedVolume(absDest); err != nil {
 		return stats, err
 	}
-	tmpDB := filepath.Join(absDest, ".ledger.db.tmp-"+strings.TrimPrefix(newUUID(), "-"))
-	_ = os.Remove(tmpDB)
+	if err := os.MkdirAll(absDest, 0755); err != nil {
+		return stats, err
+	}
+	absDest, err = filepath.EvalSymlinks(absDest)
+	if err != nil {
+		return stats, err
+	}
+	live, err := filepath.EvalSymlinks(s.dataDir)
+	if err != nil {
+		return stats, err
+	}
+	if !separateSnapshotDirs(absDest, live) {
+		return stats, errors.New("backup and data directories must be separate")
+	}
+	entries, err := os.ReadDir(absDest)
+	if err != nil {
+		return stats, err
+	}
+	if len(entries) != 0 {
+		return stats, errors.New("backup destination must be empty; choose a new directory")
+	}
+
+	// 独占新建图片目录，防止并发备份混写。核对完成后才放入 ledger.db。
+	destBlobs := filepath.Join(absDest, "blobs")
+	if err := os.Mkdir(destBlobs, 0755); err != nil {
+		return stats, err
+	}
+	defer func() {
+		if stats.DBPath == "" {
+			_ = os.RemoveAll(destBlobs)
+		}
+	}()
+	tmpDB := filepath.Join(absDest, ".ledger.db.tmp-"+newUUID())
+	defer os.Remove(tmpDB)
 	escaped := strings.ReplaceAll(tmpDB, "'", "''")
 	if _, err := s.db.Exec("VACUUM INTO '" + escaped + "'"); err != nil {
-		_ = os.Remove(tmpDB)
 		return stats, fmt.Errorf("vacuum into: %w", err)
 	}
-	finalDB := filepath.Join(absDest, "ledger.db")
-	if err := os.Rename(tmpDB, finalDB); err != nil {
-		_ = os.Remove(tmpDB)
+	db, err := sql.Open("sqlite", tmpDB)
+	if err != nil {
 		return stats, err
 	}
-	stats.DBPath = finalDB
-
-	destBlobs := filepath.Join(absDest, "blobs")
-	if err := os.MkdirAll(destBlobs, 0o755); err != nil {
+	defer db.Close()
+	snapshot := &Store{db: db, blobsDir: destBlobs}
+	if err := snapshot.initSchema(); err != nil {
+		return stats, err
+	}
+	// 按 VACUUM 时刻的数据库过滤。独立备份进程遍历期间，活库里的任务可能已经完成。
+	excluded, err := excludedBlobs(db)
+	if err != nil {
 		return stats, err
 	}
 	err = filepath.WalkDir(s.blobsDir, func(path string, d os.DirEntry, walkErr error) error {
 		if walkErr != nil {
 			return walkErr
 		}
-		if d.IsDir() {
+		if strings.HasPrefix(d.Name(), ".") || excluded.excludes(d.Name()) {
+			if d.IsDir() {
+				return filepath.SkipDir
+			}
 			return nil
 		}
-		if strings.HasPrefix(d.Name(), ".") {
+		if d.IsDir() {
 			return nil
 		}
 		rel, err := filepath.Rel(s.blobsDir, path)
@@ -1180,9 +1281,15 @@ func (s *Store) BackupTo(destDir string) (BackupStats, error) {
 		if err := os.MkdirAll(filepath.Dir(target), 0o755); err != nil {
 			return err
 		}
-		_ = os.Remove(target)
+		info, err := d.Info()
+		if err != nil {
+			return err
+		}
+		if !info.Mode().IsRegular() || info.Size() == 0 {
+			return fmt.Errorf("invalid blob: %s", path)
+		}
 		if err := os.Link(path, target); err != nil {
-			if err := copyFile(path, target); err != nil {
+			if err := copySnapshotFile(path, target, 0644); err != nil {
 				return err
 			}
 		}
@@ -1192,22 +1299,13 @@ func (s *Store) BackupTo(destDir string) (BackupStats, error) {
 	if err != nil {
 		return stats, err
 	}
+	if err := errors.Join(snapshot.verifySnapshotBlobs(), snapshot.Close()); err != nil {
+		return stats, err
+	}
+	finalDB := filepath.Join(absDest, "ledger.db")
+	if err := os.Rename(tmpDB, finalDB); err != nil {
+		return stats, err
+	}
+	stats.DBPath = finalDB
 	return stats, nil
-}
-
-func copyFile(src, dst string) error {
-	in, err := os.Open(src)
-	if err != nil {
-		return err
-	}
-	defer in.Close()
-	out, err := os.OpenFile(dst, os.O_WRONLY|os.O_CREATE|os.O_TRUNC, 0o644)
-	if err != nil {
-		return err
-	}
-	if _, err := io.Copy(out, in); err != nil {
-		_ = out.Close()
-		return err
-	}
-	return out.Close()
 }

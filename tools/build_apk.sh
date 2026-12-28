@@ -22,6 +22,11 @@ if [ -z "$FLUTTER" ]; then
 fi
 
 cd "$APP"
+# 在递增本地构建编号之前检查配置。
+if [ ! -s "${ORANGOOO_SIGNING_STORE:-}" ] || [ ! -s "${ORANGOOO_SIGNING_PASSWORD_FILE:-}" ]; then
+  echo "缺少正式签名文件或口令文件，见 docs/development.md" >&2
+  exit 1
+fi
 LINE=$(grep -E '^version:' pubspec.yaml | head -1 | awk '{print $2}')
 VERSION_NAME=${LINE%%+*}
 if [ "$VERSION_NAME" = "$LINE" ]; then

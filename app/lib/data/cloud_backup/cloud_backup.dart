@@ -154,6 +154,7 @@ class CloudLedger {
     required this.backedUpAt,
     required this.bills,
     required this.images,
+    this.infoUnavailable = false,
   });
 
   final String uuid;
@@ -161,6 +162,7 @@ class CloudLedger {
   final DateTime backedUpAt;
   final int bills;
   final int images;
+  final bool infoUnavailable;
 }
 
 /// 备份或恢复做到哪一步了。
@@ -533,8 +535,8 @@ class CloudBackup {
     final out = <CloudLedger>[];
     for (final uuid in await dav.list('$root/ledgers') ?? const <String>[]) {
       final sealed = await dav.get('$root/ledgers/$uuid/info.ogb');
-      if (sealed == null) continue;
       try {
+        if (sealed == null) throw const FormatException('missing ledger info');
         final j = jsonDecode(utf8.decode(await key.open(sealed, 'info'))) as Map<String, dynamic>;
         out.add(
           CloudLedger(
@@ -545,9 +547,16 @@ class CloudBackup {
             images: j['images'] as int? ?? 0,
           ),
         );
-      } on BackupCryptoException {
-        rethrow;
-      } catch (_) {}
+      } catch (e) {
+        // 恢复码已通过整库核对。单本信息损坏时仍可按目录编号找回历史快照。
+        if (e is! BackupCryptoException && e is! FormatException && e is! TypeError) rethrow;
+        final names = await snapshots(uuid);
+        if (names.isEmpty) continue;
+        out.add(CloudLedger(
+          uuid: uuid, name: '', infoUnavailable: true, bills: 0, images: 0,
+          backedUpAt: snapshotLocalTime(names.first) ?? DateTime.fromMillisecondsSinceEpoch(0),
+        ));
+      }
     }
     return out..sort((a, b) => b.backedUpAt.compareTo(a.backedUpAt));
   }

@@ -13,12 +13,14 @@ import '../../core/widgets/account_picker_sheet.dart';
 import '../../core/widgets/candy_widgets.dart';
 import '../../core/widgets/option_sheet.dart';
 import '../../core/widgets/tag_picker_sheet.dart';
+import '../../core/widgets/load_failure.dart';
 import '../../data/database/app_database.dart';
 import '../../data/database/tables.dart';
 import '../../data/ledgers/ledger_providers.dart';
 import '../../data/media/media_store.dart';
 import '../../data/providers.dart';
 import '../../data/repositories/bill_repository.dart';
+import '../../data/repositories/edit_conflict.dart';
 import '../../data/repositories/models.dart';
 import '../../sync/member_label.dart';
 import '../add_bill/draft_images.dart';
@@ -114,6 +116,18 @@ class _BillDetailPageState extends ConsumerState<BillDetailPage> {
     } else if (action == 'copy') {
       context.push(AppRoutes.billCopyPath(widget.billId));
     } else if (action == 'delete') {
+      final Set<Object> shown;
+      try {
+        shown = await ref.read(billRepositoryProvider).getDeletionPreview([detail.bill.id]);
+      } catch (_) {
+        if (mounted) showAppSnack(context, '读取账单失败，请重试');
+        return;
+      }
+      if (!mounted) return;
+      if (!shown.contains(detail.bill)) {
+        showAppSnack(context, '账单已有变化，请重新确认');
+        return;
+      }
       final confirmed = await showDialog<bool>(
         context: context,
         builder: (ctx) {
@@ -122,7 +136,7 @@ class _BillDetailPageState extends ConsumerState<BillDetailPage> {
             backgroundColor: c.surface,
             shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(20)),
             title: Text('删除这笔账单？', style: TextStyle(fontSize: 15, fontWeight: FontWeight.w800, color: c.text)),
-            content: Text('删除后不再出现在主页与统计里。', style: TextStyle(fontSize: 12, color: c.text2)),
+            content: Text('关联的退款和图片也会一起删除。', style: TextStyle(fontSize: 12, color: c.text2)),
             actions: [
               TextButton(
                 onPressed: () => Navigator.of(ctx).pop(false),
@@ -139,10 +153,24 @@ class _BillDetailPageState extends ConsumerState<BillDetailPage> {
       if (confirmed != true || !mounted) return;
       try {
         final repo = ref.read(billRepositoryProvider);
-        await repo.softDeleteBill(widget.billId);
+        final deleted = await repo.batchDeleteBills([detail.bill.id], expected: shown);
         if (!mounted) return;
-        showAppSnack(context, '账单已删除', actionLabel: '撤销', onAction: () => repo.restoreBills([widget.billId]));
+        final navigator = Navigator.of(context);
+        showAppSnack(
+          context, '账单已删除',
+          actionLabel: deleted.isEmpty ? null : '撤销',
+          onAction: deleted.isEmpty ? null : () async {
+            try {
+              final n = await repo.restoreDeletions(deleted);
+              if (navigator.mounted && n == 0) showAppSnack(navigator.context, '账单已有变化，未恢复');
+            } catch (_) {
+              if (navigator.mounted) showAppSnack(navigator.context, '撤销失败，请检查账单');
+            }
+          },
+        );
         _back();
+      } on EditConflict {
+        if (mounted) showAppSnack(context, '账单、标签、退款或图片已有变化，请重新确认');
       } catch (e) {
         if (mounted) showAppSnack(context, '删除失败：$e');
       }
@@ -187,7 +215,7 @@ class _BillDetailPageState extends ConsumerState<BillDetailPage> {
     final c = context.colors;
     final detailAsync = ref.watch(billDetailProvider(widget.billId));
     final categories = ref.watch(categoriesProvider).value ?? const <Category>[];
-    final detail = detailAsync.value;
+    final detail = detailAsync.hasError ? null : detailAsync.value;
     final mediaStore = ref.watch(mediaStoreProvider);
 
     return Scaffold(
@@ -251,6 +279,12 @@ class _BillDetailPageState extends ConsumerState<BillDetailPage> {
   }
 
   Widget _buildMissingOrLoading(AppColors c, AsyncValue<BillDetail?> async) {
+    if (async.hasError) {
+      return LoadFailure(
+        message: '账单详情加载失败',
+        onRetry: () => ref.invalidate(billDetailProvider(widget.billId)),
+      );
+    }
     if (async.isLoading) {
       return Center(
         child: SizedBox(
@@ -471,12 +505,21 @@ class _BillDetailPageState extends ConsumerState<BillDetailPage> {
         [for (final f in files) DraftImage.picked(f.path)],
         kind: 'bill',
       );
-      await ref.read(attachmentRepositoryProvider).addAttachments(
-            ownerType: AttachmentOwnerType.bill,
-            ownerId: detail.bill.id,
-            items: items,
-          );
+      if (!mounted) return;
+      final bills = ref.read(billRepositoryProvider);
+      final images = ref.read(attachmentRepositoryProvider);
+      await bills.db.transaction(() async {
+        await bills.checkEditSource(detail);
+        await images.checkEditSource(AttachmentOwnerType.bill, detail.bill.id, detail.attachments);
+        await images.addAttachments(
+          ownerType: AttachmentOwnerType.bill,
+          ownerId: detail.bill.id,
+          items: items,
+        );
+      });
       if (mounted) showAppSnack(context, '加了 ${items.length} 张图');
+    } on EditConflict catch (e) {
+      if (mounted) showAppSnack(context, e.message);
     } catch (e) {
       if (mounted) showAppSnack(context, '没加上：$e');
     } finally {
@@ -487,14 +530,31 @@ class _BillDetailPageState extends ConsumerState<BillDetailPage> {
   /// 直接删，给一个撤销；比每次弹窗确认快。
   Future<void> _removeImage(Attachment image) async {
     final repo = ref.read(attachmentRepositoryProvider);
-    await repo.removeAttachment(image.id);
+    final int? rev;
+    try {
+      rev = await repo.removeAttachment(image.id, expected: image);
+    } catch (_) {
+      if (mounted) showAppSnack(context, '图片删除失败，请重试');
+      return;
+    }
     if (!mounted) return;
+    if (rev == null) {
+      showAppSnack(context, '图片已有变化，未删除');
+      return;
+    }
     if (_page > 0) setState(() => _page--);
     showAppSnack(
       context,
       '已删除这张图',
       actionLabel: '撤销',
-      onAction: () => repo.restoreAttachment(image.id),
+      onAction: () async {
+        try {
+          final ok = await repo.restoreAttachment(image.id, expectedRev: rev, expectedUuid: image.uuid);
+          if (mounted && !ok) showAppSnack(context, '账单或图片已有变化，未恢复');
+        } catch (_) {
+          if (mounted) showAppSnack(context, '图片恢复失败，请检查账单');
+        }
+      },
     );
   }
 
@@ -579,25 +639,36 @@ class _BillDetailPageState extends ConsumerState<BillDetailPage> {
     );
   }
 
-  /// 详情页的小修改：存完提示一下，出错说明原因。
-  Future<void> _quickSave(Future<void> Function(BillRepository repo) save, String done) async {
+  Future<void> _saveDetail(BillDetail source, Future<void> Function(BillRepository repo) save) {
+    final repo = ref.read(billRepositoryProvider);
+    return repo.db.transaction(() async {
+      await repo.checkEditSource(source);
+      await save(repo);
+    });
+  }
+
+  Future<void> _quickSave(BillDetail source, Future<void> Function(BillRepository repo) save, String done) async {
     try {
-      await save(ref.read(billRepositoryProvider));
+      await _saveDetail(source, save);
       if (mounted) showAppSnack(context, done);
+    } on EditConflict catch (e) {
+      if (mounted) showAppSnack(context, e.message);
     } catch (e) {
       if (mounted) showAppSnack(context, '修改失败：$e');
     }
   }
 
-  Future<void> _editNote(Bill bill) => _editText(
+  Future<void> _editNote(BillDetail detail) => _editText(
+    source: detail,
     title: '改备注',
-    initial: bill.note,
+    initial: detail.bill.note,
     hint: '买了什么、规格、要记住的事…',
     lines: 6,
-    save: (repo, text) => repo.updateTexts(bill.id, note: text),
+    save: (repo, text) => repo.updateTexts(detail.bill.id, note: text),
   );
 
   Future<void> _editText({
+    required BillDetail source,
     required String title,
     required String initial,
     required String hint,
@@ -605,10 +676,31 @@ class _BillDetailPageState extends ConsumerState<BillDetailPage> {
     int lines = 1,
   }) async {
     final ctrl = TextEditingController(text: initial.trim());
-    final text = await showDialog<String>(
+    var saving = false;
+    String? error;
+    final saved = await showDialog<bool>(
       context: context,
-      builder: (ctx) {
+      builder: (_) => StatefulBuilder(builder: (ctx, setDialogState) {
         final c = ctx.colors;
+        Future<void> submit() async {
+          if (saving || !mounted) return;
+          final text = ctrl.text.trim();
+          if (text == initial.trim()) {
+            Navigator.of(ctx).pop(false);
+            return;
+          }
+          setDialogState(() => saving = true);
+          try {
+            await _saveDetail(source, (repo) => save(repo, text));
+            if (ctx.mounted) Navigator.of(ctx).pop(true);
+          } catch (e) {
+            if (!ctx.mounted) return;
+            setDialogState(() {
+              saving = false;
+              error = e is EditConflict ? e.message : '保存失败，请重试';
+            });
+          }
+        }
         return AlertDialog(
           backgroundColor: c.surface,
           shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(20)),
@@ -625,7 +717,8 @@ class _BillDetailPageState extends ConsumerState<BillDetailPage> {
               minLines: lines > 1 ? 3 : 1,
               maxLines: lines,
               style: TextStyle(fontSize: 13.5, color: c.text, height: 1.5),
-              decoration: InputDecoration(hintText: hint),
+              readOnly: saving,
+              decoration: InputDecoration(hintText: hint, errorText: error, errorMaxLines: 2),
             ),
           ),
           actions: [
@@ -635,15 +728,14 @@ class _BillDetailPageState extends ConsumerState<BillDetailPage> {
             ),
             TextButton(
               key: const ValueKey('detail-text-save'),
-              onPressed: () => Navigator.of(ctx).pop(ctrl.text.trim()),
+              onPressed: saving ? null : submit,
               child: Text('保存', style: TextStyle(color: c.pInk, fontWeight: FontWeight.w800)),
             ),
           ],
         );
-      },
+      }),
     );
-    if (text == null || !mounted || text == initial.trim()) return;
-    await _quickSave((repo) => save(repo, text), '已保存');
+    if (saved == true && mounted) showAppSnack(context, '已保存');
   }
 
   Future<void> _editCategory(BillDetail detail, List<Category> categories) async {
@@ -658,6 +750,7 @@ class _BillDetailPageState extends ConsumerState<BillDetailPage> {
     );
     if (picked == null || !mounted || picked.id == detail.bill.categoryId) return;
     await _quickSave(
+      detail,
       (repo) => repo.batchSetCategory([detail.bill.id], picked.id),
       '分类改为「${categoryPathName(picked, categories)}」',
     );
@@ -683,6 +776,7 @@ class _BillDetailPageState extends ConsumerState<BillDetailPage> {
     if (pickedId == null || !mounted || pickedId == current?.id) return;
     final picked = accounts.firstWhere((a) => a.id == pickedId);
     await _quickSave(
+      detail,
       (repo) => repo.batchSetAccount([detail.bill.id], picked.id),
       '账户改为「${picked.name}」',
     );
@@ -703,6 +797,7 @@ class _BillDetailPageState extends ConsumerState<BillDetailPage> {
     );
     if (picked == null || !mounted || picked.id == detail.bill.memberId) return;
     await _quickSave(
+      detail,
       (repo) => repo.batchSetMember([detail.bill.id], picked.id),
       '记账人改为「${memberDisplayName(picked, myMemberUuid)}」',
     );
@@ -721,7 +816,7 @@ class _BillDetailPageState extends ConsumerState<BillDetailPage> {
     final add = picked.difference(before).toList();
     final remove = before.difference(picked).toList();
     if (add.isEmpty && remove.isEmpty) return;
-    await _quickSave((repo) async {
+    await _quickSave(detail, (repo) async {
       if (add.isNotEmpty) await repo.batchAddTags([detail.bill.id], add);
       if (remove.isNotEmpty) await repo.batchRemoveTags([detail.bill.id], remove);
     }, '标签已更新');
@@ -740,14 +835,16 @@ class _BillDetailPageState extends ConsumerState<BillDetailPage> {
     if (draft == null || !mounted) return;
     try {
       final done = draft.status == ReimburseStatus.done;
-      await ref.read(billRepositoryProvider).updateReimbursement(
+      await _saveDetail(detail, (repo) => repo.updateReimbursement(
             billId: detail.bill.id,
             status: draft.status,
             reimbursedCents: done ? draft.amountCents : null,
             reimbursedAt: done ? draft.reimbursedAt : null,
             reimburseNote: done ? draft.note : '',
-          );
+          ));
       if (mounted) showAppSnack(context, '报销设置已保存');
+    } on EditConflict catch (e) {
+      if (mounted) showAppSnack(context, e.message);
     } on ArgumentError catch (e) {
       if (mounted) showAppSnack(context, '保存失败：${e.message}');
     } catch (e) {
@@ -1033,6 +1130,7 @@ class _BillDetailPageState extends ConsumerState<BillDetailPage> {
               context,
               '商户',
               onTap: () => _editText(
+                source: detail,
                 title: '改商户',
                 initial: bill.merchant,
                 hint: '店名',
@@ -1071,7 +1169,7 @@ class _BillDetailPageState extends ConsumerState<BillDetailPage> {
           _kv(
             context,
             '备注',
-            onTap: () => _editNote(bill),
+            onTap: () => _editNote(detail),
             tapKey: 'detail-edit-note',
             bill.note.trim().isEmpty
                 ? Text(
@@ -1083,7 +1181,7 @@ class _BillDetailPageState extends ConsumerState<BillDetailPage> {
                 : SelectableText(
                     bill.note.trim(),
                     key: const ValueKey('bill-detail-note'),
-                    onTap: () => _editNote(bill),
+                    onTap: () => _editNote(detail),
                     style: TextStyle(fontSize: 10.5, fontWeight: FontWeight.w700, color: c.text, height: 1.55),
                   ),
           ),
@@ -1328,16 +1426,12 @@ class _BillDetailPageState extends ConsumerState<BillDetailPage> {
   }
 
   /// 删掉这笔退款后净额怎么变：超额账单上删掉多余的一笔，净额可能还是 0。
-  String _refundDeleteHint(Refund r) {
-    final detail = ref.read(billDetailProvider(widget.billId)).value;
-    final back = detail == null
-        ? r.amount
-        : computeNetAmountCents(
-              amountCents: detail.bill.amount,
-              refundedCents: detail.refundedCents - r.amount,
-              reimbursedCents: detail.reimbursedCents,
-            ) -
-            detail.netAmountCents;
+  String _refundDeleteHint(Refund r, BillDetail detail) {
+    final back = computeNetAmountCents(
+      amountCents: detail.bill.amount,
+      refundedCents: detail.refundedCents - r.amount,
+      reimbursedCents: detail.reimbursedCents,
+    ) - detail.netAmountCents;
     return back > 0
         ? '删除后这笔账单的净额会加回 ${formatCents(back, withSymbol: true)}。'
         : '删除后这笔账单的净额仍是 ${formatCents(0, withSymbol: true)}。';
@@ -1432,6 +1526,11 @@ class _BillDetailPageState extends ConsumerState<BillDetailPage> {
       return;
     }
     if (action != 'delete') return;
+    final detail = ref.read(billDetailProvider(widget.billId)).value;
+    if (detail == null || !detail.refunds.any((it) => it.refund == r)) {
+      showAppSnack(context, '账单或退款已有变化，请重新确认');
+      return;
+    }
     final confirmed = await showDialog<bool>(
       context: context,
       builder: (ctx) {
@@ -1441,7 +1540,7 @@ class _BillDetailPageState extends ConsumerState<BillDetailPage> {
           shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(20)),
           title: Text('删除这笔退款？', style: TextStyle(fontSize: 15, fontWeight: FontWeight.w800, color: c.text)),
           content: Text(
-            _refundDeleteHint(r),
+            _refundDeleteHint(r, detail),
             style: TextStyle(fontSize: 12, color: c.text2),
           ),
           actions: [
@@ -1460,8 +1559,10 @@ class _BillDetailPageState extends ConsumerState<BillDetailPage> {
     );
     if (confirmed != true || !mounted) return;
     try {
-      await ref.read(refundRepositoryProvider).softDeleteRefund(r.id);
+      await ref.read(refundRepositoryProvider).softDeleteRefund(r.id, expected: item, expectedBill: detail);
       if (mounted) showAppSnack(context, '退款已删除');
+    } on EditConflict {
+      if (mounted) showAppSnack(context, '账单、退款或图片已有变化，请重新确认');
     } catch (e) {
       if (mounted) showAppSnack(context, '删除失败：$e');
     }

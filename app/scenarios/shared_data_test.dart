@@ -1,3 +1,6 @@
+import 'package:chengtuan_ledger/ai/agent_actions.dart';
+import 'package:chengtuan_ledger/ai/assistant_api.dart';
+import 'package:chengtuan_ledger/data/repositories/refund_repository.dart';
 import 'package:chengtuan_ledger/data/repositories/item_repository.dart';
 import 'package:chengtuan_ledger/data/repositories/savings_repository.dart';
 import 'package:flutter_test/flutter_test.dart';
@@ -34,6 +37,26 @@ void main() {
       expect(d.service.lastError, isNull);
     }
   }
+
+  test('两端同步：删除预览后另一台新增退款，旧确认不能级联删除', () async {
+    final id = await addTestBill(a, merchant: '橙子早餐', amountCents: 1000, memberId: await myMemberId(a));
+    await sync();
+    final agent = AgentActionExecutor(a.db);
+    final plan = await agent.prepare(AgentAction(
+      id: 'delete', name: 'bill.delete', risk: agentActionRisk('bill.delete'),
+      arguments: {'bill_ids': [id]},
+    ));
+    final peerBill = (await activeBills(b)).single;
+    await RefundRepository(b.db).addRefund(billId: peerBill.id, amountCents: 300, occurredAt: at);
+    await sync();
+    expect(await RefundRepository(a.db).getRefunds(id), hasLength(1));
+    await expectLater(agent.execute(plan), throwsA(isA<AgentActionException>()));
+    await sync();
+    for (final device in [a, b]) {
+      final bill = (await activeBills(device)).single;
+      expect((await RefundRepository(device.db).getRefunds(bill.id)).single.amount, 300);
+    }
+  });
 
   test('I02 两台设备各自补货，合并库存和金额应能对上买入日志', () async {
     final ledger = (await a.db.select(a.db.ledgers).get()).single;

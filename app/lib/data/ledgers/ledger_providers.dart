@@ -1,11 +1,14 @@
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 
 import '../../p2p/p2p_contracts.dart';
+import '../../sync/conflict_log.dart';
 import '../../sync/convert/convert_contracts.dart';
 import '../../sync/convert/moved_ledger.dart';
 import '../../sync/server_ledgers.dart';
 import '../../sync/sync_backend.dart';
+import '../../sync/sync_engine.dart';
 import '../../sync/sync_providers.dart';
+import '../providers.dart';
 import 'ledger_contracts.dart';
 
 /// 以下各项由主代理在 `main()` / 账本作用域里 override；测试注入假实现。
@@ -19,6 +22,17 @@ final syncBackendProvider = Provider<SyncBackend>(
 
 /// 仅设备直连的账本有，其他为 null。
 final p2pLedgerServiceProvider = Provider<P2pLedgerService?>((ref) => null);
+
+/// 这本账的冲突记录，哪种同步方式都有。
+final conflictSourceProvider = Provider<ConflictSource>((ref) {
+  final p2p = ref.watch(p2pLedgerServiceProvider);
+  if (p2p != null) return p2p;
+  final source = LedgerConflicts(
+    SyncEngine(db: ref.watch(appDatabaseProvider), mediaStore: ref.watch(mediaStoreProvider)),
+  );
+  ref.onDispose(source.dispose);
+  return source;
+});
 
 final p2pNodeServiceProvider = Provider<P2pNodeService>(
   (ref) => throw UnimplementedError('请 override p2pNodeServiceProvider'),

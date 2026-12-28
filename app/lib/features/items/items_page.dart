@@ -9,6 +9,7 @@ import '../../core/theme/app_tints.dart';
 import '../../core/utils/money.dart';
 import '../../core/widgets/candy_widgets.dart';
 import '../../core/widgets/drag_effects.dart';
+import '../../core/widgets/load_failure.dart';
 import '../../data/database/app_database.dart';
 import '../../data/providers.dart';
 import '../../data/repositories/item_repository.dart';
@@ -180,20 +181,21 @@ class _ItemsPageState extends ConsumerState<ItemsPage> {
                       ),
                     ),
                     const SizedBox(width: 4),
-                    GestureDetector(
-                      key: const ValueKey('items-add'),
-                      behavior: HitTestBehavior.opaque,
-                      onTap: () => context.push(AppRoutes.itemNew),
-                      child: Container(
-                        width: 30,
-                        height: 30,
-                        decoration: BoxDecoration(
-                          color: c.primary,
-                          shape: BoxShape.circle,
+                    if (!itemsAsync.hasError)
+                      GestureDetector(
+                        key: const ValueKey('items-add'),
+                        behavior: HitTestBehavior.opaque,
+                        onTap: () => context.push(AppRoutes.itemNew),
+                        child: Container(
+                          width: 30,
+                          height: 30,
+                          decoration: BoxDecoration(
+                            color: c.primary,
+                            shape: BoxShape.circle,
+                          ),
+                          child: Icon(Icons.add_rounded, size: 18, color: c.onPrimary),
                         ),
-                        child: Icon(Icons.add_rounded, size: 18, color: c.onPrimary),
                       ),
-                    ),
                   ],
                 ),
               ),
@@ -210,7 +212,12 @@ class _ItemsPageState extends ConsumerState<ItemsPage> {
               ),
             ),
             Expanded(
-              child: itemsAsync.isLoading && all.isEmpty
+              child: itemsAsync.hasError
+                  ? LoadFailure(
+                      message: '物品列表加载失败',
+                      onRetry: () => ref.invalidate(itemsProvider),
+                    )
+                  : itemsAsync.isLoading && all.isEmpty
                   ? Center(child: CircularProgressIndicator(strokeWidth: 2.5, color: c.primary))
                   : RefreshIndicator(
                       color: c.primary,

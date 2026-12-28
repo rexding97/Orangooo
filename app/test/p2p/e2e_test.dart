@@ -2,6 +2,8 @@ import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
 
+import 'package:chengtuan_ledger/data/backup/handoff.dart';
+import 'package:flutter/services.dart';
 import 'package:chengtuan_ledger/data/database/app_database.dart' hide RowVersion;
 import 'package:chengtuan_ledger/data/ledgers/ledger_contracts.dart';
 import 'package:chengtuan_ledger/data/ledgers/ledger_manager.dart';
@@ -305,6 +307,60 @@ void main() {
     expect(wifi.services, isEmpty);
     expect(a.secrets.values, isEmpty);
     expect(a.platform.keepAlive, isFalse);
+  });
+
+  test('同机交接直连账本，受信设备重新邀请原成员后续传双方离线修改', () async {
+    TestWidgetsFlutterBinding.ensureInitialized();
+    final old = await phone('旧版'), peer = await phone('家人');
+    await createShared(old);
+    await old.addBill('b1', 1200);
+    await joinOk(old, peer, const InviteMyDevice());
+    await eventually(() => old.backend.devices.length == 2, '旧端看到已配对的家人');
+    final replica = (await old.db.select(old.db.p2pClock).getSingle()).replicaId;
+    await peer.stop();
+    await old.addBill('b2', 300);
+    await old.stop();
+
+    const native = MethodChannel('orangooo/handoff');
+    final messenger = TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger;
+    late HandoffTicket ticket;
+    final archive = File(p.join(tmp.path, 'verified.zip'));
+    messenger.setMockMethodCallHandler(native, (call) async {
+      final args = call.arguments as Map;
+      if (call.method == 'publish') {
+        ticket = HandoffTicket(args['session'], args['digest']);
+        await File(args['path']).copy(archive.path);
+      } else if (call.method == 'receive') {
+        await archive.copy(args['path']);
+      } else {
+        expect(call.method, 'commit');
+      }
+      return null;
+    });
+    addTearDown(() => messenger.setMockMethodCallHandler(native, null));
+    await HandoffChannel(storage: old.manager.storage).publish(old.prefs);
+    final next = await phone('新版');
+    final channel = HandoffChannel(storage: next.manager.storage);
+    final preview = await next.manager.previewHandoff(channel, ticket);
+    final books = await next.manager.acceptHandoff(channel, preview);
+    await preview.dispose();
+    final received = books.singleWhere((l) => l.mode == LedgerMode.p2p);
+    expect(received.state, LedgerState.handoff);
+    await next.manager.activate(received.localId);
+    expect(next.secrets.values, isEmpty);
+    expect(await next.bills(), '[b1:1200, b2:300]');
+    await expectLater(next.addBill('blocked', 100), throwsA(anything));
+    await peer.start();
+    await eventually(() => peer.backend.devices.isNotEmpty, '受信端已启动');
+    await peer.addBill('b3', 400);
+    await joinOk(peer, next, const InviteMyDevice());
+    expect(next.manager.current.localId, received.localId);
+    expect((await next.db.select(next.db.p2pClock).getSingle()).replicaId, isNot(replica));
+    await eventually(() async => await peer.bills() == '[b1:1200, b2:300, b3:400]', '旧端未发的修改已传给家人');
+    expect(await next.bills(), await peer.bills());
+    await next.addBill('b4', 500);
+    await eventually(() async => await peer.bills() == await next.bills(), '新端恢复写入和同步');
+    expect(_server.calls, isEmpty);
   });
 
   test('扫码加入后两边一致，之后的改动自动互传', () async {

@@ -21,7 +21,6 @@ const _byAssistant = {
   'createBill': 'bill.create',
   'updateBill': 'bill.update',
   'updateTexts': 'bill.update',
-  'softDeleteBill': 'bill.delete',
   'batchDeleteBills': 'bill.delete',
   'batchAddTags': 'bill.batch_update',
   'batchRemoveTags': 'bill.batch_update',
@@ -112,6 +111,17 @@ const _byAssistant = {
 
 /// 同名方法在界面里有好几种用法，按出现的文件分开说；空的表示不是给用户的操作。
 const _byFile = {
+  // 旧版交接的预览、缓存读取和完成标记都是内部步骤。pending 是页面构造函数。
+  'preview': {'legacy_import_page.dart': ''},
+  'takeFile': {'legacy_import_page.dart': ''},
+  'setBool': {'legacy_import_page.dart': '', 'handoff_page.dart': ''},
+  'status': {'handoff_page.dart': ''},
+  'discardCancelledHandoff': {'handoff_page.dart': ''},
+  'previewHandoff': {'handoff_page.dart': ''},
+  // 旧包移交后的独立启动页，那里没有助手；文件存到哪也要人来选。
+  'books': {'handoff_page.dart': ''},
+  'export': {'handoff_page.dart': ''},
+  'pending': {'home_page.dart': '', 'ai_import_page.dart': ''},
   'create': {
     'new_ledger_page.dart': 'app.run:ledger.create',
     // 其他几处是建临时文件夹、建网络连接。
@@ -137,7 +147,17 @@ const _byHuman = {
   'importBytes': ('账单', '图片要人选'),
   'importFile': ('备份恢复', '备份文件要人选，恢复会覆盖数据'),
   'exportTo': ('备份恢复', '存到哪里要人选'),
+  'publish': ('我的', '在旧版过渡页亲自选择暂停记账并准备快照'),
+  'cancelHandoff': ('我的', '只能由用户在旧版取消交接'),
+  'openNew': ('我的', '打开独立新版接管账本'),
+  'openOld': ('我的', '打开旧版过渡页确认交接'),
+  'acceptHandoff': ('我的', '用户在从旧版导入页面确认接管，旧版将停止记账'),
+  'resumeHandoff': ('账本设置', '核对原账号并确认发送尚未同步的修改'),
+  'releaseHandoff': ('账本设置', '接不回原来的同步时改成仅本机，之后不能再接回同一本'),
   'sendMigration': ('我的', '迁移数据由用户自己打包、自己交给新版'),
+  'openOldApp': ('我的', '从旧版导入需要用户打开另一个应用，选择交接方式'),
+  'pickBackupFile': ('我的', '迁移文件含私人设置，文件由用户自己选择'),
+  'restore': ('我的', '用户先核对要新增的账本和缺图提示，再亲自确认导入'),
   'openNewApp': ('版本更新', '打开刚装好的独立新版'),
   'signIn': ('账号', '密码不经过 AI'),
   'register': ('账号', '密码不经过 AI'),
@@ -172,6 +192,7 @@ const _byHuman = {
 
 /// 不是「能做的事」：界面自己的状态、撤销上一步、跟着别的操作一起发生的。
 const _notActions = {
+  'dispose', // 页面销毁和释放交接预览临时文件
   // 对话和识别自己的界面
   'confirmAction', 'undoAction', 'retry', 'saveDraft', 'draftEdited', 'pickActionBills',
   'pickIcons',
@@ -180,7 +201,9 @@ const _notActions = {
   // 悬浮团子和 App 之间传话
   'takeOpenCapture', 'returnToPreviousApp', 'reportCapture',
   // 撤销刚做的
-  'restoreAttachment', 'restoreBills',
+  'restoreAttachment', 'restoreDeletions',
+  // 保存前只比较表单打开时的记录。
+  'checkEditSource',
   // 打开「系统截图后问我」、头一次删截图时顺带问的那一句
   'offerSilent',
   // 记完账顺带学的、看过就算的

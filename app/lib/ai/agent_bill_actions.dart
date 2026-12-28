@@ -3,6 +3,7 @@ import '../data/database/app_database.dart';
 import '../data/database/tables.dart';
 import '../data/repositories/attachment_repository.dart';
 import '../data/repositories/bill_repository.dart';
+import '../data/repositories/edit_conflict.dart';
 import '../data/repositories/models.dart';
 import '../data/repositories/refund_repository.dart';
 import 'agent_actions.dart';
@@ -129,7 +130,7 @@ extension AgentBillActions on AgentActionExecutor {
       diff: diff,
       normalized: {
         'refund_id': old.id,
-        'rev': old.rev,
+        'source': old,
         'amount': amount,
         'at': at.millisecondsSinceEpoch,
         'reason': reason,
@@ -145,10 +146,10 @@ extension AgentBillActions on AgentActionExecutor {
     reason: v['reason'] as String,
   );
 
-  Future<AgentExecution> executeRefundUpdate(AgentPreparedAction prep) async {
+  Future<AgentExecution> executeRefundUpdate(AgentPreparedAction prep) => db.transaction(() async {
     final v = prep.normalized;
     final now = (await _refund(v['refund_id'])).refund.refund;
-    if (now.rev != v['rev']) throw const AgentActionException('这笔退款刚刚被改过，请重新说一次');
+    if (!sameContent(now, v['source'] as Refund)) throw const AgentActionException('这笔退款刚刚被改过，请重新说一次');
     await _writeRefund(now.id, v);
     return AgentExecution(
       cardSummary: '已修改退款',
@@ -160,7 +161,7 @@ extension AgentBillActions on AgentActionExecutor {
         'new': {'amount': v['amount'], 'at': v['at'], 'reason': v['reason']},
       },
     );
-  }
+  });
 
   Future<Refund?> _refundRow(Object? raw) =>
       (db.select(db.refunds)..where((r) => r.id.equals(_id(raw, 'refund_id')))).getSingleOrNull();
@@ -201,21 +202,22 @@ extension AgentBillActions on AgentActionExecutor {
       summary: '删除「${_name(bill)}」的退款',
       preview: '账单实付会变回 ${_money(computeNetAmountCents(amountCents: bill.bill.amount, refundedCents: bill.refundedCents - r.amount, reimbursedCents: bill.reimbursedCents))}。${images > 0 ? '退款的 $images 张图片也会一起删掉。' : ''}',
       diff: [AgentDiffLine('退款', '${_money(r.amount)} · ${_time(r.occurredAt)}', '删除')],
-      normalized: {
-        'refund_id': r.id,
-        'rev': r.rev,
-        'images': [for (final a in refund.attachments) a.id],
-      },
+      normalized: {'bill': bill, 'refund': refund},
     );
   }
 
   Future<AgentExecution> executeRefundDelete(AgentPreparedAction prep) async {
-    final id = prep.normalized['refund_id'] as int;
+    final refund = prep.normalized['refund'] as RefundWithAttachments;
+    final now = refund.refund;
+    final id = now.id;
     return db.transaction(() async {
-      final (:refund, bill: _) = await _refund(id);
-      final now = refund.refund;
-      if (now.rev != prep.normalized['rev']) throw const AgentActionException('这笔退款刚刚被改过，请重新说一次');
-      await RefundRepository(db).softDeleteRefund(id);
+      try {
+        await RefundRepository(db).softDeleteRefund(
+          id, expected: refund, expectedBill: prep.normalized['bill'] as BillDetail,
+        );
+      } on EditConflict {
+        throw const AgentActionException('账单、退款或图片已有变化，请重新确认');
+      }
       final images = await (db.select(db.attachments)
             ..where((a) => a.id.isIn([for (final a in refund.attachments) a.id])))
           .get();
@@ -225,6 +227,7 @@ extension AgentBillActions on AgentActionExecutor {
         undo: {
           'action': 'refund.delete',
           'refund_id': id,
+          'refund_uuid': now.uuid,
           'rev_after': (await _refundRow(id))!.rev,
           'images': [for (final a in images) a.id],
           'image_revs': {for (final a in images) '${a.id}': a.rev},
@@ -236,18 +239,17 @@ extension AgentBillActions on AgentActionExecutor {
   Future<String> undoRefundDelete(Map<String, dynamic> undo) async {
     final row = await _refundRow(undo['refund_id']);
     // 旧版记录没存版本号：第 2 版说明只删过这一次。
-    if (row == null || row.deletedAt == null || row.rev != (undo['rev_after'] ?? 2)) {
+    if (row == null || row.deletedAt == null || row.rev != (undo['rev_after'] ?? 2) ||
+        (undo['refund_uuid'] != null && row.uuid != undo['refund_uuid'])) {
       throw const AgentActionException('这笔退款后来又恢复或改过，没有撤销');
     }
     await RefundRepository(db).restoreRefund(row.id);
     final revs = undo['image_revs'] as Map?;
     for (final raw in undo['images'] as List) {
       final id = (raw as num).toInt();
-      if (revs != null) {
-        final image = await (db.select(db.attachments)..where((a) => a.id.equals(id))).getSingleOrNull();
-        if (image?.rev != revs['$id']) continue;
-      }
-      await AttachmentRepository(db).restoreAttachment(id);
+      final image = await (db.select(db.attachments)..where((a) => a.id.equals(id))).getSingleOrNull();
+      if (image == null || image.ownerType != AttachmentOwnerType.refund || image.ownerId != row.id) continue;
+      await AttachmentRepository(db).restoreAttachment(id, expectedRev: revs?['$id'] as int?);
     }
     return '已恢复这笔退款';
   }
@@ -276,20 +278,25 @@ extension AgentBillActions on AgentActionExecutor {
         if (gone.isNotEmpty) AgentDiffLine('删除', names(gone), '剩 ${left.length} 张'),
         if (first.isNotEmpty) AgentDiffLine('顺序', names(all), names(left)),
       ],
-      normalized: {'bill_id': d.bill.id, 'all': all, 'gone': gone, 'left': left},
+      normalized: {'bill_id': d.bill.id, 'images': d.attachments, 'gone': gone, 'left': left},
     );
   }
 
   Future<AgentExecution> executeBillImages(AgentPreparedAction prep) async {
     final v = prep.normalized;
     final billId = v['bill_id'] as int;
-    final all = (v['all'] as List).cast<int>(), gone = (v['gone'] as List).cast<int>();
-    final now = [for (final a in (await _detail(billId)).attachments) a.id];
-    if (now.join(',') != all.join(',')) throw const AgentActionException('图片刚刚变过，请重新说一次');
+    final images = v['images'] as List<Attachment>;
+    final gone = (v['gone'] as List).cast<int>();
+    final revs = <String, int>{};
     final repo = AttachmentRepository(db);
     await db.transaction(() async {
+      if (!sameContentList(images, (await _detail(billId)).attachments)) {
+        throw const AgentActionException('图片刚刚变过，请重新说一次');
+      }
       for (final id in gone) {
-        await repo.removeAttachment(id);
+        final rev = await repo.removeAttachment(id);
+        if (rev == null) throw const AgentActionException('图片刚刚变过，请重新说一次');
+        revs['$id'] = rev;
       }
       await repo.reorderAttachments(
         ownerType: AttachmentOwnerType.bill,
@@ -300,7 +307,12 @@ extension AgentBillActions on AgentActionExecutor {
     return AgentExecution(
       cardSummary: gone.isEmpty ? '已调整图片顺序' : '已删除 ${gone.length} 张图片',
       observationSummary: '已调整账单 #$billId 的图片',
-      undo: {'action': 'bill.images', 'bill_id': billId, 'all': all, 'gone': gone, 'left': v['left']},
+      undo: {
+        'action': 'bill.images', 'bill_id': billId,
+        'all': [for (final a in images) a.id], 'gone': gone, 'left': v['left'],
+        'image_revs': revs,
+        'image_uuids': {for (final a in images) if (revs.containsKey('${a.id}')) '${a.id}': a.uuid},
+      },
     );
   }
 
@@ -322,7 +334,12 @@ extension AgentBillActions on AgentActionExecutor {
       final why = left == null ? '这条记录是旧版本存的，分不清后来有没有调过顺序' : '后来又调过顺序';
       if (reordered && gone.isEmpty) throw AgentActionException('$why，顺序没有动，没有撤销');
       for (final id in gone) {
-        await repo.restoreAttachment(id);
+        final restored = await repo.restoreAttachment(
+          id,
+          expectedRev: (undo['image_revs'] as Map?)?['$id'] as int?,
+          expectedUuid: (undo['image_uuids'] as Map?)?['$id'] as String?,
+        );
+        if (!restored) throw const AgentActionException('图片后来又改过，没有撤销');
       }
       final now = await order();
       final first = reordered ? before : [...all.where(now.contains)];

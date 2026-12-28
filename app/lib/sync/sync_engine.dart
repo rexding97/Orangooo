@@ -76,7 +76,11 @@ class _IdMaps {
 
 /// 同步的数据层核心：直接用 SQL 读写 8 张业务表，保证与 Drift 的存储类型一致。
 class SyncEngine {
-  SyncEngine({required this.db, required this.mediaStore});
+  SyncEngine({required this.db, required this.mediaStore, this.handoffDeviceId});
+
+  /// 仅冻结的交接队列沿用旧设备发出操作时的版本。
+  final String? handoffDeviceId;
+  String get _pushDeviceId => handoffDeviceId ?? db.deviceId;
 
   final AppDatabase db;
   final MediaStore mediaStore;
@@ -584,7 +588,7 @@ class SyncEngine {
       uuid: row['uuid'] as String,
       rev: rev,
       updatedAt: isoFromEpochSeconds(effectiveUpdated),
-      deviceId: db.deviceId,
+      deviceId: _pushDeviceId,
       deletedAt: deleted == null ? null : isoFromEpochSeconds(deleted),
       data: _encodeData(table, row, maps),
     );
@@ -736,11 +740,15 @@ class SyncEngine {
           if (record != null) {
             records.add(record);
           } else {
+            if (handoffDeviceId != null) throw const SyncException('旧设备的待发记录不完整，已暂停交接');
             // 既没有行也没有墓碑：无需推送，清掉队列项。
             await _dequeue(table, uuid);
           }
         }
       }
+    }
+    if (handoffDeviceId != null && records.length != entries.length) {
+      throw const SyncException('旧设备有无法识别的待发记录，已暂停交接');
     }
     return records;
   });
@@ -758,7 +766,7 @@ class SyncEngine {
       uuid: uuid,
       rev: 0,
       updatedAt: iso,
-      deviceId: db.deviceId,
+      deviceId: _pushDeviceId,
       deletedAt: iso,
     );
   }
@@ -781,7 +789,9 @@ class SyncEngine {
         final selected = await _encodeSelected(byTable, forServer: true);
         for (final sent in batch) {
           final now = selected[(sent.table, sent.uuid)] ?? await _tombstone(sent.table, sent.uuid);
-          if (now == null || jsonEncode(now.toJson()) == jsonEncode(sent.toJson())) {
+          final unchanged = now != null && jsonEncode(now.toJson()) == jsonEncode(sent.toJson());
+          if (!unchanged && handoffDeviceId != null) throw const SyncException('待发记录已变化，请重新核对');
+          if (now == null || unchanged) {
             await _dequeue(sent.table, sent.uuid);
           }
         }
@@ -962,7 +972,7 @@ class SyncEngine {
     final local = await _pushedVersion(remote.table, remote.uuid);
     if (local == null) return false;
     var cmp = local.$1.compareTo(_safeSec(remote.updatedAt, 0));
-    if (cmp == 0) cmp = db.deviceId.compareTo(remote.deviceId);
+    if (cmp == 0) cmp = _pushDeviceId.compareTo(remote.deviceId);
     if (cmp == 0) cmp = local.$2.compareTo(remote.rev);
     return cmp > 0;
   }

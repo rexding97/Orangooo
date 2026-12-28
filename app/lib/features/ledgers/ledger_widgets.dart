@@ -36,6 +36,7 @@ String? ledgerStateLabel(LedgerState state) => switch (state) {
   LedgerState.ready => null,
   LedgerState.joining => '正在加入',
   LedgerState.converting => '转化没有完成',
+  LedgerState.handoff => '交接待核对',
   LedgerState.archived => '只能查看',
 };
 
@@ -56,6 +57,10 @@ String friendlyError(Object error, String fallback) => switch (error) {
   SyncException(:final message) => message,
   _ => fallback,
 };
+
+/// 从服务器删除只有自己在用的账本之前要说清楚的话。
+const String serverDeleteNote =
+    '删除后所有手机都不能再同步它，App 里也恢复不了。服务器会保留 14 天再清除账单和图片，误删请在这之前联系服务器管理员。';
 
 String deviceName(String name) => name.trim().isEmpty ? '未命名设备' : name.trim();
 

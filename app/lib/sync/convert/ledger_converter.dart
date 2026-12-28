@@ -237,6 +237,29 @@ class DriftLedgerConverter implements LedgerConverter {
     if (leftover != null) throw ConvertException('账本已经恢复原样。${_leftoverText(leftover)}');
   }, '没能放弃这次转化，请重试。');
 
+  @override
+  Future<void> releaseHandoff(String localId) => guardConvert(() async {
+    if (!_busy.add(localId)) throw const ConvertException('这本账正在处理，请等它做完。');
+    try {
+      final ledger = _find(localId);
+      if (ledger.state != LedgerState.handoff) return;
+      final runtime = await manager.open(localId);
+      if (_find(localId).state != LedgerState.handoff) return;
+      final run = _Run(this, runtime, ledger.mode, LedgerMode.local, true, (_) {});
+      final owners = await run._owners();
+      await manager.suspendBackend(localId);
+      try {
+        await LedgerSwitch(runtime).releaseHandoff(oldOwners: owners);
+      } catch (_) {
+        await manager.reloadBackend(localId);
+        rethrow;
+      }
+      await _resume(runtime);
+    } finally {
+      _busy.remove(localId);
+    }
+  }, '没能改成仅本机，账本没有变化，请重试。');
+
   // ---------------------------------------------------------------------------
   // 扫码加入时，本机原有的账本
   // ---------------------------------------------------------------------------

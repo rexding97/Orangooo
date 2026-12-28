@@ -103,7 +103,8 @@ object PackageUpdate {
 
     /** 手机上有没有能接收迁移包的新版。 */
     fun canReceive(context: Context, packageName: String?): Boolean =
-        migrationIntent(packageName).resolveActivity(context.packageManager) != null
+        !packageName.isNullOrBlank() && packageName != context.packageName &&
+            migrationIntent(packageName).resolveActivity(context.packageManager) != null
 
     /** 把迁移包交给新版。里面有账单和用户自己的 AI 密钥，只给登记了这个动作的新版，不走普通分享。 */
     fun sendMigration(context: Context, file: File, packageName: String?): Boolean {
@@ -123,6 +124,6 @@ object PackageUpdate {
         }
     }
 
-    private const val ACTION_RECEIVE_MIGRATION = "cn.rexding.tuantuan.action.RECEIVE_MIGRATION"
-    private const val MIGRATION_TYPE = "application/vnd.orangooo.migration+zip"
+    const val ACTION_RECEIVE_MIGRATION = "cn.rexding.tuantuan.action.RECEIVE_MIGRATION"
+    const val MIGRATION_TYPE = "application/vnd.orangooo.migration+zip"
 }

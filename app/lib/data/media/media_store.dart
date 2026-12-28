@@ -204,13 +204,21 @@ class MediaStore {
   /// 缩略图没有摘要可核对：认得出宽高、结尾也在（没被截断）就算好的。
   static bool _readableThumb(File thumb) {
     if (!thumb.existsSync()) return false;
-    final bytes = thumb.readAsBytesSync();
-    if (parseImageSize(bytes) == null) return false;
-    // PNG 以 IEND 块收尾，JPEG 以 FFD9 收尾。
-    final tail = bytes[0] == 0x89
+    return validThumbBytes(thumb.readAsBytesSync());
+  }
+
+  static bool validThumbBytes(Uint8List bytes, {bool upgraded = false}) {
+    final size = parseImageSize(bytes);
+    return size != null && size.$1 >= (upgraded ? thumbWidth : 1) && size.$2 > 0 &&
+        _hasImageEnd(bytes[0], bytes);
+  }
+
+  // PNG 以 IEND 块收尾，JPEG 以 FFD9 收尾。
+  static bool _hasImageEnd(int first, Uint8List bytes) {
+    final tail = first == 0x89
         ? const [0x49, 0x45, 0x4E, 0x44, 0xAE, 0x42, 0x60, 0x82]
         : const [0xFF, 0xD9];
-    return bytes.length > tail.length && listEquals(bytes.sublist(bytes.length - tail.length), tail);
+    return bytes.length >= tail.length && listEquals(bytes.sublist(bytes.length - tail.length), tail);
   }
 
   Future<void> _writeThumbnail(Uint8List bytes, File target) async {
@@ -292,7 +300,7 @@ class MediaStore {
   static const int _sizeProbeBytes = 64 * 1024;
 
   /// 读取图片文件的宽高：只解析 PNG / JPEG 文件头，不解码整张图。
-  Future<(int, int)?> readImageSize(File file) async {
+  Future<(int, int)?> readImageSize(File file, {bool checkEnd = false}) async {
     if (!await file.exists()) return null;
     RandomAccessFile? raf;
     try {
@@ -300,7 +308,15 @@ class MediaStore {
       final length = await raf.length();
       final n = length < _sizeProbeBytes ? length : _sizeProbeBytes;
       final bytes = await raf.read(n);
-      return parseImageSize(bytes);
+      final size = parseImageSize(bytes);
+      if (size == null || !checkEnd) return size;
+      // 小图通常已读到结尾。大图只再读取末尾 8 字节。
+      var end = bytes;
+      if (length > bytes.length) {
+        await raf.setPosition(length - 8);
+        end = await raf.read(8);
+      }
+      return _hasImageEnd(bytes.first, end) ? size : null;
     } catch (_) {
       return null;
     } finally {
@@ -407,10 +423,10 @@ class MediaStore {
   /// 本机图片被整体清空（恢复备份）后调用。
   void forgetVerifiedThumbs() => _verifiedThumbs.clear();
 
-  /// 旧规格缩略图（宽度不足 720）视为过期，需要重新生成或从服务器刷新。
+  /// 旧规格、空文件及首尾不完整的缩略图均需要补图。
   Future<bool> isThumbOutdated(File thumb) async {
-    final size = await readImageSize(thumb);
-    return size != null && size.$1 < thumbWidth;
+    final size = await readImageSize(thumb, checkEnd: true);
+    return size == null || size.$1 < thumbWidth || size.$2 <= 0;
   }
 
   Future<(int, int)?> _readDimensions(Uint8List bytes) async {

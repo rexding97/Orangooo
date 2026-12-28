@@ -7,6 +7,7 @@ import '../../core/theme/app_colors.dart';
 import '../../core/theme/app_tints.dart';
 import '../../core/utils/format.dart';
 import '../../core/utils/money.dart';
+import '../../core/widgets/load_failure.dart';
 import '../../data/database/app_database.dart';
 import '../../data/providers.dart';
 import '../../data/repositories/models.dart';
@@ -77,7 +78,9 @@ class _BillCollectionViewState extends ConsumerState<BillCollectionView> {
     );
     final billsAsync = ref.watch(collectionBillsProvider(arg));
     // 切「本月 / 全部」时新的一份读好之前先留着原来的，不闪一下 0 笔。
-    final items = _shown = billsAsync.value ?? (billsAsync.isLoading ? _shown : const []);
+    final pending = billsAsync.isLoading && !billsAsync.hasValue;
+    final items = _shown = billsAsync.hasError ? const [] : billsAsync.value ?? (pending ? _shown : const []);
+    final ready = !billsAsync.hasError && !pending;
     final summary = summarizeBillItems(items);
     final categories =
         ref.watch(categoriesProvider).value ?? const <Category>[];
@@ -117,7 +120,7 @@ class _BillCollectionViewState extends ConsumerState<BillCollectionView> {
               ),
               const Spacer(),
               Text(
-                '共 ${items.length} 笔',
+                ready ? '共 ${items.length} 笔' : (pending ? '更新中…' : ''),
                 style: TextStyle(
                   fontSize: 10.5,
                   fontWeight: FontWeight.w700,
@@ -127,7 +130,7 @@ class _BillCollectionViewState extends ConsumerState<BillCollectionView> {
             ],
           ),
         ),
-        Padding(
+        if (ready) Padding(
           padding: const EdgeInsets.fromLTRB(16, 0, 16, 10),
           child: Container(
             padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 11),
@@ -171,11 +174,9 @@ class _BillCollectionViewState extends ConsumerState<BillCollectionView> {
         ),
         Expanded(
           child: billsAsync.hasError
-              ? Center(
-                  child: Text(
-                    '账单加载失败：${billsAsync.error}',
-                    style: TextStyle(fontSize: 12, color: c.text2),
-                  ),
+              ? LoadFailure(
+                  message: '账单加载失败',
+                  onRetry: () => ref.invalidate(collectionBillsProvider(arg)),
                 )
               : items.isEmpty && billsAsync.isLoading
               ? Center(
@@ -203,26 +204,29 @@ class _BillCollectionViewState extends ConsumerState<BillCollectionView> {
                     ),
                   ),
                 )
-              : ListView.builder(
-                  padding: const EdgeInsets.fromLTRB(16, 0, 16, 24),
-                  itemCount: items.length,
-                  itemBuilder: (context, index) {
-                    final item = items[index];
-                    return BillCard(
-                      key: ValueKey('collection-bill-${item.bill.id}'),
-                      showDate: true,
-                      item: item,
-                      categoryPath: _categoryPath(item, categoryById),
-                      onTap: () =>
-                          context.push(AppRoutes.billDetailPath(item.bill.id)),
-                      onThumbTap: (i) => openImageViewer(
-                        context,
-                        attachments: item.attachments,
-                        mediaStore: ref.read(mediaStoreProvider),
-                        initialIndex: i,
-                      ),
-                    );
-                  },
+              : IgnorePointer(
+                  ignoring: pending,
+                  child: ListView.builder(
+                    padding: const EdgeInsets.fromLTRB(16, 0, 16, 24),
+                    itemCount: items.length,
+                    itemBuilder: (context, index) {
+                      final item = items[index];
+                      return BillCard(
+                        key: ValueKey('collection-bill-${item.bill.id}'),
+                        showDate: true,
+                        item: item,
+                        categoryPath: _categoryPath(item, categoryById),
+                        onTap: () =>
+                            context.push(AppRoutes.billDetailPath(item.bill.id)),
+                        onThumbTap: (i) => openImageViewer(
+                          context,
+                          attachments: item.attachments,
+                          mediaStore: ref.read(mediaStoreProvider),
+                          initialIndex: i,
+                        ),
+                      );
+                    },
+                  ),
                 ),
         ),
       ],

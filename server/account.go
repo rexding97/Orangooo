@@ -6,9 +6,9 @@ import (
 	"errors"
 	"log"
 	"net/http"
-	"os"
 	"regexp"
 	"strings"
+	"time"
 )
 
 // 账号自助：改密码、看登录着的设备、退出登录、注销账号。
@@ -216,10 +216,6 @@ var blobRef = regexp.MustCompile(`[0-9a-f]{64}`)
 //   - 登录信息、邀请码、AI 用量一起删掉。
 func (s *Store) DeleteAccount(userID int64) (DeletionResult, error) {
 	var res DeletionResult
-	// 图片按内容共用。从查「还有没有别人在用」到删完文件，中间不能有人传同一张图。
-	s.blobMu.Lock()
-	defer s.blobMu.Unlock()
-
 	tx, err := s.db.BeginTx(context.Background(), nil)
 	if err != nil {
 		return res, err
@@ -234,10 +230,6 @@ func (s *Store) DeleteAccount(userID int64) (DeletionResult, error) {
 	}
 	shared, err := queryInt64s(tx, `SELECT lm.ledger_id FROM ledger_members lm WHERE lm.user_id = ?
 		AND EXISTS (SELECT 1 FROM ledger_members o WHERE o.ledger_id = lm.ledger_id AND o.user_id <> lm.user_id)`, userID)
-	if err != nil {
-		return res, err
-	}
-	images, err := blobsOnlyIn(tx, purge)
 	if err != nil {
 		return res, err
 	}
@@ -258,7 +250,33 @@ func (s *Store) DeleteAccount(userID int64) (DeletionResult, error) {
 			return res, err
 		}
 	}
-	for _, id := range purge {
+	images, err := purgeLedgersTx(tx, purge)
+	if err != nil {
+		return res, err
+	}
+	if err := tx.Commit(); err != nil {
+		return res, err
+	}
+
+	// 提交后不能回报注销失败。即使此时进程退出，清理任务也已持久化。
+	if len(images) > 0 {
+		res.Images, res.ImageErrors, err = s.cleanupBlobs(images)
+		if err != nil {
+			res.Images = 0
+			res.ImageErrors = len(images)
+		}
+	}
+	res.Ledgers, res.Left = len(purge), len(shared)
+	return res, nil
+}
+
+// purgeLedgersTx 彻底删掉这几本账，并在同一事务里登记只有它们用到的图片。提交后由 cleanupBlobs 删文件。
+func purgeLedgersTx(tx *sql.Tx, ledgers []int64) ([]string, error) {
+	images, err := blobsOnlyIn(tx, ledgers)
+	if err != nil {
+		return nil, err
+	}
+	for _, id := range ledgers {
 		for _, q := range []string{
 			`DELETE FROM ledger_invites WHERE ledger_id = ?`,
 			`DELETE FROM ledger_past_members WHERE ledger_id = ?`,
@@ -267,30 +285,40 @@ func (s *Store) DeleteAccount(userID int64) (DeletionResult, error) {
 			`DELETE FROM ledgers WHERE id = ?`,
 		} {
 			if _, err := tx.Exec(q, id); err != nil {
-				return res, err
+				return nil, err
 			}
 		}
 	}
-	if err := tx.Commit(); err != nil {
-		return res, err
-	}
-
-	// 数据库已经提交，文件删不掉只记数，不能再说注销失败。
 	for _, sha := range images {
-		failed := false
-		for _, thumb := range []bool{false, true} {
-			if err := os.Remove(s.blobPath(sha, thumb)); err != nil && !errors.Is(err, os.ErrNotExist) {
-				failed = true
-			}
-		}
-		if failed {
-			res.ImageErrors++
-		} else {
-			res.Images++
+		if _, err := tx.Exec("INSERT OR IGNORE INTO pending_blob_deletions (sha256) VALUES (?)", sha); err != nil {
+			return nil, err
 		}
 	}
-	res.Ledgers, res.Left = len(purge), len(shared)
-	return res, nil
+	return images, nil
+}
+
+// 用户删掉的账本留 14 天，误删时管理员还能找回，到期彻底清除。
+const deletedLedgerRetention = 14 * 24 * time.Hour
+
+// purgeDeletedLedgers 清除到期的已删除账本。升级到 v10 以前删的，从升级那天起算。
+func (s *Store) purgeDeletedLedgers(now time.Time) (int, error) {
+	tx, err := s.db.Begin()
+	if err != nil {
+		return 0, err
+	}
+	defer tx.Rollback()
+	cutoff := now.UTC().Add(-deletedLedgerRetention).Format(isoMillisLayout)
+	expired, err := queryInt64s(tx, `SELECT id FROM ledgers l WHERE deleted_at <= ?
+		AND (SELECT applied_at FROM schema_migrations WHERE version = 10) <= ?
+		AND NOT EXISTS (SELECT 1 FROM ledger_members m WHERE m.ledger_id = l.id)
+		AND NOT EXISTS (SELECT 1 FROM users u WHERE u.ledger_id = l.id)`, cutoff, cutoff)
+	if err != nil || len(expired) == 0 {
+		return 0, err
+	}
+	if _, err := purgeLedgersTx(tx, expired); err != nil {
+		return 0, err
+	}
+	return len(expired), tx.Commit()
 }
 
 // blobsOnlyIn 找出只有这几本账用到的图片。

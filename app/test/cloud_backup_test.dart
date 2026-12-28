@@ -22,6 +22,7 @@ import 'package:chengtuan_ledger/data/ledgers/ledger_storage.dart';
 import 'package:chengtuan_ledger/data/media/media_store.dart';
 import 'package:chengtuan_ledger/data/repositories/attachment_repository.dart';
 import 'package:chengtuan_ledger/data/repositories/bill_repository.dart';
+import 'package:chengtuan_ledger/data/repositories/savings_repository.dart';
 import 'package:chengtuan_ledger/data/seed/seed_data.dart';
 import 'package:chengtuan_ledger/sync/sync_engine.dart';
 import 'package:chengtuan_ledger/sync/sync_models.dart';
@@ -93,6 +94,57 @@ void main() {
     addTearDown(dav.close);
     return CloudBackup(dav: dav, key: k ?? key);
   }
+
+  test('单本信息损坏或缺失仍能选历史快照，其他账本照常显示', () async {
+    for (final name in ['早餐', '晚餐']) {
+      final phone = await _Phone.create(tmp, name);
+      await phone.bill(name, 1200);
+      await cloud().backup(db: phone.db, mediaStore: phone.store);
+    }
+    final info = server.files.keys.firstWhere((k) => k.endsWith('/info.ogb'));
+    final healthy = (await cloud().ledgers()).singleWhere((l) => !info.contains(l.uuid));
+    final bytes = server.files[info]!;
+    server.files[info] = bytes.sublist(0, bytes.length ~/ 2);
+    for (final missing in [false, true]) {
+      if (missing) server.files.remove(info);
+      final found = await cloud().ledgers();
+      expect(found.singleWhere((l) => !l.infoUnavailable).uuid, healthy.uuid);
+      final fallback = found.singleWhere((l) => l.infoUnavailable);
+      expect(info, contains(fallback.uuid));
+      final file = File(p.join(tmp.path, 'restore-$missing.zip'));
+      await cloud().downloadSnapshot(fallback.uuid, (await cloud().snapshots(fallback.uuid)).first, file);
+      expect(ZipDecoder().decodeBytes(file.readAsBytesSync()).findFile('backup.json'), isNotNull);
+    }
+  });
+
+  test('删除存钱目标后导出只保留仍有引用的图片，共用图片只列一次', () async {
+    final a = await _Phone.create(tmp, 'a');
+    final db = a.db;
+    final shared = await a.bill('早餐', 1200);
+    final photo = (await db.select(db.attachments).getSingle());
+    final goals = SavingsRepository(db);
+    final goal = await goals.createGoal(
+      ledgerId: (await db.select(db.ledgers).getSingle()).id, name: '旅行', targetAmountCents: 5000,
+    );
+    final unique = await a.store.importBytes(File('assets/demo/demo_1.png').readAsBytesSync(),
+        extension: '.png', kind: 'savings');
+    final repo = AttachmentRepository(db);
+    await repo.addAttachments(ownerType: AttachmentOwnerType.savingsGoal, ownerId: goal, items: [
+      NewAttachment(sha256: unique.sha256, originalPath: unique.originalPath, thumbPath: unique.thumbPath),
+      NewAttachment(sha256: shared, originalPath: photo.originalPath, thumbPath: photo.thumbPath),
+    ]);
+    final service = LedgerBackupService(db: db, mediaStore: a.store);
+    expect((await service.read()).images, hasLength(2));
+    await goals.deleteGoal(goal);
+    final zip = File(p.join(tmp.path, 'after.zip'));
+    await service.exportTo(zip);
+    final files = ZipDecoder().decodeBytes(zip.readAsBytesSync());
+    expect(files.findFile('originals/${unique.sha256}'), isNull);
+    expect(files.findFile('originals/$shared'), isNotNull);
+    expect(a.store.originalFile(unique.originalPath).existsSync(), isTrue);
+    await cloud().backup(db: db, mediaStore: a.store);
+    expect((await cloud().ledgers()).single.images, 1);
+  });
 
   test('上传检查点可重开，重复项不计数，中断后仅重新核对尚未保存的部分', () {
     final store = MediaStore(tmp);

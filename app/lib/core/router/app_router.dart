@@ -25,6 +25,7 @@ import '../../features/settings/ai_settings_page.dart';
 import '../../features/settings/backup_settings_page.dart';
 import '../../features/settings/cloud_backup_page.dart';
 import '../../features/settings/migration_page.dart';
+import '../../features/settings/legacy_import_page.dart';
 import '../../features/settings/screenshot_capture_settings_page.dart';
 import '../../features/settings/settings_page.dart';
 import '../../features/settings/account_page.dart';
@@ -84,6 +85,7 @@ abstract final class AppRoutes {
   static const settingsBackup = '/settings/backup';
   static const settingsCloudBackup = '/settings/backup/cloud';
   static const settingsAbout = '/settings/about';
+  static const legacyImport = '/settings/import-legacy';
   static const settingsMigrate = '/settings/migrate';
   static const settingsUpdate = '/settings/about/update';
   static const settingsNotices = '/settings/about/notices';
@@ -321,6 +323,10 @@ final appRouterProvider = Provider<GoRouter>((ref) {
       GoRoute(
         path: AppRoutes.p2pDiagnostics,
         builder: (context, state) => const DiagnosticsPage(),
+      ),
+      GoRoute(
+        path: AppRoutes.legacyImport,
+        builder: (context, state) => const LegacyImportPage(),
       ),
       GoRoute(
         path: AppRoutes.settingsMigrate,

@@ -9,7 +9,8 @@ enum LedgerMode { local, server, p2p }
 
 /// 本机这份账本的状态。
 /// joining = 正在首次同步，不能记账；converting = 转化中，只读；archived = 只留作查看。
-enum LedgerState { ready, joining, converting, archived }
+/// handoff = 本机交接已落盘，等待服务器身份核验或重新配对。
+enum LedgerState { ready, joining, converting, archived, handoff }
 
 /// 账本库 `sync_meta` 里记录同步方式的键；它是准的，登记库里的只作列表显示。
 const String syncModeMetaKey = 'sync_mode';

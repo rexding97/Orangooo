@@ -1,9 +1,10 @@
 <?xml version="1.0" encoding="utf-8"?>
-<!-- Android 11 及以下的系统备份。设备身份的私钥不进备份：换了手机也解不开，
-     留在备份里只会让新手机读出一份坏数据。 -->
+<!-- Android 8.1 及以下的系统备份。这些版本分不出云备份和换机直传，账本、图片和 AI 密钥
+     不能悄悄传上云，所以全部不备份。Android 9 到 11 见 xml-v28，12 及以上见 data_extraction_rules.xml。 -->
 <full-backup-content>
-    <exclude domain="sharedpref" path="mikanoo_p2p.xml" />
-    <exclude domain="sharedpref" path="FlutterSecureKeyStorage:mikanoo_p2p.xml" />
-    <exclude domain="sharedpref" path="FlutterSecureStorageConfiguration:mikanoo_p2p.xml" />
-    <exclude domain="sharedpref" path="p2p_service.xml" />
+    <exclude domain="root" path="." />
+    <exclude domain="file" path="." />
+    <exclude domain="database" path="." />
+    <exclude domain="sharedpref" path="." />
+    <exclude domain="external" path="." />
 </full-backup-content>

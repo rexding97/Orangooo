@@ -28,14 +28,25 @@ void main() {
 
   final members = [testMember(1, 'm-me', '小明'), testMember(2, 'm-her', '小红')];
 
-  testWidgets('不是直连账本：设备、添加设备、冲突页都引导去同步方式', (tester) async {
-    for (final page in const [DevicesPage(), InvitePage(), ConflictsPage()]) {
+  testWidgets('不是直连账本：设备、添加设备都引导去同步方式', (tester) async {
+    for (final page in const [DevicesPage(), InvitePage()]) {
       await pumpLedgerPage(tester, page);
       expect(find.text('这本账没有用设备直连'), findsOneWidget);
       await tapKey(tester, 'go-sync-mode');
       expect(find.text('→ /ledgers/mode'), findsOneWidget);
       await tester.pumpWidget(const SizedBox());
     }
+  });
+
+  testWidgets('服务器账本也能看冲突记录，不要求设备直连', (tester) async {
+    await pumpLedgerPage(
+      tester,
+      const ConflictsPage(),
+      members: members,
+      overrides: [conflictSourceProvider.overrideWithValue(FakeP2pLedger())],
+    );
+    expect(find.text('这本账没有用设备直连'), findsNothing);
+    expect(find.text('没有冲突'), findsOneWidget);
   });
 
   group('设备', () {

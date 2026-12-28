@@ -108,6 +108,8 @@ func newAPIHandlerWithPlan(store *Store, logger *log.Logger, ai *AIService, plan
 	mux.HandleFunc("POST /v1/ledgers/delete", a.withAuth(a.handleRemoveLedger(a.store.DeleteLedger)))
 	mux.HandleFunc("POST /v1/ledgers/leave", a.withAuth(a.handleRemoveLedger(a.store.LeaveLedger)))
 	mux.HandleFunc("POST /v1/sync/push", a.withLedger(a.handlePush))
+	mux.HandleFunc("GET /v1/sync/handoff/pull", a.withLedger(a.handleHandoffPull))
+	mux.HandleFunc("POST /v1/sync/handoff/push", a.withLedger(a.handleHandoffPush))
 	mux.HandleFunc("GET /v1/sync/pull", a.withLedger(a.handlePull))
 	mux.HandleFunc("POST /v1/ai/complete", a.withLedger(a.handleAIComplete))
 	mux.HandleFunc("POST /v1/ai/ocr", a.withLedger(a.handleAIOCR))

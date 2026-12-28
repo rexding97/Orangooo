@@ -1,3 +1,5 @@
+import 'dart:async';
+
 import 'package:flutter/foundation.dart' show kDebugMode;
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:go_router/go_router.dart';
@@ -9,6 +11,8 @@ import '../../core/theme/app_tints.dart';
 import '../../core/widgets/candy_widgets.dart';
 import '../../data/ledgers/ledger_contracts.dart';
 import '../../data/ledgers/ledger_providers.dart';
+import '../../sync/sync_providers.dart';
+import '../../sync/sync_service.dart' show HandoffRestoredException;
 import '../settings/settings_widgets.dart';
 import 'demo_data_action.dart';
 import 'ledger_entries.dart';
@@ -84,6 +88,51 @@ class _LedgerSettingsPageState extends ConsumerState<LedgerSettingsPage> {
     return manager.deleteLocal(ledger.localId);
   }
 
+  Future<void> _resumeHandoff(LocalLedger ledger) async {
+    final sync = ref.read(syncServiceProvider);
+    int lost;
+    try {
+      lost = await sync.resumeHandoff();
+    } on HandoffRestoredException {
+      if (!mounted) return;
+      final ok = await confirmAction(
+        context,
+        title: '服务器上的数据恢复过',
+        message: '服务器可能缺少一些后来记的账。继续后，会把这台手机上的账本和服务器从头核对一遍：'
+            '两边都有的，较新的一版生效；只在这台手机上的，会补传上去。',
+        confirmLabel: '从头核对',
+        danger: false,
+      );
+      if (!ok) return;
+      lost = await sync.resumeHandoff(acceptRestored: true);
+    }
+    await _manager.setState(ledger.localId, LedgerState.ready);
+    // 裁决重复预算之类产生的修改，跟着平常的同步送出去。
+    unawaited(sync.syncNow());
+    if (!mounted) return;
+    showAppSnack(
+      context,
+      lost == 0 ? '已恢复同步' : '已恢复同步。有 $lost 条在别的手机上改得更晚，已用那一版；你的内容在「冲突记录」里，可以换回',
+    );
+  }
+
+  Future<void> _release(LocalLedger ledger) async {
+    final server = ledger.mode == LedgerMode.server;
+    final ok = await confirmAction(
+      context,
+      title: '把「${ledger.name}」改成仅本机？',
+      message: '它会变成这台手机上单独的一本，可以继续记账，但不再和${server ? '服务器' : '其他设备'}同步。'
+          '还没同步出去的修改只留在这里，没有原图的图片只剩缩略图。\n\n'
+          '${server ? '服务器上原来的账本不受影响。以后可以在「我的账本」里重新下载' : '其他设备上的账本不受影响。以后可以再扫码加入'}，那会是另外一本。',
+      confirmLabel: '改成仅本机',
+    );
+    if (!ok || !mounted) return;
+    await _run(() async {
+      await ref.read(ledgerConverterProvider).releaseHandoff(ledger.localId);
+      if (mounted) showAppSnack(context, '已改成仅本机，可以继续记账');
+    }, failed: '没能改成仅本机，请重试。');
+  }
+
   Future<void> _removeRemote(LocalLedger ledger) => _run(() async {
     final server = ref.read(serverLedgersProvider);
     final remote = await server.find(ledger.ledgerUuid ?? '');
@@ -93,7 +142,7 @@ class _LedgerSettingsPageState extends ConsumerState<LedgerSettingsPage> {
       context,
       title: leave ? '退出「${ledger.name}」？' : '从服务器删除「${ledger.name}」？',
       message:
-          '${leave ? '退出后你不能再同步这本账，其他 ${remote.memberCount - 1} 位成员照常使用。以后有邀请码可以再加入。' : '这本账只有你在用，删除后服务器上就没有它了，不能恢复。'}'
+          '${leave ? '退出后你不能再同步这本账，其他 ${remote.memberCount - 1} 位成员照常使用。以后有邀请码可以再加入。' : '这本账只有你在用，$serverDeleteNote'}'
           '\n\n这台手机上的这份也会一起删掉。想留着，请先导出备份，或在「同步方式」里转成仅本机。',
       confirmLabel: leave ? '退出' : '删除',
     );
@@ -124,7 +173,7 @@ class _LedgerSettingsPageState extends ConsumerState<LedgerSettingsPage> {
                 : [
                     _header(ledger, visiting),
                     ..._state(ledger),
-                    if (ledger.state != LedgerState.joining) ...[
+                    if (ledger.state != LedgerState.joining && ledger.state != LedgerState.handoff) ...[
                       const SizedBox(height: 14),
                       const SettingsSectionTitle('同步'),
                       LedgerSyncRows(ledger: ledger),
@@ -138,7 +187,7 @@ class _LedgerSettingsPageState extends ConsumerState<LedgerSettingsPage> {
                       ..._data(),
                     ],
                     const SizedBox(height: 14),
-                    ..._manage(ledger, visiting),
+                    if (ledger.state != LedgerState.handoff) ..._manage(ledger, visiting),
                   ],
           ),
         );
@@ -149,7 +198,7 @@ class _LedgerSettingsPageState extends ConsumerState<LedgerSettingsPage> {
   Widget _header(LocalLedger ledger, bool visiting) {
     final c = context.colors;
     final state = ledgerStateLabel(ledger.state);
-    final usable = ledger.state == LedgerState.ready || ledger.state == LedgerState.archived;
+    final usable = ledger.writable || ledger.state == LedgerState.archived || ledger.state == LedgerState.handoff;
     return LedgerCard(
       highlight: !visiting,
       child: Column(
@@ -187,7 +236,26 @@ class _LedgerSettingsPageState extends ConsumerState<LedgerSettingsPage> {
 
   List<Widget> _state(LocalLedger ledger) => [
     const MovedLedgerBanner(padding: EdgeInsets.only(top: 12)),
-    if (ledger.state == LedgerState.converting) ...[
+    if (ledger.state == LedgerState.handoff) ...[
+      const SizedBox(height: 12),
+      if (ledger.mode == LedgerMode.server) ...[
+        const NoticeBox('本机数据已接管，核对前只读。请登录原账号，再核对账本和同步进度。核对通过后将发送待同步修改并接收增量。'),
+        PageButton(label: '账号与登录', onTap: _busy ? null : () => context.push(AppRoutes.account)),
+        PageButton(
+          label: _busy ? '正在核对…' : '核对并恢复同步',
+          primary: true,
+          onTap: _busy ? null : () => _run(() => _resumeHandoff(ledger), failed: '核对尚未完成，请保留旧版并重试。'),
+        ),
+      ] else ...[
+        const NoticeBox('账本保留在本机。请让另一台受信设备邀请你以原成员身份加入，配对完成后可继续记账。'),
+        PageButton(label: '扫码重新配对', onTap: _busy ? null : () => context.push(AppRoutes.p2pJoin)),
+      ],
+      PageButton(
+        key: const ValueKey('ledger-release'),
+        label: '接不回去，改成仅本机',
+        onTap: _busy ? null : () => _release(ledger),
+      ),
+    ] else if (ledger.state == LedgerState.converting) ...[
       const SizedBox(height: 12),
       StatusBlock(
         icon: Icons.warning_amber_rounded,

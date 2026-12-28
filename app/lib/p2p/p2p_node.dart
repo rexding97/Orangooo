@@ -612,7 +612,11 @@ class P2pNode extends ChangeNotifier implements P2pNodeService {
       }
       final backend = (await manager.open(localId)).backend;
       if (backend is! P2pBackend) throw const P2pException(P2pErrorCode.wrongLedger, 'backend');
+      if (existing?.state == LedgerState.handoff) {
+        await backend.checkHandoff(approval);
+      }
       await backend.completeJoin(approval);
+      if (existing?.state == LedgerState.handoff) await backend.finishHandoff();
       await manager.setState(localId, LedgerState.ready);
       await prepared?.commit();
     } catch (_) {

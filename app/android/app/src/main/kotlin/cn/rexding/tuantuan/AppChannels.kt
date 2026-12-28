@@ -44,6 +44,7 @@ class AppChannels(private val app: Application, messenger: BinaryMessenger) {
     private var activity: Activity? = null
     /** 新版叫过迁移页、还没打开。 */
     var migrationRequested = false
+    var incomingMigration: Uri? = null
 
     private var pendingPhotos: MethodChannel.Result? = null
     private var pendingFileResult: MethodChannel.Result? = null
@@ -51,6 +52,7 @@ class AppChannels(private val app: Application, messenger: BinaryMessenger) {
     private var pendingSaveSourcePath: String? = null
 
     init {
+        HandoffChannel(app, messenger)
         AutoBillAccessibilityService.dropPageSamples(app)
         channel.setMethodCallHandler { call, result ->
             when (call.method) {
@@ -216,6 +218,22 @@ class AppChannels(private val app: Application, messenger: BinaryMessenger) {
                 )
                 "isPackageInstalled" -> result.success(PackageUpdate.installed(app, call.arguments as? String ?: ""))
                 "openPackage" -> result.success(PackageUpdate.launch(app, call.arguments as? String ?: ""))
+                "openLegacyMigration" -> {
+                    val opened = try {
+                        app.startActivity(Intent(LedgerActivity.ACTION_START_MIGRATION)
+                            .setPackage("cn.rexding.tuantuan").addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
+                        true
+                    } catch (_: Exception) {
+                        false
+                    }
+                    result.success(opened)
+                }
+                "hasIncomingMigration" -> result.success(incomingMigration != null)
+                "takeIncomingMigration" -> {
+                    val uri = incomingMigration
+                    incomingMigration = null
+                    if (uri == null) result.success(null) else copyToCache(uri, "legacy-import", result)
+                }
                 "takeMigrationRequest" -> {
                     result.success(migrationRequested)
                     migrationRequested = false

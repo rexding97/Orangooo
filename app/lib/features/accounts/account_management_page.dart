@@ -12,6 +12,7 @@ import '../../core/utils/account_kind_ui.dart';
 import '../../core/utils/money.dart';
 import '../../core/widgets/candy_widgets.dart';
 import '../../core/widgets/drag_effects.dart';
+import '../../core/widgets/load_failure.dart';
 import '../../data/database/app_database.dart';
 import '../../data/database/tables.dart';
 import '../../data/ledgers/ledger_providers.dart';
@@ -530,7 +531,12 @@ class _AccountManagementPageState extends ConsumerState<AccountManagementPage> {
               ),
             ),
             Expanded(
-              child: async.isLoading && all.isEmpty
+              child: async.hasError
+                  ? LoadFailure(
+                      message: '账户加载失败',
+                      onRetry: () => ref.invalidate(accountsProvider),
+                    )
+                  : async.isLoading && all.isEmpty
                   ? Center(
                       child: SizedBox(
                         width: 26,

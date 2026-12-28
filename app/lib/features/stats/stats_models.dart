@@ -193,12 +193,15 @@ class StatsSnapshot {
     required this.income,
     required this.members,
     this.previousIsSameSpan = false,
+    this.previousFailed = false,
   });
 
   final MonthSummary summary;
 
   /// 用来对比的上期汇总；[previousIsSameSpan] 为 true 时只含上期「同期」的账单。
-  final MonthSummary previousSummary;
+  /// 上期未返回或读取失败时为 null，只有确实读到空列表才按零比较。
+  final MonthSummary? previousSummary;
+  final bool previousFailed;
 
   /// 本期还没过完，对比的是上期同期（而不是上期全期），文案要写「同期」。
   final bool previousIsSameSpan;
@@ -311,11 +314,12 @@ KindBreakdown computeKindBreakdown({
 /// [previousCutoff] 非空时上期只统计这个时间之前的账单（上期同期对比）。
 StatsSnapshot computeStatsSnapshot({
   required List<BillListItem> current,
-  required List<BillListItem> previous,
+  required List<BillListItem>? previous,
   required StatsPeriod period,
   required List<Category> categories,
   required List<Member> members,
   DateTime? previousCutoff,
+  bool previousFailed = false,
 }) {
   final byId = {for (final c in categories) c.id: c};
   final memberExpense = <int, int>{};
@@ -360,12 +364,13 @@ StatsSnapshot computeStatsSnapshot({
 
   return StatsSnapshot(
     summary: summarizeBillItems(current),
-    previousSummary: summarizeBillItems(
+    previousSummary: previous == null ? null : summarizeBillItems(
       previousCutoff == null
           ? previous
           : previous.where((it) => it.bill.occurredAt.isBefore(previousCutoff)),
     ),
     previousIsSameSpan: previousCutoff != null,
+    previousFailed: previousFailed,
     expense: computeKindBreakdown(
       items: current,
       kind: StatsKind.expense,

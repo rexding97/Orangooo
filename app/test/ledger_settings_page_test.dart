@@ -13,6 +13,7 @@ import 'package:chengtuan_ledger/sync/server_account.dart';
 import 'package:chengtuan_ledger/sync/server_ledgers.dart';
 import 'package:chengtuan_ledger/sync/sync_backend.dart';
 import 'package:chengtuan_ledger/sync/sync_models.dart';
+import 'package:chengtuan_ledger/sync/sync_service.dart';
 import 'package:chengtuan_ledger/sync/sync_providers.dart';
 import 'package:drift/drift.dart' show driftRuntimeOptions;
 import 'package:flutter_test/flutter_test.dart';
@@ -56,6 +57,24 @@ class _Remote extends ServerLedgers {
   }
 }
 
+/// 服务器恢复过，同意之后有两条采用了服务器的版本。
+class _HandoffSync extends ChangeNotifier implements SyncService {
+  final List<String> calls = [];
+
+  @override
+  Future<int> resumeHandoff({bool acceptRestored = false}) async {
+    calls.add('resume $acceptRestored');
+    if (!acceptRestored) throw const HandoffRestoredException();
+    return 2;
+  }
+
+  @override
+  Future<void> syncNow() async => calls.add('sync');
+
+  @override
+  dynamic noSuchMethod(Invocation invocation) => super.noSuchMethod(invocation);
+}
+
 void main() {
   setUpAll(() async {
     driftRuntimeOptions.dontWarnAboutMultipleDatabases = true;
@@ -66,6 +85,7 @@ void main() {
   late FakeLedgerManager manager;
   late ServerAccount account;
   late _Remote remote;
+  late FakeConverter converter;
   setUp(() => server = FakeSyncBackend());
 
   Future<void> signIn(WidgetTester tester, {bool login = true}) async => account = (await tester.runAsync(
@@ -78,6 +98,8 @@ void main() {
       List<LocalLedger> ledgers, {
       String? visit,
       FakeP2pLedger? p2p,
+      FakeP2pLedger? conflicts,
+      SyncService? sync,
       double textScale = 1,
       Size size = const Size(390, 2400),
       String theme = 'cream-strawberry',
@@ -100,9 +122,11 @@ void main() {
             FakeBackend(mode, status: const SyncStatus(phase: SyncPhase.idle)),
           ),
           p2pLedgerServiceProvider.overrideWithValue(p2p),
+          conflictSourceProvider.overrideWithValue(conflicts ?? p2p ?? FakeP2pLedger()),
           serverAccountProvider.overrideWithValue(account),
           serverLedgersProvider.overrideWithValue(remote),
-          ledgerConverterProvider.overrideWithValue(FakeConverter()..manager = manager),
+          ledgerConverterProvider.overrideWithValue(converter = FakeConverter()..manager = manager),
+          syncServiceProvider.overrideWithValue(sync ?? _HandoffSync()),
         ],
       );
     }
@@ -139,6 +163,58 @@ void main() {
       expect(key('ledger-share-button'), findsNothing);
       await tapKey(tester, 'mode-conflicts');
       expect(find.text('→ ${AppRoutes.p2pConflicts}'), findsOneWidget);
+    });
+
+    testWidgets('服务器账本平时没有冲突记录这一行，有了才显示', (tester) async {
+      final ledger = [testLedger('a', '家', mode: LedgerMode.server, uuid: 'home')];
+      await open(tester, ledger);
+      expect(key('mode-conflicts'), findsNothing);
+      await open(
+        tester,
+        ledger,
+        conflicts: FakeP2pLedger(conflicts: [
+          ConflictEntry(
+            id: 1, table: 'bills', rowUuid: 'b', lost: const {'amount': 1}, kept: const {'amount': 2},
+            lostDeviceName: '本机', createdAt: DateTime(2026, 12, 1), state: ConflictState.fresh,
+          ),
+        ]),
+      );
+      expect(find.textContaining('有 1 条新的'), findsOneWidget);
+    });
+
+    testWidgets('等待核对：服务器恢复过要先问；接不回去可以改成仅本机', (tester) async {
+      final waiting = [
+        testLedger('a', '日常'),
+        testLedger('b', '家', mode: LedgerMode.server, uuid: 'home', state: LedgerState.handoff),
+      ];
+      final sync = _HandoffSync();
+      await open(tester, waiting, visit: 'b', sync: sync);
+      expect(key('ledger-delete'), findsNothing);
+      await tester.tap(find.text('核对并恢复同步'));
+      await settle(tester);
+      expect(find.text('服务器上的数据恢复过'), findsOneWidget);
+      await tapKey(tester, 'confirm-cancel');
+      expect(sync.calls, ['resume false']);
+      expect(manager.calls, isEmpty, reason: '没同意就保持只读');
+      await tester.tap(find.text('核对并恢复同步'));
+      await settle(tester);
+      await tapKey(tester, 'confirm-ok');
+      expect(sync.calls.sublist(1), ['resume false', 'resume true', 'sync']);
+      expect(find.textContaining('有 2 条在别的手机上改得更晚'), findsOneWidget);
+
+      for (final (mode, text) in [
+        (LedgerMode.server, '服务器上原来的账本不受影响'),
+        (LedgerMode.p2p, '其他设备上的账本不受影响'),
+      ]) {
+        await open(tester, [
+          testLedger('a', '日常'),
+          testLedger('b', '家', mode: mode, state: LedgerState.handoff),
+        ], visit: 'b');
+        await tapKey(tester, 'ledger-release');
+        expect(find.textContaining(text), findsOneWidget);
+        await tapKey(tester, 'confirm-ok');
+        expect(converter.calls, ['release b']);
+      }
     });
 
     testWidgets('从别的账本进来：说明不影响正在用的；切换、返回、删除', (tester) async {
@@ -186,6 +262,7 @@ void main() {
       await open(tester, all, visit: 'd');
       await tapKey(tester, 'ledger-remove-remote');
       expect(find.textContaining('只有你在用'), findsOneWidget);
+      expect(find.textContaining('保留 14 天'), findsOneWidget);
       await tapKey(tester, 'confirm-cancel');
       remote
         ..members = 3

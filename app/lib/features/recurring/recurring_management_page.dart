@@ -7,6 +7,7 @@ import '../../core/theme/app_colors.dart';
 import '../../core/theme/app_tints.dart';
 import '../../core/utils/money.dart';
 import '../../core/widgets/candy_widgets.dart';
+import '../../core/widgets/load_failure.dart';
 import '../../data/database/app_database.dart';
 import '../../data/database/tables.dart';
 import '../../data/providers.dart';
@@ -164,7 +165,12 @@ class _RecurringManagementPageState
               ),
             ),
             Expanded(
-              child: rulesAsync.isLoading && rulesAsync.value == null
+              child: rulesAsync.hasError
+                  ? LoadFailure(
+                      message: '周期记账规则加载失败',
+                      onRetry: () => ref.invalidate(recurringRulesProvider),
+                    )
+                  : rulesAsync.isLoading && rulesAsync.value == null
                   ? Center(
                       child: SizedBox(
                         width: 26,

@@ -13,10 +13,10 @@ import '../../data/repositories/ledger_repository.dart';
 import '../../data/repositories/refund_repository.dart';
 import '../ai_duplicate_checker.dart';
 import '../assistant_query_runner.dart';
-import '../desensitize.dart';
 import '../sandbox/js_sandbox.dart';
 import 'import_file.dart';
 import 'import_presets.dart';
+import 'import_privacy.dart';
 
 /// 草稿里的一笔，已经对应到本机的分类、账户。
 class ImportedBill {
@@ -137,13 +137,21 @@ class ImportWorkspace {
   List<ImportedBill> get ready => [for (final b in bills) if (b.skip.isEmpty) b];
   List<ImportedBill> get chosen => [for (final b in ready) if (b.selected) b];
 
-  static String _cell(String s) {
-    final t = desensitizeText(s.replaceAll('\n', '⏎'));
-    return t.length > 60 ? '${t.substring(0, 60)}…' : t;
-  }
+  /// 文件里的人名、昵称和对方账号，发给 AI 前要换成代号。
+  /// 这里给出去的都是原文，由提示词那一层统一遮挡，AI 回答里的代号才换得回来。
+  Set<String> people = const {};
+
+  String _cell(String s) => clipPrivate(s.replaceAll('\n', '⏎'), 60, people);
 
   /// 打开后先看一眼：有几张表、开头几行；认得的格式直接打好底稿。
   Future<Map<String, Object?>> open() async {
+    final names = await _Names.load(db);
+    people = importPeople(file, known: {
+      for (final c in names.categories) c.name,
+      ...names.accounts.keys,
+      ...names.tags.keys,
+      ...names.members.keys,
+    });
     for (var i = 0; i < file.tables.length && preset.isEmpty; i++) {
       for (final known in importPresets) {
         final at = headerRow(file.tables[i].rows, known.columns);
@@ -160,12 +168,12 @@ class ImportWorkspace {
 
   Map<String, Object?> describe({bool withHead = false}) => {
     'file': id,
-    'name': file.name,
+    'name': safeFileName(file.name),
     'tables': [
       for (final (i, t) in file.tables.take(12).indexed)
         {
           'index': i,
-          if (t.name.isNotEmpty) 'name': t.name,
+          if (t.name.isNotEmpty) 'name': t.name.contains('.') ? safeFileName(t.name) : t.name,
           'rows': t.rows.length,
           if (withHead) 'first_rows': [for (final r in t.rows.take(preset.isEmpty ? 25 : 3)) r.take(40).map(_cell).toList()],
         },
@@ -190,10 +198,10 @@ class ImportWorkspace {
       natives: const {'parseTime': _parseTime, 'money': _money},
       keep: const ['draft'],
     );
-    final printed = desensitizeText(result.printed.trim());
+    final printed = result.printed.trim();
     final out = <String, Object?>{
       if (printed.isNotEmpty)
-        'printed': printed.length > 8000 ? '${printed.substring(0, 8000)}\n…（太长，后面省略了）' : printed,
+        'printed': clipPrivate(printed, 8000, people, suffix: '\n…（太长，后面省略了）'),
     };
     if (result.error.isNotEmpty) {
       return {...out, 'error': _fixLine(result.error), 'note': '程序没跑完，draft 没有变'};

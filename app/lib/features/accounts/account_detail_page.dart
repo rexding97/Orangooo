@@ -6,6 +6,7 @@ import '../../core/router/app_router.dart';
 import '../../core/theme/app_colors.dart';
 import '../../core/utils/account_kind_ui.dart';
 import '../../core/widgets/candy_widgets.dart';
+import '../../core/widgets/load_failure.dart';
 import '../../data/database/app_database.dart';
 import '../../data/providers.dart';
 import '../bills/bill_collection_view.dart';
@@ -37,7 +38,7 @@ class AccountDetailPage extends ConsumerWidget {
         break;
       }
     }
-    if (account == null) {
+    if (account == null || accountsAsync.hasError) {
       return Scaffold(
         backgroundColor: c.bg,
         body: SafeArea(
@@ -58,7 +59,12 @@ class AccountDetailPage extends ConsumerWidget {
               ),
               Expanded(
                 child: Center(
-                  child: accountsAsync.value == null
+                  child: accountsAsync.hasError
+                      ? LoadFailure(
+                          message: '账户加载失败',
+                          onRetry: () => ref.invalidate(accountsProvider),
+                        )
+                      : accountsAsync.value == null
                       // 直接打开详情时账户列表还在加载，先别误报「不存在」。
                       ? SizedBox(
                           width: 24,

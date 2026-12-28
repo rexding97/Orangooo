@@ -19,7 +19,7 @@ class ServerBackend extends ChangeNotifier implements SyncBackend {
 
   /// 没登录时账本仍属于服务器，只是暂时停在本机。
   @override
-  LedgerMode get mode => service.loggedIn || service.state == SyncState.unauthorized
+  LedgerMode get mode => service.handoffPending || service.loggedIn || service.state == SyncState.unauthorized
       ? LedgerMode.server
       : LedgerMode.local;
 

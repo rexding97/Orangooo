@@ -30,14 +30,14 @@ App 里你能做的，助手都能做：查账、批量改、定期记账、换�
 ## 还有这些
 
 - **账单存在自己手机里**，没网也能记。可以每天自动加密备份到你的网盘（WebDAV），也能导出完整备份。
-- **发给 AI 之前先遮住你是谁**：图片不发给 AI 模型，只发手机认出来的文字；人名、手机号、地址、单号先遮掉。规则遮挡可能有遗漏，见[隐私说明](docs/privacy.md)。
+- **发给 AI 之前先遮住你是谁**：发给语言模型的文字和上下文会按规则遮挡身份信息，可能有遗漏。使用服务器 AI 时，手机认不出文字的图片可能交给该服务器识别。详见[隐私说明](docs/privacy.md)。
 - **越用越懂你**：记住你常去的店怎么分类、备注写多细，随时能查看和删除。
 - **以前的账能搬过来**：微信、支付宝、一木记账的文件直接导入，其他表格由 AI 整理，导错了整批撤销。
 - 预算、存钱目标、退款、报销、周期记账、多本账本，都有。
 
 ## 开始用
 
-从[官网](https://orangooo.rexding.cn)下载安装包，需要 Android 7.0 及以上的 64 位手机。每部手机可以免费体验 200 次 AI，不用注册，也不用填密钥。
+从[官网](https://orangooo.rexding.cn)下载安装包，需要 Android 7.0 及以上的 64 位手机。正在用 v0.6.x 的，请按[换版步骤](docs/backup-restore.md#从旧版导入)先装过渡版，不要卸载旧版。每部手机可以免费体验 200 次 AI，不用注册，也不用填密钥。
 
 - 识别一次截图算 1 次；问助手一句，它调用几次 AI 就算几次，一般 2～3 次。
 - 用完不会恢复。可以填自己的 AI 密钥（兼容 OpenAI 接口），或者登录服务器账号接着用。
@@ -140,10 +140,10 @@ cd app
 flutter pub get
 flutter analyze
 flutter test
-flutter build apk --release
+flutter build apk --debug
 ```
 
-产物通常在 `app/build/app/outputs/flutter-apk/app-release.apk`（以实际构建输出为准）。发布前请配置你自己的签名（见 [docs/development.md](docs/development.md)），不要提交 keystore。
+调试包在 `app/build/app/outputs/flutter-apk/app-debug.apk`。正式构建需要[配置独立签名](docs/development.md#android-构建注意)。v0.7.0 起应用 ID 变更，原用户请先看[从旧版导入](docs/backup-restore.md#从旧版导入)。
 
 </details>
 

@@ -24,7 +24,9 @@ import '../../ai/ai_import_job.dart';
 import '../../ai/ai_import_models.dart' show normalizeAiDiscount;
 import '../../ai/ai_preferences.dart';
 import '../../ai/assistant_messages.dart' show DraftRecurring;
+import '../../core/widgets/load_failure.dart';
 import '../../data/database/app_database.dart';
+import '../../data/repositories/edit_conflict.dart';
 import '../../data/database/tables.dart';
 import '../../data/ledgers/ledger_providers.dart';
 import '../../data/providers.dart';
@@ -60,7 +62,13 @@ class _ValidationError implements Exception {
 }
 
 /// 记一笔页面的三种录入模式：支出 / 收入 / 退款（退款不是 BillType，会生成 Refund）。
-enum _EntryMode { expense, income, refund }
+enum _EntryMode { expense, income, refund, transfer }
+
+_EntryMode _modeForBill(BillType type) => switch (type) {
+  BillType.expense => _EntryMode.expense,
+  BillType.income => _EntryMode.income,
+  BillType.transfer => _EntryMode.transfer,
+};
 
 /// 预先填好的新账单内容（例如 AI 助手的草稿），用户在记一笔页面确认后才保存。
 class BillPrefill {
@@ -179,7 +187,7 @@ class DraftSlot {
   final Future<String?> Function() onPickRefund;
 
   /// [step] 是接着看上一笔（-1）、下一笔（1），还是回清单（0）。
-  final void Function(DraftValues values, int step) onDone;
+  final Future<void> Function(DraftValues values, int step) onDone;
   final bool hasPrevious;
   final bool hasNext;
 }
@@ -324,9 +332,22 @@ class _AddBillPageState extends ConsumerState<AddBillPage> {
     final gallery = ref.read(galleryServiceProvider);
     final prefs = ref.read(sharedPreferencesProvider);
     final ids = TrashOriginals.pick(prefs, _originals, _trashOriginals);
+    final later = widget.onTrash;
     navigator.pop(true);
-    if (widget.onTrash case final later?) return later(ids);
-    unawaited(trashOriginals(gallery, navigator, prefs, ids));
+    // 相册操作发生在入账之后，失败时只提示检查原图。
+    void reportFailure() {
+      if (navigator.mounted) showAppSnack(navigator.context, '账单已保存，原图处理失败，请检查相册');
+    }
+
+    if (later != null) {
+      try {
+        later(ids);
+      } catch (_) {
+        reportFailure();
+      }
+    } else {
+      unawaited(trashOriginals(gallery, navigator, prefs, ids).catchError((_) => reportFailure()));
+    }
   }
 
   /// 用户点过「金额没错」。
@@ -343,6 +364,9 @@ class _AddBillPageState extends ConsumerState<AddBillPage> {
 
   /// 编辑模式下刚加载完时的状态指纹，用来判断有没有未保存的修改。
   String? _initialSnapshot;
+  bool _sourceFailed = false;
+
+  bool get _waitingForSource => (_isEdit || _isCopy) && _initialSnapshot == null;
 
   // 周期记账
   bool _recurringEnabled = false;
@@ -368,6 +392,8 @@ class _AddBillPageState extends ConsumerState<AddBillPage> {
   bool get _isEdit => widget.editBillId != null;
   bool get _isCopy => widget.copyBillId != null;
   bool get _isRefund => _type == _EntryMode.refund;
+  bool get _isTransfer => _type == _EntryMode.transfer;
+  int? _transferCategoryId;
 
   CategoryKind get _categoryKind =>
       _type == _EntryMode.income ? CategoryKind.income : CategoryKind.expense;
@@ -380,12 +406,16 @@ class _AddBillPageState extends ConsumerState<AddBillPage> {
     _noteFocus.addListener(_onFocusChanged);
     _titleFocus.addListener(_onFocusChanged);
     if (_isEdit) {
-      WidgetsBinding.instance.addPostFrameCallback((_) => _loadForEdit());
+      WidgetsBinding.instance.addPostFrameCallback((_) {
+        if (mounted) _loadForEdit();
+      });
     } else if (_isCopy) {
       // 要换的多半是图片，先不让金额键盘挡着。
       _keypadOpen = false;
       _catInit = true;
-      WidgetsBinding.instance.addPostFrameCallback((_) => _loadForCopy());
+      WidgetsBinding.instance.addPostFrameCallback((_) {
+        if (mounted) _loadForCopy();
+      });
     } else if (widget.prefill != null) {
       _applyPrefill(widget.prefill!);
       _loadMemorySwitch();
@@ -393,11 +423,16 @@ class _AddBillPageState extends ConsumerState<AddBillPage> {
   }
 
   Future<void> _loadMemorySwitch() async {
-    final ledger = await ref.read(ledgerRepositoryProvider).getDefaultLedger();
-    final profile = await AiPreferencesRepository(
-      ref.read(appDatabaseProvider),
-    ).readProfile(ledgerId: ledger.id, owner: _aiOwner);
-    if (mounted) setState(() => _memoryOn = profile.memoryOn);
+    try {
+      final ledger = await ref.read(ledgerRepositoryProvider).getDefaultLedger();
+      if (!mounted) return;
+      final profile = await AiPreferencesRepository(
+        ref.read(appDatabaseProvider),
+      ).readProfile(ledgerId: ledger.id, owner: _aiOwner);
+      if (mounted) setState(() => _memoryOn = profile.memoryOn);
+    } catch (_) {
+      // 读取偏好失败时保持记忆关闭，仍可核对草稿。
+    }
   }
 
   String get _aiOwner => ref.read(ledgerIdentityProvider).ownerKey;
@@ -524,7 +559,8 @@ class _AddBillPageState extends ConsumerState<AddBillPage> {
       if (!mounted) return;
       setState(() {
         _editingDetail = detail;
-        _type = detail.bill.type == BillType.income ? _EntryMode.income : _EntryMode.expense;
+        _type = _modeForBill(detail.bill.type);
+        if (_isTransfer) _transferCategoryId = detail.bill.categoryId;
         _amount = formatCents(detail.bill.amount);
         _level1Id = l1;
         _level2Id = l2;
@@ -554,8 +590,8 @@ class _AddBillPageState extends ConsumerState<AddBillPage> {
             : 0;
       });
       _initialSnapshot = _snapshot();
-    } catch (e) {
-      if (mounted) showAppSnack(context, '账单加载失败：$e');
+    } catch (_) {
+      if (mounted) setState(() => _sourceFailed = true);
     }
   }
 
@@ -578,7 +614,11 @@ class _AddBillPageState extends ConsumerState<AddBillPage> {
       if (!mounted) return;
       setState(() {
         final bill = detail.bill;
-        _type = bill.type == BillType.income ? _EntryMode.income : _EntryMode.expense;
+        _type = _modeForBill(bill.type);
+        if (_isTransfer) {
+          _transferCategoryId = bill.categoryId;
+          _memberId = bill.memberId;
+        }
         _amount = formatCents(bill.amount);
         _categoryMissing = !usable;
         _level1Id = usable ? cat.parentId ?? cat.id : null;
@@ -596,8 +636,8 @@ class _AddBillPageState extends ConsumerState<AddBillPage> {
         }
       });
       _initialSnapshot = _snapshot();
-    } catch (e) {
-      if (mounted) showAppSnack(context, '账单加载失败：$e');
+    } catch (_) {
+      if (mounted) setState(() => _sourceFailed = true);
     }
   }
 
@@ -765,6 +805,7 @@ class _AddBillPageState extends ConsumerState<AddBillPage> {
 
   /// AI 没认出分类又还没选：不替用户猜，保存前必须选一个。
   bool get _needsCategory =>
+      !_isTransfer &&
       (_compact || _isCopy) &&
       _categoryMissing &&
       !_isRefund &&
@@ -1059,6 +1100,7 @@ class _AddBillPageState extends ConsumerState<AddBillPage> {
         if (a.id == _accountId) return a;
       }
     }
+    if (_isTransfer) return null;
     final name = _account.trim();
     if (name.isNotEmpty) {
       for (final a in allAccounts) {
@@ -1482,8 +1524,26 @@ class _AddBillPageState extends ConsumerState<AddBillPage> {
     });
   }
 
+  // 缺失的选项不能当作用户清空了关联。异步保存取回账本后也要复核。
+  static final _options = [
+    membersProvider,
+    accountsProvider,
+    categoriesProvider,
+    tagsProvider,
+  ];
+
+  bool get _optionsReady => _options.every((provider) {
+    final data = ref.read(provider);
+    return data.hasValue && !data.hasError;
+  });
+
   /// 改好了，交回清单；[step] 是接着看上一笔、下一笔还是回清单。没核对完的照样能回去。
-  void _finishDraft(int step) {
+  Future<void> _finishDraft(int step) async {
+    if (_saving) return;
+    if (!_optionsReady) {
+      showAppSnack(context, '记账选项还没读完，请稍后再试');
+      return;
+    }
     final cents = parseYuanToCents(_amount);
     if (cents == null || cents <= 0) {
       showAppSnack(context, _amount.isEmpty ? '先输入金额' : '请输入正确的金额');
@@ -1504,43 +1564,53 @@ class _AddBillPageState extends ConsumerState<AddBillPage> {
     final category = categories.where((x) => x.id == categoryId).firstOrNull;
     final prefill = widget.prefill!;
     final account = _resolveSelectedAccount(ref.read(accountsProvider).value ?? const []);
-    widget.draft!.onDone(
-      DraftValues(
-        type: _type.name,
-        amountCents: cents,
-        amountConfirmed: _amountSettled,
-        originalCents: _discountCents > 0 ? _originalCents : 0,
-        discountCents: _discountCents,
-        refundedCents: refunded,
-        refundedAt: _refundedAt,
-        category: category,
-        categoryPath: category == null ? null : categoryPathName(category, categories).replaceAll(' / ', '/'),
-        accountId: account?.id,
-        accountName: account?.name ?? _account.trim(),
-        member: _findMember(ref.read(membersProvider).value ?? const [], _memberId),
-        occurredAt: prefill.occurredAt == null && _occurredAt == _openedAt ? null : _occurredAt,
-        title: _titleCtrl.text.trim(),
-        note: _noteCtrl.text.trim(),
-        tags: [
-          for (final t in ref.read(tagsProvider).value ?? const <Tag>[])
-            if (_tagIds.contains(t.id)) t,
-        ],
-        imagePaths: [for (final d in _images) ?d.pickedPath],
-        reimbursement: _type != _EntryMode.expense || _reimburseStatus == ReimburseStatus.none
-            ? null
-            : DraftReimbursement(
-                status: _reimburseStatus,
-                cents: _reimburseCents,
-                at: _reimburseAt,
-                note: _reimburseNote,
-              ),
-        remember: _remember,
-      ),
-      step,
+    final values = DraftValues(
+      type: _type.name,
+      amountCents: cents,
+      amountConfirmed: _amountSettled,
+      originalCents: _discountCents > 0 ? _originalCents : 0,
+      discountCents: _discountCents,
+      refundedCents: refunded,
+      refundedAt: _refundedAt,
+      category: category,
+      categoryPath: category == null ? null : categoryPathName(category, categories).replaceAll(' / ', '/'),
+      accountId: account?.id,
+      accountName: account?.name ?? _account.trim(),
+      member: _findMember(ref.read(membersProvider).value ?? const [], _memberId),
+      occurredAt: prefill.occurredAt == null && _occurredAt == _openedAt ? null : _occurredAt,
+      title: _titleCtrl.text.trim(),
+      note: _noteCtrl.text.trim(),
+      tags: [
+        for (final t in ref.read(tagsProvider).value ?? const <Tag>[])
+          if (_tagIds.contains(t.id)) t,
+      ],
+      imagePaths: [for (final d in _images) ?d.pickedPath],
+      reimbursement: _type != _EntryMode.expense || _reimburseStatus == ReimburseStatus.none
+          ? null
+          : DraftReimbursement(
+              status: _reimburseStatus,
+              cents: _reimburseCents,
+              at: _reimburseAt,
+              note: _reimburseNote,
+            ),
+      remember: _remember,
     );
+    setState(() => _saving = true);
+    try {
+      await widget.draft!.onDone(values, step);
+    } catch (_) {
+      if (mounted) showAppSnack(context, '草稿图片保存失败，请检查图片和存储空间后重试');
+    } finally {
+      if (mounted) setState(() => _saving = false);
+    }
   }
 
   Future<void> _save() async {
+    if (_waitingForSource) return;
+    if (!_optionsReady) {
+      showAppSnack(context, '记账选项还没读完，请稍后再试');
+      return;
+    }
     if (widget.draft != null) return _finishDraft(0);
     if (_saving) return;
     final cents = parseYuanToCents(_amount);
@@ -1589,8 +1659,14 @@ class _AddBillPageState extends ConsumerState<AddBillPage> {
       final mediaStore = ref.read(mediaStoreProvider);
       // 图先存好再写账，账和图记录一起提交：中途出错什么都不留，再点保存不会记重。
       final db = ref.read(appDatabaseProvider);
+      final billRepo = ref.read(billRepositoryProvider);
+      final refundRepo = ref.read(refundRepositoryProvider);
+      final attachRepo = ref.read(attachmentRepositoryProvider);
+      final recurringRepo = ref.read(recurringRepositoryProvider);
       final ledger = await ref.read(ledgerRepositoryProvider).getDefaultLedger();
 
+      if (!mounted) return;
+      if (!_optionsReady) throw _ValidationError('记账选项还没读完，请稍后再试');
       final draftId = widget.prefill?.draftId;
       if (_isRefund) {
         final target = _refundBill;
@@ -1603,6 +1679,7 @@ class _AddBillPageState extends ConsumerState<AddBillPage> {
           kind: 'refund',
           reuseExisting: true,
         );
+        if (!mounted) return;
         await db.transaction(() async {
           // 同一条草稿记过了（按账单或按退款），不再记一遍。
           final record = draftId == null ? null : await draftRecord(db, draftId, refund: true);
@@ -1611,7 +1688,7 @@ class _AddBillPageState extends ConsumerState<AddBillPage> {
           if (cents > remaining) {
             throw _ValidationError('退款金额不能超过可退金额 ${formatCents(remaining, withSymbol: true)}');
           }
-          final refundId = await ref.read(refundRepositoryProvider).addRefund(
+          final refundId = await refundRepo.addRefund(
                 uuid: record?.uuid,
                 billId: target.bill.id,
                 amountCents: cents,
@@ -1619,7 +1696,7 @@ class _AddBillPageState extends ConsumerState<AddBillPage> {
                 reason: _noteCtrl.text.trim(),
               );
           if (items.isNotEmpty) {
-            await ref.read(attachmentRepositoryProvider).addAttachments(
+            await attachRepo.addAttachments(
                   ownerType: AttachmentOwnerType.refund,
                   ownerId: refundId,
                   items: items,
@@ -1631,18 +1708,21 @@ class _AddBillPageState extends ConsumerState<AddBillPage> {
         return;
       }
 
-      final categories = ref.read(categoriesProvider).value ?? const <Category>[];
-      final categoryId = _effectiveCategoryId(categories);
-      if (categoryId == null) throw _ValidationError('请选择分类');
-      final billType = _type == _EntryMode.income ? BillType.income : BillType.expense;
+      final categories = ref.read(categoriesProvider).requireValue;
+      final categoryId = _isTransfer ? _transferCategoryId : _effectiveCategoryId(categories);
+      if (!_isTransfer && categoryId == null) throw _ValidationError('请选择分类');
+      final billType = _isTransfer ? BillType.transfer : (_type == _EntryMode.income ? BillType.income : BillType.expense);
       final members = ref.read(membersProvider).value ?? const <Member>[];
       final effectiveMember = _findMember(members, _memberId) ??
-          _defaultMember(members);
+          (_isTransfer ? null : _defaultMember(members));
       final note = _noteCtrl.text.trim();
       final title = _titleCtrl.text.trim();
       final tagIds = _tagIds.toList();
       final allAccounts = ref.read(accountsProvider).value ?? const <Account>[];
       final selectedAccount = _resolveSelectedAccount(allAccounts);
+      if (_isTransfer && _accountId != null && selectedAccount == null) {
+        throw _ValidationError('转账原账户已不可用，请重新选择账户');
+      }
       final accountName = selectedAccount?.name ?? _account.trim();
       final accountId = selectedAccount?.id;
 
@@ -1657,6 +1737,7 @@ class _AddBillPageState extends ConsumerState<AddBillPage> {
           kind: 'bill',
           reuseExisting: true,
         );
+        if (!mounted) return;
         final billId = await db.transaction(() async {
           // 记完没来得及清掉草稿就被关了的，不再记一遍。
           final record = draftId == null ? null : await draftRecord(db, draftId);
@@ -1665,7 +1746,7 @@ class _AddBillPageState extends ConsumerState<AddBillPage> {
             if (await draftRefundedBill(db, draftId) case final id?) return id;
           }
           for (final stale in record?.staleRules ?? const <int>[]) {
-            await ref.read(recurringRepositoryProvider).softDeleteRule(stale);
+            await recurringRepo.softDeleteRule(stale);
           }
           if (_recurringEnabled) {
             final end = _recurringEndDate;
@@ -1673,7 +1754,7 @@ class _AddBillPageState extends ConsumerState<AddBillPage> {
               throw _ValidationError('周期结束日期不能早于开始日期');
             }
             final startKey = occurrenceDateKey(_recurringStartDate);
-            final rule = await ref.read(recurringRepositoryProvider).createRule(
+            final rule = await recurringRepo.createRule(
                   uuid: record?.ruleUuid,
                   ledgerId: ledger.id,
                   frequency: _recurringFrequency,
@@ -1703,7 +1784,7 @@ class _AddBillPageState extends ConsumerState<AddBillPage> {
               _occurredAt.second,
             );
           }
-          final id = await ref.read(billRepositoryProvider).createBill(
+          final id = await billRepo.createBill(
                 ledgerId: ledger.id,
                 type: billType,
                 amountCents: cents,
@@ -1724,7 +1805,7 @@ class _AddBillPageState extends ConsumerState<AddBillPage> {
               );
           if (_reimburseStatus != ReimburseStatus.none) {
             final done = _reimburseStatus == ReimburseStatus.done;
-            await ref.read(billRepositoryProvider).updateReimbursement(
+            await billRepo.updateReimbursement(
                   billId: id,
                   status: _reimburseStatus,
                   reimbursedCents:
@@ -1734,7 +1815,7 @@ class _AddBillPageState extends ConsumerState<AddBillPage> {
                 );
           }
           if (refundedSoFar > 0) {
-            await ref.read(refundRepositoryProvider).addRefund(
+            await refundRepo.addRefund(
                   billId: id,
                   amountCents: refundedSoFar,
                   occurredAt: _refundedAt ?? DateTime.now(),
@@ -1742,7 +1823,7 @@ class _AddBillPageState extends ConsumerState<AddBillPage> {
                 );
           }
           if (items.isNotEmpty) {
-            await ref.read(attachmentRepositoryProvider).addAttachments(
+            await attachRepo.addAttachments(
                   ownerType: AttachmentOwnerType.bill,
                   ownerId: id,
                   items: items,
@@ -1752,9 +1833,7 @@ class _AddBillPageState extends ConsumerState<AddBillPage> {
         });
         if (_remember && _memoryOn) {
           try {
-            await AiPreferencesRepository(
-              ref.read(appDatabaseProvider),
-            ).learnFromSavedBillId(billId: billId, owner: _aiOwner);
+            await AiPreferencesRepository(db).learnFromSavedBillId(billId: billId, owner: _aiOwner);
           } catch (_) {
             // 账已经记好了，没记住这家店不影响。
           }
@@ -1772,20 +1851,26 @@ class _AddBillPageState extends ConsumerState<AddBillPage> {
           actionLabel: '查看账单',
           onAction: () => router.push(AppRoutes.billDetailPath(billId)),
         );
-        widget.onCreated?.call(billId);
+        // 数据已经提交，通知来源页面失败也不能让用户再存一次。
+        try {
+          widget.onCreated?.call(billId);
+        } catch (_) {
+          if (mounted) showAppSnack(context, '账单已保存，来源页面未更新，请勿重复记账');
+        }
+        if (!mounted) return;
         _closeSaved();
         return;
       }
 
       // 编辑已有账单
       final billId = widget.editBillId!;
-      final billRepo = ref.read(billRepositoryProvider);
-      final attachRepo = ref.read(attachmentRepositoryProvider);
       final newImages = await importPickedImages(mediaStore, _images, kind: 'bill');
+      if (!mounted) return;
       await db.transaction(() async {
         // 金额和报销一起改时两边都要过校验：改低金额先存报销（腾出额度），否则先存金额。
-        final current = await billRepo.getBill(billId);
-        final lowering = current != null && cents < current.amount;
+        final original = _editingDetail!;
+        await billRepo.checkEditSource(original);
+        final lowering = cents < original.bill.amount;
         Future<void> saveBill() => billRepo.updateBill(
           id: billId,
           type: billType,
@@ -1837,6 +1922,8 @@ class _AddBillPageState extends ConsumerState<AddBillPage> {
       });
       if (!mounted) return;
       Navigator.of(context).pop(true);
+    } on EditConflict catch (e) {
+      if (mounted) showAppSnack(context, e.message);
     } on _ValidationError catch (e) {
       if (mounted) showAppSnack(context, e.message);
     } on ArgumentError catch (e) {
@@ -1844,8 +1931,8 @@ class _AddBillPageState extends ConsumerState<AddBillPage> {
     } on BillAmountLimitError catch (e) {
       // 打开页面之后又有了新的退款或报销。
       if (mounted) showAppSnack(context, e.message);
-    } catch (e) {
-      if (mounted) showAppSnack(context, '保存失败：$e');
+    } catch (_) {
+      if (mounted) showAppSnack(context, '保存失败，请检查账单和图片后重试');
     } finally {
       if (mounted) setState(() => _saving = false);
     }
@@ -1951,6 +2038,42 @@ class _AddBillPageState extends ConsumerState<AddBillPage> {
   @override
   Widget build(BuildContext context) {
     final c = context.colors;
+    final failedOptions = [
+      for (final provider in _options)
+        if (ref.watch(provider).hasError) provider,
+    ];
+    if (_waitingForSource || failedOptions.isNotEmpty) {
+      return _withDiscardGuard(Scaffold(
+        backgroundColor: c.bg,
+        appBar: AppBar(
+          leading: IconButton(icon: const Icon(Icons.close_rounded), onPressed: _close, tooltip: '关闭'),
+          title: Text(_isEdit ? '编辑账单' : (_isCopy ? '复制账单' : '记一笔')),
+        ),
+        body: failedOptions.isNotEmpty
+            ? LoadFailure(
+                message: '记账选项加载失败',
+                onRetry: () {
+                  for (final provider in failedOptions) {
+                    ref.invalidate(provider);
+                  }
+                },
+              )
+            : _sourceFailed
+            ? LoadFailure(
+                message: '原账单加载失败',
+                onRetry: () {
+                  if (!_sourceFailed) return;
+                  setState(() => _sourceFailed = false);
+                  if (_isEdit) {
+                    _loadForEdit();
+                  } else {
+                    _loadForCopy();
+                  }
+                },
+              )
+            : const Center(child: CircularProgressIndicator()),
+      ));
+    }
     final members = ref.watch(membersProvider).value ?? const <Member>[];
     final allCategories = ref.watch(categoriesProvider).value ?? const <Category>[];
     final categories = _isEdit
@@ -1983,7 +2106,7 @@ class _AddBillPageState extends ConsumerState<AddBillPage> {
     final level2 = kindCategories.where((x) => x.parentId == l1Id).toList();
     final l2Selected = level2.any((x) => x.id == _level2Id) ? _level2Id : null;
     final selectedMember =
-        _findMember(members, _memberId) ?? _defaultMember(members);
+        _findMember(members, _memberId) ?? (_isTransfer ? null : _defaultMember(members));
     var currentCategoryName = '';
     if (l2Selected != null) {
       for (final cat in level2) {
@@ -1995,7 +2118,9 @@ class _AddBillPageState extends ConsumerState<AddBillPage> {
       }
     }
 
-    final typeOptions = _isEdit
+    final typeOptions = _isTransfer
+        ? const [(_EntryMode.transfer, '转账')]
+        : _isEdit
         ? const [(_EntryMode.expense, '支出'), (_EntryMode.income, '收入')]
         : const [
             (_EntryMode.expense, '支出'),
@@ -2100,18 +2225,23 @@ class _AddBillPageState extends ConsumerState<AddBillPage> {
                       _buildRefundSection(c),
                       _buildMetaSection(c, selectedMember, members, accountLabel, selectedAccount),
                     ] else ...[
-                      if (_compact && !_categoryOpen)
+                      if (_isTransfer)
+                        const Padding(
+                          padding: EdgeInsets.fromLTRB(16, 8, 16, 0),
+                          child: NoticeBox('转账保留原分类，不计入收入或支出。'),
+                        )
+                      else if (_compact && !_categoryOpen)
                         _buildCategorySummary(c, tops, l1Id, level2, l2Selected)
                       else
                         _buildCategorySection(c, kindCategories, tops, l1Id, level2, l2Selected),
                       _buildMetaSection(c, selectedMember, members, accountLabel, selectedAccount),
                       _buildTagsSection(c, tags),
-                      _buildTitleField(c, currentCategoryName),
+                      _buildTitleField(c, _isTransfer ? '转账' : currentCategoryName),
                     ],
                     _buildNoteField(c),
                     if (!_isCopy || _isRefund) _buildImagesSection(c),
-                    if (_compact && !_isRefund) _buildMoreToggle(c),
-                    if (!_isRefund && (!_compact || _moreOpen)) ...[
+                    if (_compact && !_isRefund && !_isTransfer) _buildMoreToggle(c),
+                    if (!_isRefund && !_isTransfer && (!_compact || _moreOpen)) ...[
                       if (_compact && _type == _EntryMode.expense && _discountCents == 0)
                         _buildDiscountChip(c),
                       if (_compact && _type == _EntryMode.expense && _refundedCents == 0) _buildRefundedChip(),
@@ -2140,13 +2270,17 @@ class _AddBillPageState extends ConsumerState<AddBillPage> {
                   ].join(' · '),
                 ),
     );
+    return _withDiscardGuard(page);
+  }
+
+  Widget _withDiscardGuard(Widget page) {
     return PopScope<Object?>(
       // 系统返回键 / 返回手势也走「未保存提醒」；保存成功用 Navigator.pop 直接关闭，不受影响。
       canPop: false,
       onPopInvokedWithResult: (didPop, _) {
         if (!didPop) _close();
       },
-      child: page,
+      child: AbsorbPointer(absorbing: _saving, child: page),
     );
   }
 

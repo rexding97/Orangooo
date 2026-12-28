@@ -103,6 +103,13 @@ class _SettingsPageState extends ConsumerState<SettingsPage> {
                         subtitle: '当前：$themeName · 6 套主题可切换',
                         onTap: () => context.push(AppRoutes.settingsTheme),
                       ),
+                      SettingsMenuRow(
+                        key: const ValueKey('settings-import-legacy'),
+                        icon: Icons.drive_file_move_outline,
+                        title: '从旧版导入',
+                        subtitle: '同机交接，或从旧格式文件恢复本机副本',
+                        onTap: () => context.push(AppRoutes.legacyImport),
+                      ),
                       // 平时不显示，手机上装了独立的新版才出现。
                       if (ref.watch(migrationReadyProvider).value ?? false)
                         SettingsMenuRow(

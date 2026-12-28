@@ -1286,6 +1286,7 @@ class _DraftEditorState extends State<_DraftEditor> {
     final e = widget.order[_index];
     final d = e.draft;
     await widget.review.setImages(e, v.imagePaths);
+    if (!mounted) return;
     widget.review.edit(() {
       d
         ..type = v.type

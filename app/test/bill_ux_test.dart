@@ -248,6 +248,45 @@ void main() {
     expect(find.text('放弃这次修改？'), findsOneWidget);
   });
 
+  testWidgets('账单详情：删除弹窗打开后退款原因变化，旧确认保留退款', (tester) async {
+    final h = await _pump(tester, width: 360);
+    h.container.read(appRouterProvider).push(AppRoutes.billDetailPath(h.billId));
+    await _settle(tester);
+    final db = h.container.read(appDatabaseProvider);
+    final first = (await db.select(db.refunds).get()).first;
+    final item = find.byKey(ValueKey('refund-item-${first.id}'));
+    await tester.scrollUntilVisible(item, 200, scrollable: find.byType(Scrollable).first);
+    await tester.tap(item);
+    await _settle(tester);
+    await tester.tap(find.text('删除这笔退款'));
+    await _settle(tester);
+    await db.customStatement("UPDATE refunds SET reason = '新原因' WHERE id = ?", [first.id]);
+    await tester.tap(find.byKey(const ValueKey('refund-delete-confirm')));
+    await _settle(tester);
+    expect((await db.select(db.refunds).get()).firstWhere((r) => r.id == first.id).deletedAt, isNull);
+    expect(find.textContaining('重新确认'), findsOneWidget);
+  });
+
+  testWidgets('账单详情：旧备注弹窗不能覆盖同步后的新备注', (tester) async {
+    final h = await _pump(tester, width: 360);
+    final db = h.container.read(appDatabaseProvider);
+    h.container.read(appRouterProvider).push(AppRoutes.billDetailPath(h.billId));
+    await _settle(tester);
+    final note = find.byKey(const ValueKey('detail-edit-note'));
+    await tester.scrollUntilVisible(note, 200, scrollable: find.byType(Scrollable).first);
+    await tester.ensureVisible(note);
+    await _settle(tester);
+    await tester.tap(note);
+    await _settle(tester);
+    await tester.enterText(find.byKey(const ValueKey('detail-text-field')), '我的备注');
+    await db.customStatement("UPDATE bills SET note = '团子备注' WHERE id = ?", [h.billId]);
+    await tester.tap(find.byKey(const ValueKey('detail-text-save')));
+    await _settle(tester);
+    expect((await BillRepository(db).getBill(h.billId))!.note, '团子备注');
+    expect(find.text('我的备注'), findsOneWidget);
+    expect(find.textContaining('重新打开'), findsOneWidget);
+  });
+
   testWidgets('账单详情：点退款记录看完整原因，可确认后删除', (tester) async {
     final h = await _pump(tester, width: 360);
     h.container.read(appRouterProvider).push(AppRoutes.billDetailPath(h.billId));

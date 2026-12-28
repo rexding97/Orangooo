@@ -273,8 +273,10 @@ void main() {
     state
       ..lastTry = DateTime.now().subtract(const Duration(hours: 2))
       ..save();
-    await tester.runAsync(() => container.read(cloudBackupProvider.notifier).runIfDue());
-    await tester.pumpAndSettle();
+    // 网盘请求走真实事件循环，页面和数据库订阅仍要靠 pump 推进。
+    var retried = false;
+    unawaited(container.read(cloudBackupProvider.notifier).runIfDue().then((_) => retried = true));
+    await until(() => retried);
     expect(_key('home-backup-overdue'), findsNothing);
     expect(CloudBackupState.load(media).lastError, '');
 

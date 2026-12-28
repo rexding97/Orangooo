@@ -96,6 +96,29 @@
 
 `push 全部待推送` → `pull 直到 has_more=false` → `下载缺失的缩略图`。触发时机：App 回到前台、保存/删除后 3 秒防抖、下拉刷新、每 15 分钟（前台时）。同一时刻只跑一个同步。
 
+### 同机交接后的首次同步
+
+同机交接本身仅在 Android 本地进行。迁入的服务器账本保持只读，用户在原服务器登录原账号并主动点「核对并恢复同步」后，客户端才使用下列接口。两个请求均要求登录令牌和显式的 `X-Ledger-Uuid`。旧客户端继续使用普通拉取和推送。
+
+| 请求 | 约定 |
+| --- | --- |
+| `GET /v1/sync/handoff/pull?since=N` | 从保存的非负游标开始。返回 `records`、`next_since`、`has_more` 和同一事务读取的 `user_uuid`、`member_uuid`、`ledger_uuid`、`epoch`、`max_seq`。最后五项共同构成核对范围。游标大于该账本最大序号时拒绝。 |
+| `POST /v1/sync/handoff/push` | 在普通请求的 `device_id`、`records` 外增加 `scope` 对象，含上述五项。每批最多 500 条，记录保留旧操作的 `device_id`。每批在写事务中复查范围、版本和同版本内容，范围变化或冲突时该批回滚并返回 409（`handoff_scope_changed` 或 `handoff_conflict`）。成功沿用普通推送回执。 |
+
+客户端先从保存的游标分页读取增量，再与历史待发修改逐条裁决：
+
+1. 同一 UUID 两边都改过时，沿用普通同步的 LWW 次序（`updated_at`、`device_id`、`rev`）。本机较新的继续推送。落败且内容不同的本机记录写入本机 `conflict_history`，可在「冲突记录」里换回。仅 `created_at` 不同不算冲突。
+2. 检查图片补传，再按每批回执更新预期最大序号。
+3. 从最新序号拉取空页确认后，在一个本地事务里清理已确认队列、留档落败内容、应用增量、裁决重复的预算和周期账单，并保存进度。裁决产生的修改由随后的普通同步送出。
+
+推送返回 `handoff_conflict` 说明服务器有更新的一版，但序号早于本机游标。客户端把游标退回 0，全部重新拉取并裁决一次。再次冲突时停止，等用户重试。
+
+`epoch` 改变或 `max_seq` 小于本机游标，说明服务器从备份恢复过。客户端先提示用户，确认后换用新的 `epoch`，把本机记录全部排入待发，从 0 核对。历史上已缺少的原图不会挡住这次核对。
+
+中断时先前成功的批次可能已到服务器，重试时逐条核对，避免重复入账。旧服务端不支持接口、账号或成员变化、记录类型不符时，保留待发内容和只读状态，不自动切换到普通推送。用户可以主动把账本改成仅本机：客户端换用新的账本编号，清除登录、直连和交接信息，不通知服务器。
+
+实现见[服务端](../server/handoff.go)和[客户端](../app/lib/sync/sync_handoff.dart)，验收见[故障模拟](../app/scenarios/README.md#android-跨包迁移)。
+
 ### 3.6 v4：周期记账去重
 
 两台手机都会按规则生成到期账单。生成的账单 uuid 必须是确定性的：
@@ -161,7 +184,8 @@
 
 - 推送记录前，先确保该附件的 blob 已上传：`HEAD /v1/blobs/<sha>` 不存在就 `PUT /v1/blobs/<sha>`（原图）和 `PUT /v1/blobs/<sha>/thumb`（缩略图）。
 - 图片空间已满、或本机原图/图标的内容和 sha256 对不上时，客户端跳过这张图、记在本机补传清单里，记录照常推送；清单在记录出队前落盘，之后每次同步重试。
-- 同步时会重新检查本地缩略图是否存在，已被清理的图片按 SHA 去重后补拉。运行期间会缓存已核验的图片规格。
+- 同步时会重新检查本地缩略图是否存在。首次检查还核对 PNG 或 JPEG 尺寸和结束标记，空文件、首尾不完整或宽度不足 720 像素的图片按 SHA 去重后补拉。运行期间会缓存已核验的规格。该检查不能发现所有内容损坏。
+- 客户端升级缩略图时先在本地 `sync_meta` 记录重建计划。重建后，待上传清单和升级版本在同一事务中提交并清除计划。中断后下次启动会重新检查计划内的原图。上传前再次检查实际发送的缩略图字节。缺失、截断或尺寸不合格的项保留待重试，不阻塞其他正常图片。上传后只清除本轮已成功的项。
 - 拉到别人的附件：后台下载缩略图；原图在**全屏查看时**才下载，下载中显示缩略图 + 转圈。
 - 本地缺图时 UI 不能崩，显示占位。
 
@@ -188,7 +212,7 @@
 - blob：`HEAD/GET/PUT /v1/blobs/<sha>` 与 `/v1/blobs/<sha>/thumb`；PUT 时校验内容的 sha256（thumb 不校验，但 sha 对应的原图记录要属于本账本或稍后补齐）；单文件上限 30MB；先写临时文件再原子 rename。
 - `GET /healthz` 返回 `{ok, version, db_ok, blobs_dir_ok}`，数据目录不可写时 `blobs_dir_ok=false`。
 - 所有请求日志一行：时间、用户、路径、状态码、耗时；**不要打印 token 和密码**。
-- CLI：`ledgerd serve`、`ledgerd user add/list/passwd/rename`（rename 改显示名，同时更新对应 members 记录并分配新 seq）、`ledgerd token list/revoke`、`ledgerd backup <dir>`（SQLite `VACUUM INTO` + blobs 硬链接/复制）。
+- CLI：`ledgerd serve`、`ledgerd user add/list/passwd/rename`（rename 改显示名，同时更新对应 members 记录并分配新 seq）、`ledgerd token list/revoke`、`ledgerd backup <dir>`（使用新目录或空目录，SQLite `VACUUM INTO` + blobs 硬链接/复制）。
 - 测试：LWW 冲突（新旧、相等幂等）、跨账本隔离、401、pull 分页、blob sha 校验失败、并发 push 不丢 seq。
 
 ## 5.1 初始账号

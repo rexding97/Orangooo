@@ -115,8 +115,17 @@ class LedgerActivity : FlutterActivity() {
 
     /** 先记下，界面到前台后 Dart 来取。从最近任务里重新打开时，系统会把旧的动作再发一遍，不算。 */
     private fun noteMigration(intent: Intent) {
-        if (intent.action != ACTION_START_MIGRATION) return
         if (intent.flags and Intent.FLAG_ACTIVITY_LAUNCHED_FROM_HISTORY != 0) return
-        host.channels.migrationRequested = true
+        when (intent.action) {
+            ACTION_START_MIGRATION -> host.channels.migrationRequested = true
+            PackageUpdate.ACTION_RECEIVE_MIGRATION -> {
+                if (packageName != "cn.rexding.orangooo" || intent.type != PackageUpdate.MIGRATION_TYPE) return
+                @Suppress("DEPRECATION")
+                val uri = intent.getParcelableExtra<android.net.Uri>(Intent.EXTRA_STREAM) ?: return
+                if (uri.scheme != "content" || uri.authority != "cn.rexding.tuantuan.packages" ||
+                    uri.pathSegments.firstOrNull() != "migration") return
+                host.channels.incomingMigration = uri
+            }
+        }
     }
 }

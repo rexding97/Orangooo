@@ -12,6 +12,7 @@ import '../../core/widgets/candy_widgets.dart';
 import '../../core/widgets/drag_effects.dart';
 import '../../core/widgets/tag_color_picker.dart';
 import '../../core/widgets/tag_pill.dart';
+import '../../core/widgets/load_failure.dart';
 import '../../data/database/app_database.dart';
 import '../../data/providers.dart';
 import '../../data/repositories/tag_repository.dart';
@@ -788,7 +789,7 @@ class _TagManagementPageState extends ConsumerState<TagManagementPage> {
                       ),
                     ),
                   ),
-                  Tooltip(
+                  if (!async.hasError) Tooltip(
                     message: '新建一级标签',
                     child: GestureDetector(
                       key: const ValueKey('add-top-tag'),
@@ -813,7 +814,12 @@ class _TagManagementPageState extends ConsumerState<TagManagementPage> {
               ),
             ),
             Expanded(
-              child: async.isLoading && all.isEmpty
+              child: async.hasError
+                  ? LoadFailure(
+                      message: '标签加载失败',
+                      onRetry: () => ref.invalidate(tagsProvider),
+                    )
+                  : async.isLoading && all.isEmpty
                   ? Center(
                       child: SizedBox(
                         width: 24,

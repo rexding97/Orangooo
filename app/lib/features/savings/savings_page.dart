@@ -8,7 +8,9 @@ import '../../core/theme/app_colors.dart';
 import '../../core/theme/app_tints.dart';
 import '../../core/utils/money.dart';
 import '../../core/widgets/candy_widgets.dart';
+import '../../core/widgets/load_failure.dart';
 import '../../data/database/app_database.dart';
+import '../../data/repositories/edit_conflict.dart';
 import '../../data/database/tables.dart';
 import '../../data/providers.dart';
 import '../../data/repositories/savings_repository.dart';
@@ -33,17 +35,6 @@ class _SavingsPageState extends ConsumerState<SavingsPage> {
     }
   }
 
-  String _err(Object e) {
-    var s = e.toString();
-    for (final prefix in ['Bad state: ', 'Invalid argument(s): ', 'Exception: ']) {
-      if (s.startsWith(prefix)) {
-        s = s.substring(prefix.length);
-        break;
-      }
-    }
-    return s;
-  }
-
   String _date(DateTime d) => '${d.year}-${d.month.toString().padLeft(2, '0')}-${d.day.toString().padLeft(2, '0')}';
 
   int? _daysLeft(DateTime? deadline) {
@@ -51,8 +42,13 @@ class _SavingsPageState extends ConsumerState<SavingsPage> {
     return calendarDaysBetween(DateTime.now(), deadline);
   }
 
-  Future<({String name, int targetCents, DateTime? deadline, String note, List<DraftImage> images})?>
-      _askGoal({SavingsGoal? goal, List<Attachment> initialImages = const []}) async {
+  Future<void> _addGoal() => _askGoal();
+
+  Future<void> _editGoal(SavingsGoalDetail detail) => _askGoal(detail);
+
+  Future<void> _askGoal([SavingsGoalDetail? detail]) async {
+    final goal = detail?.goal;
+    final initialImages = detail?.attachments ?? const <Attachment>[];
     final nameCtrl = TextEditingController(text: goal?.name ?? '');
     final amountCtrl = TextEditingController(
       text: goal == null ? '' : formatCents(goal.targetAmount),
@@ -61,12 +57,14 @@ class _SavingsPageState extends ConsumerState<SavingsPage> {
     final images = <DraftImage>[for (final a in initialImages) DraftImage.existing(a)];
     DateTime? deadline = goal?.deadline;
     String? error;
-    final result = await showDialog<({String name, int targetCents, DateTime? deadline, String note, List<DraftImage> images})>(
+    var saving = false;
+    await showDialog<void>(
       context: context,
       builder: (ctx) => StatefulBuilder(
         builder: (ctx, setDialogState) {
           final c = ctx.colors;
-          void submit() {
+          Future<void> submit() async {
+            if (saving || !mounted) return;
             final name = nameCtrl.text.trim();
             if (name.isEmpty) {
               setDialogState(() => error = '给存钱目标起个名字吧');
@@ -77,16 +75,56 @@ class _SavingsPageState extends ConsumerState<SavingsPage> {
               setDialogState(() => error = '请输入正确的目标金额');
               return;
             }
-            Navigator.of(ctx).pop((
-              name: name,
-              targetCents: cents,
-              deadline: deadline,
-              note: noteCtrl.text.trim(),
-              images: List<DraftImage>.of(images),
-            ));
+            final draft = List<DraftImage>.of(images);
+            final note = noteCtrl.text.trim();
+            setDialogState(() {
+              saving = true;
+              error = null;
+            });
+            FocusScope.of(ctx).unfocus();
+            try {
+              final repo = ref.read(savingsRepositoryProvider);
+              final mediaStore = ref.read(mediaStoreProvider);
+              final attachments = ref.read(attachmentRepositoryProvider);
+              final ledger = goal == null ? await ref.read(ledgerRepositoryProvider).getDefaultLedger() : null;
+              if (!mounted || !ctx.mounted) return;
+              final color = (ref.read(savingsGoalsProvider).value?.length ?? 0) % 4;
+              final imported = await importDraftImages(mediaStore: mediaStore, drafts: draft, kind: 'savings');
+              if (!mounted || !ctx.mounted) return;
+              await repo.db.transaction(() async {
+                final int id;
+                if (goal == null) {
+                  id = await repo.createGoal(
+                    ledgerId: ledger!.id, name: name, targetAmountCents: cents,
+                    deadline: deadline, note: note, colorSlot: color,
+                  );
+                } else {
+                  id = goal.id;
+                  await repo.updateGoal(
+                    id: id, expected: goal, name: name, targetAmountCents: cents, deadline: deadline, note: note,
+                  );
+                }
+                await syncDraftAttachments(
+                  repo: attachments, mediaStore: mediaStore,
+                  ownerType: AttachmentOwnerType.savingsGoal, ownerId: id,
+                  originals: initialImages, drafts: draft, kind: 'savings', imported: imported,
+                );
+              });
+            } catch (e) {
+              if (ctx.mounted) {
+                setDialogState(() {
+                  saving = false;
+                  error = e is EditConflict ? e.message : (goal == null ? '新建目标失败，请重试' : '保存目标失败，请重试');
+                });
+              }
+              return;
+            }
+            if (!mounted || !ctx.mounted) return;
+            Navigator.of(ctx).pop();
+            showAppSnack(context, goal == null ? '已新建存钱目标「$name」' : '已保存目标「$name」');
           }
 
-          return AlertDialog(
+          final dialog = AlertDialog(
             key: const ValueKey('savings-goal-dialog'),
             backgroundColor: c.surface,
             shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(20)),
@@ -201,97 +239,18 @@ class _SavingsPageState extends ConsumerState<SavingsPage> {
               ),
               TextButton(
                 key: const ValueKey('savings-goal-save'),
-                onPressed: submit,
-                child: Text('保存', style: TextStyle(color: c.pInk, fontWeight: FontWeight.w800)),
+                onPressed: saving ? null : submit,
+                child: Text(saving ? '保存中…' : '保存', style: TextStyle(color: c.pInk, fontWeight: FontWeight.w800)),
               ),
             ],
+          );
+          return PopScope<void>(
+            canPop: !saving,
+            child: AbsorbPointer(absorbing: saving, child: dialog),
           );
         },
       ),
     );
-    return result;
-  }
-
-  Future<void> _addGoal() async {
-    final draft = await _askGoal();
-    if (draft == null || !mounted) return;
-    try {
-      final ledger = await ref.read(ledgerRepositoryProvider).getDefaultLedger();
-      final existing = ref.read(savingsGoalsProvider).value ?? const <SavingsGoalDetail>[];
-      final db = ref.read(appDatabaseProvider);
-      final mediaStore = ref.read(mediaStoreProvider);
-      final attachRepo = ref.read(attachmentRepositoryProvider);
-      // 新图片先存进图库，目标记录和附件关联在同一个事务里：图片写失败时目标也回滚，重试不会多出一个。
-      final imported = await importDraftImages(
-        mediaStore: mediaStore,
-        drafts: draft.images,
-        kind: 'savings',
-      );
-      await db.transaction(() async {
-        final goalId = await ref.read(savingsRepositoryProvider).createGoal(
-              ledgerId: ledger.id,
-              name: draft.name,
-              targetAmountCents: draft.targetCents,
-              deadline: draft.deadline,
-              note: draft.note,
-              colorSlot: existing.length % 4,
-            );
-        await syncDraftAttachments(
-          repo: attachRepo,
-          mediaStore: mediaStore,
-          ownerType: AttachmentOwnerType.savingsGoal,
-          ownerId: goalId,
-          originals: const [],
-          drafts: draft.images,
-          kind: 'savings',
-          imported: imported,
-        );
-      });
-      if (mounted) showAppSnack(context, '已新建存钱目标「${draft.name}」');
-    } catch (e) {
-      if (mounted) showAppSnack(context, '新建目标失败：${_err(e)}');
-    }
-  }
-
-  Future<void> _editGoal(SavingsGoalDetail detail) async {
-    final draft = await _askGoal(
-      goal: detail.goal,
-      initialImages: detail.attachments,
-    );
-    if (draft == null || !mounted) return;
-    try {
-      final db = ref.read(appDatabaseProvider);
-      final mediaStore = ref.read(mediaStoreProvider);
-      final attachRepo = ref.read(attachmentRepositoryProvider);
-      // 新图片先存进图库，目标记录和附件关联在同一个事务里：图片写失败时整次修改也回滚。
-      final imported = await importDraftImages(
-        mediaStore: mediaStore,
-        drafts: draft.images,
-        kind: 'savings',
-      );
-      await db.transaction(() async {
-        await ref.read(savingsRepositoryProvider).updateGoal(
-              id: detail.goal.id,
-              name: draft.name,
-              targetAmountCents: draft.targetCents,
-              deadline: draft.deadline,
-              note: draft.note,
-            );
-        await syncDraftAttachments(
-          repo: attachRepo,
-          mediaStore: mediaStore,
-          ownerType: AttachmentOwnerType.savingsGoal,
-          ownerId: detail.goal.id,
-          originals: detail.attachments,
-          drafts: draft.images,
-          kind: 'savings',
-          imported: imported,
-        );
-      });
-      if (mounted) showAppSnack(context, '已保存目标「${draft.name}」');
-    } catch (e) {
-      if (mounted) showAppSnack(context, '保存目标失败：${_err(e)}');
-    }
   }
 
   Future<void> _deleteGoal(SavingsGoalDetail detail) async {
@@ -326,8 +285,8 @@ class _SavingsPageState extends ConsumerState<SavingsPage> {
     try {
       await ref.read(savingsRepositoryProvider).deleteGoal(detail.goal.id);
       if (mounted) showAppSnack(context, '已删除存钱目标');
-    } catch (e) {
-      if (mounted) showAppSnack(context, '删除失败：${_err(e)}');
+    } catch (_) {
+      if (mounted) showAppSnack(context, '删除失败，请重试');
     }
   }
 
@@ -335,29 +294,50 @@ class _SavingsPageState extends ConsumerState<SavingsPage> {
     final amountCtrl = TextEditingController();
     final noteCtrl = TextEditingController();
     String? error;
-    final result = await showDialog<({int amountCents, String note})>(
+    var saving = false;
+    await showDialog<void>(
       context: context,
       builder: (ctx) => StatefulBuilder(
         builder: (ctx, setDialogState) {
           final c = ctx.colors;
-          void submit() {
+          Future<void> submit() async {
+            if (saving || !mounted) return;
             final cents = parseYuanToCents(amountCtrl.text);
             if (cents == null || cents <= 0) {
               setDialogState(() => error = '请输入正确的金额');
               return;
             }
-            if (!deposit && cents > detail.savedCents) {
-              setDialogState(
-                () => error = detail.savedCents <= 0
-                    ? '已经没有可取的了'
-                    : '最多能取出 ${formatCents(detail.savedCents, withSymbol: true)}',
+            setDialogState(() {
+              saving = true;
+              error = null;
+            });
+            FocusScope.of(ctx).unfocus();
+            try {
+              await ref.read(savingsRepositoryProvider).addEntry(
+                goalId: detail.goal.id,
+                amountCents: deposit ? cents : -cents,
+                occurredAt: DateTime.now(),
+                note: noteCtrl.text.trim(),
               );
+            } catch (e) {
+              if (!ctx.mounted) return;
+              setDialogState(() {
+                saving = false;
+                error = switch (e) {
+                  SavingsBalanceError(:final availableCents) => availableCents <= 0
+                      ? '已经没有可取的了'
+                      : '最多能取出 ${formatCents(availableCents, withSymbol: true)}',
+                  _ => '保存失败，请重试',
+                };
+              });
               return;
             }
-            Navigator.of(ctx).pop((amountCents: cents, note: noteCtrl.text.trim()));
+            if (!mounted || !ctx.mounted) return;
+            Navigator.of(ctx).pop();
+            showAppSnack(context, '${deposit ? '已存入' : '已取出'} ${formatCents(cents, withSymbol: true)}');
           }
 
-          return AlertDialog(
+          final dialog = AlertDialog(
             key: const ValueKey('savings-entry-dialog'),
             backgroundColor: c.surface,
             shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(20)),
@@ -398,40 +378,29 @@ class _SavingsPageState extends ConsumerState<SavingsPage> {
               ),
               TextButton(
                 key: const ValueKey('savings-entry-save'),
-                onPressed: submit,
+                onPressed: saving ? null : submit,
                 child: Text(
-                  deposit ? '存入' : '取出',
+                  saving ? '保存中…' : (deposit ? '存入' : '取出'),
                   style: TextStyle(color: c.pInk, fontWeight: FontWeight.w800),
                 ),
               ),
             ],
           );
+          return PopScope<void>(
+            canPop: !saving,
+            child: AbsorbPointer(absorbing: saving, child: dialog),
+          );
         },
       ),
     );
-    if (result == null || !mounted) return;
-    try {
-      await ref.read(savingsRepositoryProvider).addEntry(
-            goalId: detail.goal.id,
-            amountCents: deposit ? result.amountCents : -result.amountCents,
-            occurredAt: DateTime.now(),
-            note: result.note,
-          );
-      if (mounted) {
-        showAppSnack(
-          context,
-          '${deposit ? '已存入' : '已取出'} ${formatCents(result.amountCents, withSymbol: true)}',
-        );
-      }
-    } catch (e) {
-      if (mounted) showAppSnack(context, '保存失败：${_err(e)}');
-    }
   }
 
   Future<void> _showEntries(SavingsGoalDetail detail) async {
+    var deleting = false;
+    var failed = false;
     await showCandySheet<void>(
       context,
-      builder: (ctx) {
+      builder: (_) => StatefulBuilder(builder: (ctx, update) {
         final c = ctx.colors;
         return ConstrainedBox(
           constraints: BoxConstraints(maxHeight: MediaQuery.sizeOf(ctx).height * 0.65),
@@ -446,6 +415,8 @@ class _SavingsPageState extends ConsumerState<SavingsPage> {
                   style: TextStyle(fontSize: 13, fontWeight: FontWeight.w800, color: c.text),
                 ),
               ),
+              if (failed)
+                Text('删除失败，请重试', style: TextStyle(color: c.dangerInk)),
               if (detail.entries.isEmpty)
                 Padding(
                   padding: const EdgeInsets.symmetric(vertical: 20),
@@ -493,8 +464,18 @@ class _SavingsPageState extends ConsumerState<SavingsPage> {
                               visualDensity: VisualDensity.compact,
                               tooltip: '删除这条记录',
                               onPressed: () async {
-                                await ref.read(savingsRepositoryProvider).deleteEntry(e.id);
-                                if (ctx.mounted) Navigator.of(ctx).pop();
+                                if (deleting || !mounted) return;
+                                deleting = true;
+                                try {
+                                  await ref.read(savingsRepositoryProvider).deleteEntry(e.id);
+                                } catch (_) {
+                                  deleting = false;
+                                  if (ctx.mounted) update(() => failed = true);
+                                  return;
+                                }
+                                if (ctx.mounted && ModalRoute.of(ctx)?.isCurrent == true) {
+                                  Navigator.of(ctx).pop();
+                                }
                               },
                               icon: Icon(Icons.delete_outline_rounded, size: 16, color: c.text2),
                             ),
@@ -507,7 +488,7 @@ class _SavingsPageState extends ConsumerState<SavingsPage> {
             ],
           ),
         );
-      },
+      }),
     );
   }
 
@@ -590,18 +571,24 @@ class _SavingsPageState extends ConsumerState<SavingsPage> {
                         ),
                       ),
                     ),
-                    CandyPillButton(
-                      key: const ValueKey('savings-add'),
-                      label: '新建目标',
-                      height: 30,
-                      onTap: _addGoal,
-                    ),
+                    if (!async.hasError)
+                      CandyPillButton(
+                        key: const ValueKey('savings-add'),
+                        label: '新建目标',
+                        height: 30,
+                        onTap: _addGoal,
+                      ),
                   ],
                 ),
               ),
             ),
             Expanded(
-              child: async.isLoading && goals.isEmpty
+              child: async.hasError
+                  ? LoadFailure(
+                      message: '存钱目标加载失败',
+                      onRetry: () => ref.invalidate(savingsGoalsProvider),
+                    )
+                  : async.isLoading && goals.isEmpty
                   ? Center(child: CircularProgressIndicator(strokeWidth: 2.5, color: c.primary))
                   : ListView(
                       padding: const EdgeInsets.fromLTRB(16, 6, 16, 24),

@@ -14,7 +14,7 @@
 - `POST /v1/ledgers/switch` `{ledger_uuid}` → `{user, ledger}`：必须是该账本成员，否则 404 `ledger_not_found`。
 - `POST /v1/ledgers/share` → `{code, ledger_uuid}`：为当前账本生成/获取邀请码。
 - `POST /v1/ledgers/join` `{code}` → `{user, ledger}`：按邀请码加入账本（已加入则直接切过去）；无效或过期的邀请码返回 404 `invalid_invite`。新成员会在账本里新建一条 members 记录（带新 member_uuid，记入同步日志 seq）。
-- `POST /v1/ledgers/delete` `{ledger_uuid}`：删除只有自己一个成员的账本。服务端只打 `deleted_at` 标记并解除成员关系，记录和图片保留。正在用的 409 `ledger_active`，还有别人的 409 `ledger_has_members`。
+- `POST /v1/ledgers/delete` `{ledger_uuid}`：删除只有自己一个成员的账本。服务端先打 `deleted_at` 标记并解除成员关系，成员立即不能再访问。满 14 天后的下一轮清理（启动时和每 5 分钟）彻底删除记录，其他账本不用的图片一起清理。期间只有管理员能从数据库恢复，没有恢复接口。需要数据库 v10，升级前已经删除的账本从升级时起算。正在用的 409 `ledger_active`，还有别人的 409 `ledger_has_members`。
 - `POST /v1/ledgers/leave` `{ledger_uuid}`：退出还有其他成员的账本；创建者退出后移交给最早加入的人，再次加入沿用原来的 member_uuid。只剩自己时 409 `last_member`。
 
 ### 账号自助
@@ -26,6 +26,8 @@
 - `POST /v1/account/devices/revoke` `{id}`：让自己账号下的一台设备退出；不是自己的返回 404 `device_not_found`。
 - `POST /v1/account/password` `{old_password, new_password}`：改完只留下当前设备，其他的都要重新登录。用了等级文件的服务端要求至少 8 位，否则 400 `password_too_short`（注册时也一样）。
 - `POST /v1/account/delete` `{password}`：注销，不能恢复。只有自己的账本（包括自己以前删掉、还留在库里的）连记录和图片一起删除；图片别的账本也在用时保留。共用的账本只是退出，创建者的身份移交给最早加入的人，记过的账和成员名字都留着。
+
+服务端 v10 数据库将待清理的图片编号与账号删除放在同一事务。返回成功表示账号和独享账本记录已删除。若图片暂时无法清理，服务启动时和每 5 分钟重试。清理前复查其他账本及旧记录的引用。已被重新使用的图片会保留。新快照排除待清理且无人引用的图片。旧快照按部署者的备份策略轮换，见[升级与备份轮换](backup-restore.md#升级与备份轮换)。
 
 客户端在注销前会检查本机有没有跟着这个账号的服务器账本，有就要求先改成仅本机：账号没了以后，它们既不能同步，也不能再转成别的方式。
 

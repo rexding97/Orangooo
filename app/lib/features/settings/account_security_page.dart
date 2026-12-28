@@ -119,7 +119,7 @@ class _AccountSecurityPageState extends ConsumerState<AccountSecurityPage> {
     final ok = await confirmAction(
       context,
       title: '注销账号？',
-      message: '服务器上只有你自己用的账本会连图片一起删除，不能恢复。所有设备都会退出登录。',
+      message: '账号和服务器上的独享账本将永久删除，所有设备都会退出登录。共用账本会保留。图片清理可能延后，历史备份按服务器的保留策略清除。',
       confirmLabel: '注销',
     );
     if (!ok || !mounted) return;

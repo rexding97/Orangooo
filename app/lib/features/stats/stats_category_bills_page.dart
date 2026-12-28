@@ -7,6 +7,7 @@ import '../../core/theme/app_colors.dart';
 import '../../core/theme/app_tints.dart';
 import '../../core/utils/format.dart';
 import '../../core/widgets/candy_widgets.dart';
+import '../../core/widgets/load_failure.dart';
 import '../../data/database/app_database.dart';
 import '../../data/ledgers/ledger_providers.dart';
 import '../../data/providers.dart';
@@ -43,8 +44,10 @@ class StatsCategoryBillsPage extends ConsumerWidget {
   Widget build(BuildContext context, WidgetRef ref) {
     final c = context.colors;
     final billsAsync = ref.watch(statsPeriodBillsProvider(query));
-    final categories =
-        ref.watch(categoriesProvider).value ?? const <Category>[];
+    final categoriesAsync = ref.watch(categoriesProvider);
+    final categories = categoriesAsync.value ?? const <Category>[];
+    final failed = billsAsync.hasError || categoriesAsync.hasError;
+    final ready = !failed && billsAsync.hasValue && categoriesAsync.hasValue;
     final byId = {for (final cat in categories) cat.id: cat};
     final items =
         (billsAsync.value ?? const <BillListItem>[])
@@ -101,7 +104,7 @@ class StatsCategoryBillsPage extends ConsumerWidget {
                 ),
               ),
             ),
-            Padding(
+            if (ready) Padding(
               padding: const EdgeInsets.fromLTRB(16, 2, 16, 10),
               child: StatsCard(
                 padding: const EdgeInsets.symmetric(
@@ -154,17 +157,20 @@ class StatsCategoryBillsPage extends ConsumerWidget {
               ),
             ),
             Expanded(
-              child: billsAsync.hasError
-                  ? Center(
-                      child: Text(
-                        '账单加载失败：${billsAsync.error}',
-                        style: TextStyle(fontSize: 12, color: c.text2),
-                      ),
+              child: failed
+                  ? LoadFailure(
+                      message: '账单或分类加载失败',
+                      onRetry: () {
+                        if (billsAsync.hasError) retryStatsPeriod(ref, query, query.period);
+                        if (categoriesAsync.hasError) ref.invalidate(categoriesProvider);
+                      },
                     )
+                  : !ready
+                  ? const Center(child: CircularProgressIndicator())
                   : items.isEmpty
                   ? Center(
                       child: Text(
-                        billsAsync.isLoading ? '加载中…' : '这里还没有账单',
+                        '这里还没有账单',
                         style: TextStyle(
                           fontSize: 12,
                           fontWeight: FontWeight.w600,

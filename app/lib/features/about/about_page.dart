@@ -415,10 +415,10 @@ class _DataFacts extends StatelessWidget {
   const _DataFacts();
 
   static const _facts = [
-    (Icons.smartphone_rounded, '账本存在这台手机上。用服务器同步后，才会传到你登录的那台服务器。'),
+    (Icons.smartphone_rounded, '账本存在这台手机上。选择服务器同步后，账单和图片会传到你登录的服务器。服务器同步没有端到端加密，管理员在技术上能读取数据。'),
     (Icons.image_search_rounded, '截图先在手机上认成文字。认不出来时，可能会传到你登录的服务器再认一次，图片不会发给 AI。'),
-    (Icons.visibility_off_outlined, '发给 AI 之前，会遮住手机号、订单号、收货信息这些记账用不到的内容，家人名字和打车地点换成代号。这是按规则识别的，可能有遗漏；买了什么、花了多少会照常发送。'),
-    (Icons.bar_chart_rounded, '橙团没有广告，也不收集你的使用数据。截图认字全在手机上完成，不联网。只有配对扫码用的 Google ML Kit 会向 Google 发送设备型号、用时这类统计，不含画面内容。'),
+    (Icons.visibility_off_outlined, '发给 AI 前会按规则遮挡手机号、证件号和收货信息等，把家人名字和打车地点换成代号。规则可能遗漏，商品和金额会照常发送。'),
+    (Icons.bar_chart_rounded, '橙团没有广告。配对扫码用的 Google ML Kit 会向 Google 发送设备型号、用时这类统计，不含画面内容。'),
   ];
 
   @override

@@ -3,10 +3,13 @@ import 'dart:io';
 import 'package:chengtuan_ledger/data/database/app_database.dart';
 import 'package:chengtuan_ledger/data/database/write_marks.dart';
 import 'package:chengtuan_ledger/data/ledgers/ledger_contracts.dart';
+import 'package:chengtuan_ledger/data/database/tables.dart';
 import 'package:chengtuan_ledger/data/repositories/bill_repository.dart';
 import 'package:chengtuan_ledger/sync/convert/auto_backup.dart';
 import 'package:chengtuan_ledger/sync/convert/convert_contracts.dart';
 import 'package:chengtuan_ledger/sync/convert/ledger_converter.dart';
+import 'package:chengtuan_ledger/sync/convert/ledger_switch.dart';
+import 'package:chengtuan_ledger/sync/sync_engine.dart';
 import 'package:chengtuan_ledger/sync/sync_models.dart';
 import 'package:chengtuan_ledger/sync/sync_service.dart';
 import 'package:flutter_test/flutter_test.dart';
@@ -560,6 +563,79 @@ void main() {
       while (phone.ledger.state != LedgerState.ready || phone.ledger.mode != LedgerMode.p2p) {
         await Future<void>.delayed(const Duration(milliseconds: 20));
       }
+    });
+  });
+
+  group('换新版后接不回原来的同步', () {
+    Future<void> freeze() async {
+      final id = phone.manager.active.localId;
+      final engine = SyncEngine(db: phone.db, mediaStore: phone.manager.active.mediaStore);
+      await engine.metaDelete('token');
+      await engine.metaSet('handoff_device_id', 'old');
+      await engine.metaSet('handoff_pending', '1');
+      await phone.manager.setState(id, LedgerState.handoff);
+    }
+
+    for (final mode in [LedgerMode.server, LedgerMode.p2p]) {
+      test('${mode.name} → 仅本机：内容不变、恢复可写，和原来那本互不影响', () async {
+        await startAs(mode);
+        final category = (await phone.db.select(phone.db.categories).get()).first;
+        await BillRepository(phone.db).createBill(
+          ledgerId: (await phone.db.select(phone.db.ledgers).get()).single.id,
+          type: BillType.expense, amountCents: 77, categoryId: category.id,
+          occurredAt: DateTime(2026, 12, 20), merchant: '还没同步的',
+        );
+        final id = phone.manager.active.localId;
+        final uuid = phone.ledger.ledgerUuid;
+        final before = await bills();
+        server.calls.clear();
+        await freeze();
+        await expectLater(phone.manager.deleteLocal(id), throwsStateError);
+        await expectLater(phone.manager.setState(id, LedgerState.ready), throwsStateError);
+
+        await converter().releaseHandoff(id);
+        await phone.ready();
+        for (final restarted in [false, true]) {
+          if (restarted) await phone.restart();
+          expect(phone.ledger.mode, LedgerMode.local);
+          expect(phone.ledger.state, LedgerState.ready);
+          expect(phone.ledger.ledgerUuid, isNot(uuid));
+          expect(await bills(), before);
+          final meta = await metaOf(phone.db);
+          for (final k in ['token', 'server_url', 'handoff_pending', 'handoff_device_id', 'p2p_member_uuid']) {
+            expect(meta[k], isNull, reason: k);
+          }
+        }
+        expect((await phone.db.select(phone.db.aiRules).get()).single.ownerUsername, '');
+        expect(await phone.db.select(phone.db.rowVersions).get(), isEmpty);
+        await phone.manager.rename(id, '留在本机');
+        expect(server.calls, isEmpty, reason: '全程不碰服务器');
+        // 原来那本还能重新下载或加入。
+        final again = await phone.manager.create(name: '重新下载', mode: mode, ledgerUuid: uuid);
+        expect(again.ledgerUuid, uuid);
+      });
+
+      test('${mode.name}：切换完、还没登记就被杀，重启后直接可用', () async {
+        await startAs(mode);
+        await freeze();
+        await LedgerSwitch(phone.manager.active).releaseHandoff(oldOwners: const []);
+        await phone.restart();
+        expect((phone.ledger.mode, phone.ledger.state), (LedgerMode.local, LedgerState.ready));
+        await phone.manager.rename(phone.manager.active.localId, '可以改');
+      });
+    }
+
+    test('切换失败时仍是等待核对，内容不变', () async {
+      await startAs(LedgerMode.server);
+      await freeze();
+      final id = phone.manager.active.localId;
+      await phone.db.customStatement(
+        "CREATE TEMP TRIGGER boom BEFORE UPDATE OF uuid ON main.ledgers BEGIN SELECT RAISE(ABORT, 'boom'); END",
+      );
+      final before = await dumpLedger(phone.db);
+      await expectLater(converter().releaseHandoff(id), throwsA(isA<ConvertException>()));
+      expect(phone.ledger.state, LedgerState.handoff);
+      expect(await dumpLedger(phone.db), before);
     });
   });
 

@@ -188,6 +188,83 @@ void main() {
     expect(await store.readImageSize(thumbFile), (1, 1));
   });
 
+  test('缩略图写好后待上传清单写入中断，重跑仍能补齐并上传', () async {
+    final backend = FakeSyncBackend();
+    final device = await createTestDevice(backend, 'retry');
+    addTearDown(device.dispose);
+    final db = device.db;
+    final engine = device.service.syncEngine;
+    await device.service.login(serverUrl: 'https://ledger.test', username: 'demo', password: 'demo-pass');
+    await addTestBill(device, merchant: '早餐', amountCents: 500, attachmentCount: 1, memberId: await myMemberId(device));
+    final att = await db.select(db.attachments).getSingle();
+    final file = device.store.thumbFile(att.thumbPath);
+    await file.writeAsBytes(await makeTestPng(256, 256));
+    await device.service.syncNow();
+    await db.customStatement("CREATE TRIGGER stop_pending BEFORE INSERT ON sync_meta "
+        "WHEN NEW.key='thumb_upload_pending' BEGIN SELECT RAISE(ABORT,'pending_write'); END");
+    Future<ThumbnailUpgradeResult> run() => ThumbnailUpgrader(db: db, mediaStore: MediaStore(device.store.rootDir)).run();
+    await expectLater(run(), throwsA(predicate((e) => e.toString().contains('pending_write'))));
+    expect((await device.store.readImageSize(file))?.$1, 720);
+    expect(await engine.metaGet(ThumbnailUpgrader.versionKey), isNull);
+    await db.customStatement('DROP TRIGGER stop_pending');
+    expect((await run()).pendingUpload, 1);
+    await device.service.syncNow();
+    expect(await engine.metaGet(ThumbnailUpgrader.pendingUploadKey), isNull);
+    final remote = backend.blobs['${att.sha256}#thumb']!;
+    expect(MediaStore.parseImageSize(Uint8List.fromList(remote))?.$1, 720);
+  });
+
+  test('升级后缩略图被截断，不覆盖远端也不漏传同批好图，修复后可重试', () async {
+    final backend = FakeSyncBackend();
+    final device = await createTestDevice(backend, 'bad-thumb');
+    addTearDown(device.dispose);
+    await device.service.login(serverUrl: 'https://ledger.test', username: 'demo', password: 'demo-pass');
+    final engine = device.service.syncEngine;
+    const key = ThumbnailUpgrader.pendingUploadKey;
+    final a = 'a' * 64, b = 'b' * 64;
+    final original = await makeTestPng(256, 256);
+    backend.blobs['$a#thumb'] = original;
+    final upgraded = await makeTestPng(720, 720);
+    final first = device.store.thumbFile('media/thumbs/$a.jpg');
+    await first.writeAsBytes(upgraded.take(24).toList());
+    await device.store.thumbFile('media/thumbs/$b.jpg').writeAsBytes(upgraded);
+    await engine.metaSet(key, jsonEncode([a, b]));
+    await device.service.syncNow();
+    expect(backend.blobs['$a#thumb'], original);
+    expect(backend.blobs['$b#thumb'], upgraded);
+    expect(await engine.metaGet(key), jsonEncode([a]));
+    await first.writeAsBytes(upgraded);
+    await device.service.syncNow();
+    expect(backend.blobs['$a#thumb'], upgraded);
+    expect(await engine.metaGet(key), isNull);
+  });
+
+  test('上传期间新登记的缩略图仍留在队列，下一轮再传', () async {
+    final backend = FakeSyncBackend();
+    final device = await createTestDevice(backend, 'queued');
+    addTearDown(device.dispose);
+    await device.service.login(serverUrl: 'https://ledger.test', username: 'demo', password: 'demo-pass');
+    final engine = device.service.syncEngine;
+    const key = ThumbnailUpgrader.pendingUploadKey;
+    final a = 'a' * 64;
+    final b = 'b' * 64;
+    final bytes = await makeTestPng(720, 720);
+    for (final sha in [a, b]) {
+      await device.store.thumbFile('media/thumbs/$sha.jpg').writeAsBytes(bytes);
+    }
+    await engine.metaSet(key, jsonEncode([a]));
+    backend.beforeBlobPut = () async {
+      backend.beforeBlobPut = null;
+      await engine.metaSet(key, jsonEncode([a, b]));
+    };
+    await device.service.syncNow();
+    expect(backend.blobs['$a#thumb'], isNotNull);
+    expect(await engine.metaGet(key), jsonEncode([b]));
+    await device.service.syncNow();
+    expect(backend.blobs['$b#thumb'], isNotNull);
+    expect(await engine.metaGet(key), isNull);
+  });
+
   test('缩略图升级同步：强制覆盖服务端旧缩略图，对方手机下次同步会重下高清版', () async {
     final backend = FakeSyncBackend();
     TestDevice? cleanupA;
@@ -251,5 +328,28 @@ void main() {
       await cleanupA?.dispose();
       await cleanupB?.dispose();
     }
+  });
+
+  test('服务器上的缩略图不合格时只下载一次，不每轮重下', () async {
+    final backend = FakeSyncBackend();
+    Future<TestDevice> phone(String name) async {
+      final d = await createTestDevice(backend, name);
+      addTearDown(d.dispose);
+      await d.service.login(serverUrl: 'https://ledger.test', username: 'demo', password: 'demo-pass');
+      await syncUntilIdle(d);
+      return d;
+    }
+
+    final a = await phone('aa');
+    final b = await phone('bb');
+    await addTestBill(a, merchant: '早餐', amountCents: 500, attachmentCount: 1);
+    await syncUntilIdle(a);
+    for (final key in backend.blobs.keys.toList()) {
+      if (key.endsWith('#thumb')) backend.blobs[key] = Uint8List.fromList(utf8.encode('damaged thumbnail'));
+    }
+    for (var i = 0; i < 3; i++) {
+      await syncUntilIdle(b);
+    }
+    expect(backend.blobGetCalls, 1);
   });
 }

@@ -243,6 +243,12 @@ class FakeConverter implements LedgerConverter {
     await manager?.setState(localId, LedgerState.ready);
     if (abandonNote case final note?) throw ConvertException(note);
   }
+
+  @override
+  Future<void> releaseHandoff(String localId) async {
+    calls.add('release $localId');
+    await manager?.setState(localId, LedgerState.ready);
+  }
 }
 
 class FakeImporter implements LedgerImporter {
@@ -332,6 +338,8 @@ class FakeP2pLedger extends ChangeNotifier implements P2pLedgerService {
   LedgerMoved? moved;
   @override
   List<PeerDevice> devices;
+  @override
+  Future<void> get ready async {}
   @override
   List<ConflictEntry> conflicts;
   @override

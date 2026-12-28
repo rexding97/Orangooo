@@ -1,0 +1,15 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- Android 9 到 11：只有两台手机当面直传时才带走数据，系统云备份什么都不带。
+     设备身份的私钥换了手机也解不开，留着只会让新手机读出一份坏数据，直传也不带。 -->
+<full-backup-content>
+    <include domain="root" path="." requireFlags="deviceToDeviceTransfer" />
+    <include domain="file" path="." requireFlags="deviceToDeviceTransfer" />
+    <include domain="database" path="." requireFlags="deviceToDeviceTransfer" />
+    <include domain="sharedpref" path="." requireFlags="deviceToDeviceTransfer" />
+    <include domain="external" path="." requireFlags="deviceToDeviceTransfer" />
+    <exclude domain="file" path="handoff/" />
+    <exclude domain="sharedpref" path="mikanoo_p2p.xml" />
+    <exclude domain="sharedpref" path="FlutterSecureKeyStorage:mikanoo_p2p.xml" />
+    <exclude domain="sharedpref" path="FlutterSecureStorageConfiguration:mikanoo_p2p.xml" />
+    <exclude domain="sharedpref" path="p2p_service.xml" />
+</full-backup-content>

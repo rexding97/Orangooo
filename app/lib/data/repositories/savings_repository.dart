@@ -3,6 +3,7 @@ import 'package:uuid/uuid.dart';
 
 import '../database/app_database.dart';
 import '../database/tables.dart';
+import 'edit_conflict.dart';
 import 'stream_utils.dart';
 
 /// 一个存钱目标 + 它的流水 + 已存金额。
@@ -34,6 +35,12 @@ class SavingsGoalDetail {
   }
 
   bool get isCompleted => targetCents > 0 && savedCents >= targetCents;
+}
+
+class SavingsBalanceError extends StateError {
+  SavingsBalanceError(this.availableCents) : super('余额不足，请核对可取金额');
+
+  final int availableCents;
 }
 
 /// 存钱计划：目标 + 存入 / 取出流水。
@@ -146,6 +153,7 @@ class SavingsRepository {
 
   Future<void> updateGoal({
     required int id,
+    SavingsGoal? expected,
     required String name,
     required int targetAmountCents,
     DateTime? deadline,
@@ -164,6 +172,7 @@ class SavingsRepository {
       final current = await (db.select(db.savingsGoals)
             ..where((g) => g.id.equals(id) & g.deletedAt.isNull()))
           .getSingleOrNull();
+      if (expected != null && !sameContent(current, expected)) throw const EditConflict('存钱目标');
       if (current == null) throw StateError('存钱目标不存在或已删除');
       await (db.update(db.savingsGoals)..where((g) => g.id.equals(id))).write(
         SavingsGoalsCompanion(
@@ -223,6 +232,17 @@ class SavingsRepository {
             ..where((g) => g.id.equals(goalId) & g.deletedAt.isNull()))
           .getSingleOrNull();
       if (goal == null) throw StateError('存钱目标不存在或已删除');
+      // 弹窗打开后余额仍可能改变，取款与余额核对必须在同一个本地事务里完成。
+      if (amountCents < 0) {
+        final entries = db.savingsEntries;
+        final total = entries.amount.sum();
+        final row = await (db.selectOnly(entries)
+              ..addColumns([total])
+              ..where(entries.goalId.equals(goalId) & entries.deletedAt.isNull()))
+            .getSingle();
+        final available = row.read(total) ?? 0;
+        if (available + amountCents < 0) throw SavingsBalanceError(available);
+      }
       final id = await db.into(db.savingsEntries).insert(
             SavingsEntriesCompanion.insert(
               uuid: _uuid.v4(),

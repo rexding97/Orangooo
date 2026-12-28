@@ -3,6 +3,8 @@ import 'package:uuid/uuid.dart';
 
 import '../database/app_database.dart';
 import '../database/tables.dart';
+import 'edit_conflict.dart';
+import 'models.dart';
 
 /// 退款超过原账单可退金额时抛出（可退 = 原金额 − 其他退款 − 已报销）。
 class RefundLimitError extends StateError {
@@ -98,6 +100,7 @@ class RefundRepository {
 
   Future<void> updateRefund({
     required int id,
+    Refund? expected,
     required int amountCents,
     required DateTime occurredAt,
     required String reason,
@@ -105,13 +108,14 @@ class RefundRepository {
     if (amountCents <= 0) {
       throw ArgumentError.value(amountCents, 'amountCents', '退款金额必须大于 0');
     }
-    await db.transaction(() => _updateRefundInTx(id, amountCents, occurredAt, reason));
+    await db.transaction(() => _updateRefundInTx(id, amountCents, occurredAt, reason, expected));
   }
 
-  Future<void> _updateRefundInTx(int id, int amountCents, DateTime occurredAt, String reason) async {
+  Future<void> _updateRefundInTx(int id, int amountCents, DateTime occurredAt, String reason, Refund? expected) async {
     final current = await (db.select(db.refunds)
           ..where((r) => r.id.equals(id) & r.deletedAt.isNull()))
         .getSingleOrNull();
+    if (expected != null && !sameContent(current, expected)) throw const EditConflict('退款');
     if (current == null) {
       throw StateError('退款记录不存在或已删除');
     }
@@ -147,13 +151,23 @@ class RefundRepository {
     );
   });
 
-  Future<void> softDeleteRefund(int id) async {
-    final current = await (db.select(db.refunds)
-          ..where((r) => r.id.equals(id) & r.deletedAt.isNull()))
-        .getSingleOrNull();
-    if (current == null) return;
-    final now = DateTime.now();
+  Future<void> softDeleteRefund(int id, {RefundWithAttachments? expected, BillDetail? expectedBill}) async {
     await db.transaction(() async {
+      final current = await (db.select(db.refunds)
+            ..where((r) => r.id.equals(id) & r.deletedAt.isNull()))
+          .getSingleOrNull();
+      if (expected != null && !sameContent(current, expected.refund)) throw const EditConflict('退款');
+      if (current == null) return;
+      // 确认框展示的净额也取决于报销和其他退款。新增退款不一定改变原账单的版本。
+      if (expectedBill != null) {
+        final bill = await (db.select(db.bills)..where((b) => b.id.equals(current.billId))).getSingleOrNull();
+        final refunds = await getRefunds(current.billId);
+        if (!sameContent(bill, expectedBill.bill) ||
+            refunds.fold<int>(0, (sum, r) => sum + r.amount) != expectedBill.refundedCents) {
+          throw const EditConflict('账单或退款');
+        }
+      }
+      final now = DateTime.now();
       // 退款的图片一起软删除（与删除账单时一致），避免残留并继续同步。
       final atts = await (db.select(db.attachments)
             ..where((a) =>
@@ -161,6 +175,9 @@ class RefundRepository {
                 a.ownerId.equals(id) &
                 a.deletedAt.isNull()))
           .get();
+      if (expected != null && !sameContentSet(atts, expected.attachments)) {
+        throw const EditConflict('退款图片');
+      }
       for (final a in atts) {
         await (db.update(db.attachments)..where((t) => t.id.equals(a.id)))
             .write(

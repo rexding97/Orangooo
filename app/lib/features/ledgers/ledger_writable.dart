@@ -22,6 +22,7 @@ final ledgerReadOnlyReasonProvider = Provider<String?>((ref) {
     null || LedgerState.ready => null,
     LedgerState.joining => '这本账还没传完，暂时不能记账。',
     LedgerState.converting => '这本账的转化还没完成，暂时不能记账。到这本账的设置里处理。',
+    LedgerState.handoff => '这本账正在等待恢复同步，暂时只读。请到这本账的设置里处理。',
     LedgerState.archived => '这本账只能查看，不能记账。要记账请到「我的账本」切换。',
   };
 });

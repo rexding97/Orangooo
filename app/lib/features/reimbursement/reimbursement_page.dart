@@ -7,6 +7,7 @@ import '../../core/theme/app_colors.dart';
 import '../../core/theme/app_tints.dart';
 import '../../core/utils/money.dart';
 import '../../core/widgets/candy_widgets.dart';
+import '../../core/widgets/load_failure.dart';
 import '../../data/database/tables.dart';
 import '../../data/providers.dart';
 import '../../data/repositories/models.dart';
@@ -129,7 +130,11 @@ class _ReimbursementPageState extends ConsumerState<ReimbursementPage> {
               child: StreamBuilder<List<BillListItem>>(
                 stream: repo.watchReimbursementItems(),
                 builder: (context, snap) {
-                  final all = snap.data ?? const <BillListItem>[];
+                  if (snap.hasError) {
+                    return LoadFailure(message: '报销记录加载失败', onRetry: () => setState(() {}));
+                  }
+                  if (!snap.hasData) return const Center(child: CircularProgressIndicator());
+                  final all = snap.requireData;
                   final pending = all.where((it) => it.bill.reimburseStatus == ReimburseStatus.pending).toList();
                   final done = all.where((it) => it.bill.reimburseStatus == ReimburseStatus.done).toList();
                   final pendingTotal = pending.fold<int>(0, (s, it) => s + it.bill.amount);

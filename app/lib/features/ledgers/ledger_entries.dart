@@ -96,10 +96,11 @@ class _LedgerSyncRowsState extends ConsumerState<LedgerSyncRows> {
     final ledger = widget.ledger;
     final backend = ref.watch(syncBackendProvider);
     final p2p = ref.watch(p2pLedgerServiceProvider);
+    final conflicts = ref.watch(conflictSourceProvider);
     return ListenableBuilder(
-      listenable: Listenable.merge([backend, ?p2p]),
+      listenable: Listenable.merge([backend, conflicts]),
       builder: (context, _) {
-        final fresh = p2p?.conflicts.where((e) => e.state == ConflictState.fresh).length ?? 0;
+        final fresh = conflicts.conflicts.where((e) => e.state == ConflictState.fresh).length;
         return SettingsMenuGroup(
           children: [
             _row(
@@ -112,7 +113,7 @@ class _LedgerSyncRowsState extends ConsumerState<LedgerSyncRows> {
             ),
             if (ledger.mode == LedgerMode.server && ledger.writable)
               _row('ledger-share-button', Icons.group_add_outlined, '邀请家人', '生成邀请码，对方登录自己的账号后输入', _invite),
-            if (p2p != null) ...[
+            if (p2p != null)
               _row(
                 'mode-devices',
                 Icons.devices_rounded,
@@ -120,6 +121,8 @@ class _LedgerSyncRowsState extends ConsumerState<LedgerSyncRows> {
                 '共 ${p2p.devices.length} 台 · 添加、移除、上次同步时间',
                 () => context.push(AppRoutes.p2pDevices),
               ),
+            // 服务器账本只有换新版后第一次核对时才会有，平时不占地方。
+            if (p2p != null || conflicts.conflicts.isNotEmpty)
               _row(
                 'mode-conflicts',
                 Icons.compare_arrows_rounded,
@@ -127,7 +130,6 @@ class _LedgerSyncRowsState extends ConsumerState<LedgerSyncRows> {
                 fresh > 0 ? '有 $fresh 条新的，可以找回被盖掉的内容' : '两人同时改同一条时，被盖掉的内容在这里',
                 () => context.push(AppRoutes.p2pConflicts),
               ),
-            ],
           ],
         );
       },

@@ -140,15 +140,10 @@ func (s *Store) ImportCategoryPreset(username, dir string, dryRun bool) (categor
 		sum := sha256.Sum256(b)
 		sha := hex.EncodeToString(sum[:])
 		if _, err := s.BlobStat(sha, false); err != nil {
-			if !dryRun {
-				if err := s.PutBlob(sha, b, false); err != nil {
-					return "", err
-				}
-			}
 			stats.BlobsWritten++
 		}
 		if !dryRun {
-			if err := s.AssociateBlob(ledger.ID, sha); err != nil {
+			if err := s.PutBlobForLedger(ledger.ID, sha, b, false); err != nil {
 				return "", err
 			}
 		}

@@ -399,7 +399,7 @@ func removableLedgerTx(tx *sql.Tx, userID int64, ledgerUUID string) (ledgerID in
 	return ledgerID, members, err
 }
 
-// DeleteLedger 删除只有自己一个成员的账本：打上删除标记并解除成员关系，数据保留在库里。
+// DeleteLedger 删除只有自己一个成员的账本：打上删除标记并解除成员关系，数据保留 14 天后由 purgeDeletedLedgers 清除。
 func (s *Store) DeleteLedger(user User, ledgerUUID string) error {
 	tx, err := s.db.BeginTx(context.Background(), nil)
 	if err != nil {

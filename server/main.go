@@ -3,7 +3,6 @@ package main
 import (
 	"bufio"
 	"context"
-	"database/sql"
 	"errors"
 	"flag"
 	"fmt"
@@ -54,7 +53,7 @@ commands:
   invite revoke CODE
   token list [--username U]
   token revoke <id>
-  backup <dir>
+  backup <new-or-empty-dir>
   restore <dir> [--force]
   category import-preset --username U --dir DIR [--dry-run]
   tag import-preset --username U --dir DIR [--dry-run]
@@ -164,6 +163,8 @@ func cmdServe(args []string, dataDir string) error {
 	defer store.Close()
 
 	logger := log.New(os.Stderr, "", 0)
+	stopCleanup := store.startBlobCleanup(logger, 5*time.Minute)
+	defer stopCleanup()
 	aiCfg, aiErr := loadAIConfig(*aiEnv)
 	if aiErr != nil {
 		// 配置文件读不了时仅禁用 AI 识别，不影响同步等其它接口。
@@ -536,13 +537,41 @@ func parsePositiveInt64(s string) (int64, error) {
 
 func cmdBackup(args []string, dataDir string) error {
 	if len(args) != 1 || strings.TrimSpace(args[0]) == "" {
-		return errors.New("usage: ledgerd backup <dir>")
+		return errors.New("usage: ledgerd backup <new-or-empty-dir>")
 	}
-	store, err := openStore(dataDir)
+	// 与 openStore 一致，保证备份源和目标解析符号链接后都用绝对路径比较。
+	dataDir, err := filepath.Abs(dataDir)
 	if err != nil {
 		return err
 	}
-	defer store.Close()
+	// 写错 --data 时不能把新建的空库当作备份。
+	if err := checkRestoreState(dataDir); err != nil {
+		return err
+	}
+	dbPath := filepath.Join(dataDir, "ledger.db")
+	if info, err := os.Lstat(dbPath); err != nil {
+		return err
+	} else if !info.Mode().IsRegular() || info.Size() == 0 {
+		return fmt.Errorf("expected existing nonempty database: %s", dbPath)
+	}
+	if err := validateSnapshot(dbPath); err != nil {
+		return fmt.Errorf("invalid backup source: %w", err)
+	}
+	if info, err := os.Lstat(filepath.Join(dataDir, "blobs")); err != nil {
+		return err
+	} else if !info.IsDir() {
+		return errors.New("expected existing blobs directory")
+	}
+	// 独立备份进程不升级活库，也不启动服务端清理任务。必要的升级只在副本上完成。
+	if err := requireMountedVolume(dbPath); err != nil {
+		return err
+	}
+	db, err := readOnlyDatabase(dbPath)
+	if err != nil {
+		return err
+	}
+	defer db.Close()
+	store := &Store{db: db, dataDir: dataDir, dbPath: dbPath, blobsDir: filepath.Join(dataDir, "blobs")}
 	stats, err := store.BackupTo(args[0])
 	if err != nil {
 		return err
@@ -570,115 +599,7 @@ func cmdRestore(args []string, dataDir string) error {
 	if strings.TrimSpace(backupDir) == "" {
 		return errors.New("usage: ledgerd restore <backup-dir> [--force]")
 	}
-	backupDir, err := filepath.Abs(backupDir)
-	if err != nil {
-		return err
-	}
-	backupDB := filepath.Join(backupDir, "ledger.db")
-	if info, err := os.Stat(backupDB); err != nil || info.IsDir() {
-		return fmt.Errorf("backup database not found: %s", backupDB)
-	}
-	absData, err := filepath.Abs(dataDir)
-	if err != nil {
-		return err
-	}
-	if absData == backupDir || strings.HasPrefix(absData+string(os.PathSeparator), backupDir+string(os.PathSeparator)) {
-		return errors.New("data directory must not be inside the backup directory")
-	}
-	dbPath := filepath.Join(absData, "ledger.db")
-	if _, err := os.Stat(dbPath); err == nil && !force {
-		return errors.New("target data directory already has ledger.db; stop ledgerd first and pass --force to overwrite")
-	}
-	if err := os.MkdirAll(absData, 0o755); err != nil {
-		return err
-	}
-	// Copy DB to a temp file and verify integrity before replacing the live file.
-	tmpDB := filepath.Join(absData, ".ledger.db.restore-"+newUUID())
-	if err := copyFileMode(backupDB, tmpDB, 0o600); err != nil {
-		return fmt.Errorf("copy backup database: %w", err)
-	}
-	cleanupTmp := true
-	defer func() {
-		if cleanupTmp {
-			_ = os.Remove(tmpDB)
-		}
-	}()
-	verifyDB, err := sql.Open("sqlite", tmpDB)
-	if err != nil {
-		return fmt.Errorf("open backup database: %w", err)
-	}
-	var integrity string
-	err = verifyDB.QueryRow("PRAGMA integrity_check").Scan(&integrity)
-	_ = verifyDB.Close()
-	if err != nil || strings.TrimSpace(integrity) != "ok" {
-		return fmt.Errorf("backup database integrity check failed: %v (%s)", err, integrity)
-	}
-	// Copy blobs (merge if force; extra old blobs are harmless and cleaned by future GC).
-	srcBlobs := filepath.Join(backupDir, "blobs")
-	if info, err := os.Stat(srcBlobs); err == nil && info.IsDir() {
-		if err := copyDirTree(srcBlobs, filepath.Join(absData, "blobs")); err != nil {
-			return fmt.Errorf("copy backup blobs: %w", err)
-		}
-	}
-	// Drop stale SQLite WAL/SHM sidecar files before replacing the database.
-	for _, suffix := range []string{"-wal", "-shm"} {
-		_ = os.Remove(dbPath + suffix)
-	}
-	if err := os.Rename(tmpDB, dbPath); err != nil {
-		if force {
-			_ = os.Remove(dbPath)
-			if err2 := os.Rename(tmpDB, dbPath); err2 != nil {
-				return fmt.Errorf("activate restored database: %w", err2)
-			}
-		} else {
-			return fmt.Errorf("activate restored database: %w", err)
-		}
-	}
-	cleanupTmp = false
-	restored, err := openStore(absData)
-	if err != nil {
-		return fmt.Errorf("open restored database: %w", err)
-	}
-	defer restored.Close()
-	if err := restored.NewEpoch(); err != nil {
-		return fmt.Errorf("mark database as restored: %w", err)
-	}
-	fmt.Printf("restore complete: %s\n", dbPath)
-	return nil
-}
-
-func copyFileMode(src, dst string, mode os.FileMode) error {
-	in, err := os.Open(src)
-	if err != nil {
-		return err
-	}
-	defer in.Close()
-	out, err := os.OpenFile(dst, os.O_CREATE|os.O_WRONLY|os.O_TRUNC, mode)
-	if err != nil {
-		return err
-	}
-	if _, err := io.Copy(out, in); err != nil {
-		_ = out.Close()
-		return err
-	}
-	return out.Close()
-}
-
-func copyDirTree(src, dst string) error {
-	return filepath.WalkDir(src, func(path string, d os.DirEntry, walkErr error) error {
-		if walkErr != nil {
-			return walkErr
-		}
-		rel, err := filepath.Rel(src, path)
-		if err != nil {
-			return err
-		}
-		target := filepath.Join(dst, rel)
-		if d.IsDir() {
-			return os.MkdirAll(target, 0o755)
-		}
-		return copyFileMode(path, target, 0o644)
-	})
+	return restoreSnapshot(backupDir, dataDir, force)
 }
 
 func readNewPassword(fromStdin bool, label string) (string, error) {

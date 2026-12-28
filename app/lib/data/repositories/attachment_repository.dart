@@ -3,6 +3,7 @@ import 'package:uuid/uuid.dart';
 
 import '../database/app_database.dart';
 import '../database/tables.dart';
+import 'edit_conflict.dart';
 
 /// 新建附件时的输入（文件已由 MediaStore 落盘）。
 class NewAttachment {
@@ -48,6 +49,11 @@ class AttachmentRepository {
         (a) => OrderingTerm.asc(a.id),
       ]);
     return query.get();
+  }
+
+  /// 编辑页保存前核对原来的附件清单，顺序本身也是用户可编辑的内容。
+  Future<void> checkEditSource(AttachmentOwnerType type, int id, List<Attachment> original) async {
+    if (!sameContentList(await getAttachments(type, id), original)) throw const EditConflict('图片');
   }
 
   Stream<List<Attachment>> watchAttachments(
@@ -168,15 +174,15 @@ class AttachmentRepository {
     required int ownerId,
     required List<int> orderedIds,
   }) async {
-    final current = await getAttachments(ownerType, ownerId);
-    final byId = {for (final a in current) a.id: a};
-    if (orderedIds.length != current.length ||
-        orderedIds.toSet().length != orderedIds.length ||
-        !orderedIds.every(byId.containsKey)) {
-      throw ArgumentError('orderedIds 必须恰好包含当前全部附件，且不能重复');
-    }
-    final now = DateTime.now();
     await db.transaction(() async {
+      final current = await getAttachments(ownerType, ownerId);
+      final byId = {for (final a in current) a.id: a};
+      if (orderedIds.length != current.length ||
+          orderedIds.toSet().length != orderedIds.length ||
+          !orderedIds.every(byId.containsKey)) {
+        throw ArgumentError('orderedIds 必须恰好包含当前全部附件，且不能重复');
+      }
+      final now = DateTime.now();
       for (var i = 0; i < orderedIds.length; i++) {
         final attachment = byId[orderedIds[i]]!;
         await (db.update(db.attachments)
@@ -192,21 +198,47 @@ class AttachmentRepository {
     });
   }
 
-  Future<void> removeAttachment(int id) => _setDeleted(id, DateTime.now());
+  /// 返回本次删除后的版本，供当前页面的撤销操作核对。
+  Future<int?> removeAttachment(int id, {Attachment? expected}) => db.transaction(() async {
+    final row = await _byId(id);
+    if (row == null || row.deletedAt != null || (expected != null && !sameContent(expected, row))) return null;
+    await _setDeleted(row, DateTime.now());
+    return row.rev + 1;
+  });
 
-  /// 撤销 [removeAttachment]：图片文件一直都在，位置也不变。
-  Future<void> restoreAttachment(int id) => _setDeleted(id, null);
+  Future<Attachment?> _byId(int id) =>
+      (db.select(db.attachments)..where((a) => a.id.equals(id))).getSingleOrNull();
 
-  Future<void> _setDeleted(int id, DateTime? deletedAt) async {
-    final attachment = await (db.select(db.attachments)
-          ..where((t) => t.id.equals(id)))
-        .getSingleOrNull();
-    if (attachment == null || (attachment.deletedAt == null) == (deletedAt == null)) return;
-    await (db.update(db.attachments)..where((t) => t.id.equals(id))).write(
+  /// 父记录已删除或图片已被再次修改时，旧撤销不能单独恢复图片。
+  Future<bool> restoreAttachment(int id, {int? expectedRev, String? expectedUuid}) => db.transaction(() async {
+    final row = await _byId(id);
+    if (row == null || row.deletedAt == null) return false;
+    if (expectedRev != null && row.rev != expectedRev) return false;
+    if (expectedUuid != null && row.uuid != expectedUuid) return false;
+    final owner = row.ownerId;
+    final alive = switch (row.ownerType) {
+      AttachmentOwnerType.bill => await (db.select(db.bills)
+          ..where((b) => b.id.equals(owner) & b.deletedAt.isNull())).getSingleOrNull() != null,
+      AttachmentOwnerType.refund => await (db.select(db.refunds).join([
+          innerJoin(db.bills, db.bills.id.equalsExp(db.refunds.billId)),
+        ])..where(db.refunds.id.equals(owner) & db.refunds.deletedAt.isNull() & db.bills.deletedAt.isNull()))
+          .getSingleOrNull() != null,
+      AttachmentOwnerType.item => await (db.select(db.items)
+          ..where((i) => i.id.equals(owner) & i.deletedAt.isNull())).getSingleOrNull() != null,
+      AttachmentOwnerType.savingsGoal => await (db.select(db.savingsGoals)
+          ..where((g) => g.id.equals(owner) & g.deletedAt.isNull())).getSingleOrNull() != null,
+    };
+    if (!alive) return false;
+    await _setDeleted(row, null);
+    return true;
+  });
+
+  Future<void> _setDeleted(Attachment row, DateTime? deletedAt) async {
+    await (db.update(db.attachments)..where((t) => t.id.equals(row.id))).write(
       AttachmentsCompanion(
         deletedAt: Value(deletedAt),
         updatedAt: Value(DateTime.now()),
-        rev: Value(attachment.rev + 1),
+        rev: Value(row.rev + 1),
       ),
     );
   }

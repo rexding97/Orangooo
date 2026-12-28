@@ -9,6 +9,7 @@ import '../data/database/app_database.dart';
 import '../data/database/tables.dart';
 import '../data/repositories/bill_repository.dart';
 import '../data/repositories/budget_repository.dart';
+import '../data/repositories/edit_conflict.dart';
 import '../data/repositories/ledger_repository.dart';
 import '../data/repositories/refund_repository.dart';
 import 'agent_app_actions.dart';
@@ -611,6 +612,7 @@ class AgentActionExecutor {
 
   Map<String, dynamic> _billSnapshot(Bill b, List<int> tagIds) => {
         'id': b.id,
+        'uuid': b.uuid,
         'rev': b.rev,
         'type': b.type.name,
         'amount_cents': b.amount,
@@ -1264,13 +1266,12 @@ class AgentActionExecutor {
   Future<AgentPreparedAction> _prepareBillDelete(AgentAction action) async {
     final ids = _targetIds(action.arguments, '删除');
     final look = await _lookupNames();
-    final bills = await BillRepository(db).getBillsByIds(ids);
+    // 确认卡只在本机保留本次会删除的行，不把关联记录发给模型或写进预览日志。
+    final rows = await BillRepository(db).getDeletionPreview(ids);
+    final bills = rows.whereType<Bill>().toList();
     if (bills.isEmpty) throw const AgentActionException('这些账单不存在或已删除');
-    final snapshots = <Map<String, dynamic>>[];
     final diff = <AgentDiffLine>[];
-    final tagsOf = await _tagIdsOf([for (final b in bills) b.id]);
     for (final b in bills) {
-      snapshots.add(_billSnapshot(b, tagsOf[b.id] ?? const []));
       diff.add(AgentDiffLine(
         _billTitleOf(look, b),
         '${_dateTimeText(b.occurredAt)} · ${formatCents(b.amount, withSymbol: true)}',
@@ -1287,9 +1288,7 @@ class AgentActionExecutor {
       summary: bills.length == 1 ? '删除 1 笔账单' : '批量删除 ${bills.length} 笔账单',
       preview: '删除后可在完成卡或操作日志里撤销恢复；关联的退款和图片一并移入回收站。',
       diff: diff,
-      normalized: {
-        'bills': snapshots,
-      },
+      normalized: {'rows': rows},
     );
   }
 
@@ -1385,7 +1384,7 @@ class AgentActionExecutor {
       ],
       normalized: {
         'bill_id': billId,
-        'rev': bill.rev,
+        'source': bill,
         'status': status.name,
         'reimbursed_amount_cents': amount,
         'note': note,
@@ -1696,12 +1695,17 @@ class AgentActionExecutor {
   }
 
   /// 确认之后、执行之前账单又被改过：整批都不动，让用户重新确认。
-  Future<void> _assertRevs(List<Map<String, dynamic>> snapshots) async {
+  Future<void> _assertBillSnapshots(List<Map<String, dynamic>> snapshots) async {
+    final ids = [for (final s in snapshots) s['id'] as int];
+    final tags = await _tagIdsOf(ids);
     final current = {
-      for (final b in await BillRepository(db).getBillsByIds([for (final s in snapshots) s['id'] as int]))
-        b.id: b.rev,
+      for (final b in await BillRepository(db).getBillsByIds(ids))
+        b.id: _billSnapshot(b, tags[b.id] ?? const []),
     };
-    final stale = snapshots.where((s) => current[s['id']] != s['rev']).length;
+    final stale = snapshots.where((s) {
+      final now = current[s['id']];
+      return now == null || !_sameField(now.keys, now, s);
+    }).length;
     if (stale > 0) {
       throw AgentActionException('有 $stale 笔账单刚刚被改过或删除了，请重新说一次');
     }
@@ -1830,16 +1834,6 @@ class AgentActionExecutor {
     return '已撤销，删掉了这次导入的 ${gone.length} 笔${kept > 0 ? '，$kept 笔$why，没有动' : ''}';
   }
 
-  Future<void> _assertRev(int billId, int expectedRev) async {
-    final current = await (db.select(db.bills)
-          ..where((b) => b.id.equals(billId) & b.deletedAt.isNull()))
-        .getSingleOrNull();
-    if (current == null) throw AgentActionException('账单 #$billId 已被删除，请重新发起');
-    if (current.rev != expectedRev) {
-      throw AgentActionException('账单 #$billId 已被其他设备或其他操作修改，请重新确认');
-    }
-  }
-
   Future<AgentExecution> _executeBillUpdate(AgentPreparedAction prep) async {
     final norm = prep.normalized;
     final billId = norm['bill_id'] as int;
@@ -1848,7 +1842,7 @@ class AgentActionExecutor {
     late final Map<String, dynamic> after;
     try {
       await db.transaction(() async {
-        await _assertRev(billId, old['rev'] as int);
+        await _assertBillSnapshots([old]);
         int? changed(String key) => next[key] == old[key] ? null : next[key] as int?;
         final gone = await _goneTarget(
           categoryId: changed('category_id'),
@@ -1910,7 +1904,7 @@ class AgentActionExecutor {
     ['tag_ids'],
   ];
 
-  static bool _sameField(List<String> group, Map<String, dynamic> a, Map<String, dynamic> b) {
+  static bool _sameField(Iterable<String> group, Map<String, dynamic> a, Map<String, dynamic> b) {
     Object? value(Map<String, dynamic> m, String key) {
       if (key == 'tag_ids') return ([for (final id in m[key] as List) (id as num).toInt()]..sort()).join(',');
       // 有账户 id 时名字只是跟着走的（账户改名会改它）。
@@ -1971,6 +1965,9 @@ class AgentActionExecutor {
     final id = old['id'] as int;
     final bill = await BillRepository(db).getBill(id);
     if (bill == null) throw const AgentActionException('账单已经删掉了，没有撤销');
+    if (old['uuid'] != null && bill.uuid != old['uuid']) {
+      throw const AgentActionException('原来的账单已不存在，没有撤销');
+    }
     final current = _billSnapshot(bill, await _billTagIds(id));
     var after = undo['new'] is Map ? Map<String, dynamic>.from(undo['new'] as Map) : null;
     if (after == null) {
@@ -2026,7 +2023,7 @@ class AgentActionExecutor {
     final removeTags = [for (final t in (norm['remove_tag_ids'] as List? ?? const [])) (t as num).toInt()];
     final changed = <Map<String, dynamic>>[];
     await db.transaction(() async {
-      await _assertRevs(snapshots);
+      await _assertBillSnapshots(snapshots);
       final gone = await _goneTarget(
         categoryId: norm['category_set'] == true ? norm['category_id'] as int? : null,
         accountId: norm['account_set'] == true ? norm['account_id'] as int? : null,
@@ -2051,10 +2048,20 @@ class AgentActionExecutor {
           ReimburseStatus.values.byName(norm['reimburse_status'] as String),
         );
       }
-      // 撤销时靠版本号认出哪些账单后来又被改过；预览后才退完款的会原样留着，不算改过。
-      final after = {for (final b in await repo.getBillsByIds(ids)) b.id: b.rev};
+      // 日志只增存改过的值，撤销时与旧值合成完整快照，识别相同修订号的不同内容。
+      final tags = await _tagIdsOf(ids);
+      final after = {for (final b in await repo.getBillsByIds(ids)) b.id: _billSnapshot(b, tags[b.id] ?? const [])};
       for (final s in snapshots) {
-        if (after[s['id']] != s['rev']) changed.add({...s, 'rev_after': after[s['id']]});
+        final next = after[s['id']];
+        if (next == null || next['rev'] == s['rev']) continue;
+        changed.add({
+          ...s,
+          'rev_after': next['rev'],
+          'changes': {
+            for (final key in next.keys)
+              if (!_sameField([key], s, next)) key: next[key],
+          },
+        });
       }
       if (changed.isEmpty) throw const AgentActionException('这些账单都不适用，没有改动');
     });
@@ -2074,16 +2081,14 @@ class AgentActionExecutor {
   }
 
   Future<AgentExecution> _executeBillDelete(AgentPreparedAction prep) async {
-    final norm = prep.normalized;
-    final snapshots = [
-      for (final s in (norm['bills'] as List))
-        Map<String, dynamic>.from(s as Map),
-    ];
-    final ids = [for (final s in snapshots) s['id'] as int];
-    final deletions = await db.transaction(() async {
-      await _assertRevs(snapshots);
-      return BillRepository(db).batchDeleteBills(ids);
-    });
+    final shown = prep.normalized['rows'] as Set<Object>;
+    final ids = [for (final b in shown.whereType<Bill>()) b.id];
+    final List<BillDeletion> deletions;
+    try {
+      deletions = await BillRepository(db).batchDeleteBills(ids, expected: shown);
+    } on EditConflict {
+      throw const AgentActionException('账单、标签、退款或图片已有变化，请重新确认');
+    }
     return AgentExecution(
       cardSummary: '已删除 ${ids.length} 笔',
       observationSummary: '已删除 ${ids.length} 笔账单（可撤销）',
@@ -2137,7 +2142,9 @@ class AgentActionExecutor {
     late final Map<String, dynamic> after;
     try {
       await db.transaction(() async {
-        await _assertRev(billId, norm['rev'] as int);
+        if (!sameContent(await BillRepository(db).getBill(billId), norm['source'] as Bill)) {
+          throw const AgentActionException('账单已有变化，请重新确认');
+        }
         await BillRepository(db).updateReimbursement(
           billId: billId,
           status: status,
@@ -2298,9 +2305,10 @@ class AgentActionExecutor {
         var restored = 0;
         var kept = 0;
         final blocked = <String>[];
+        final ids = [for (final o in bills) o['id'] as int];
+        final tags = await _tagIdsOf(ids);
         final current = {
-          for (final b in await BillRepository(db).getBillsByIds([for (final o in bills) o['id'] as int]))
-            b.id: b,
+          for (final b in await BillRepository(db).getBillsByIds(ids)) b.id: b,
         };
         for (final old in bills) {
           final now = current[old['id']];
@@ -2309,10 +2317,21 @@ class AgentActionExecutor {
             kept++;
             continue;
           }
+          final snapshot = _billSnapshot(now, tags[now.id] ?? const []);
+          if (old['changes'] case final Map changes) {
+            final expected = {...old, ...Map<String, dynamic>.from(changes)};
+            if (!_sameField(snapshot.keys, snapshot, expected)) {
+              kept++;
+              continue;
+            }
+          } else {
+            // 旧日志没有操作后字段，无法区分批量操作和同版本的后续同步。
+            blocked.add('旧版记录缺少修改后的内容，无法核对');
+            continue;
+          }
           try {
             // 每笔单独一层：这一笔放不回去时只回滚它自己。
             await db.transaction(() async {
-              final snapshot = _billSnapshot(now, await _billTagIds(now.id));
               await _restoreBillFields(snapshot, old, [
                 for (final g in _billFields)
                   if (!_sameField(g, snapshot, old)) g,
@@ -2325,6 +2344,12 @@ class AgentActionExecutor {
           } on AgentActionException catch (e) {
             blocked.add(e.message.replaceFirst('没有撤销：', ''));
           }
+        }
+        // 一笔都没恢复时不能记成「已撤销」。
+        if (restored == 0 && bills.isNotEmpty) {
+          throw AgentActionException(blocked.isEmpty
+              ? '没有撤销：这些账单后来又改过或删掉了'
+              : '没有撤销：${blocked.toSet().join('；')}${kept > 0 ? '，另有 $kept 笔后来又改过或删掉了' : ''}');
         }
         return '已恢复 $restored 笔账单'
             '${kept > 0 ? '，$kept 笔后来又改过或删掉了，没有动' : ''}'

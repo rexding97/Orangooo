@@ -3,6 +3,7 @@ import 'dart:io';
 
 import 'package:drift/native.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
+import 'package:flutter/foundation.dart' show listEquals;
 import 'package:flutter_test/flutter_test.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 import 'package:chengtuan_ledger/ai/ai_draft_store.dart';
@@ -85,6 +86,64 @@ void main() {
 
   Future<List<Bill>> bills() => (db.select(db.bills)..where((b) => b.deletedAt.isNull())).get();
   Future<List<Refund>> refunds() => (db.select(db.refunds)..where((r) => r.deletedAt.isNull())).get();
+
+  test('并发给同一草稿加图，重启后每个编号都指向正确的图片', () async {
+    await legacy([_draft('早餐', 1200)]);
+    final app = await boot();
+    final jobs = app.read(aiJobsProvider.notifier);
+    final job = app.read(aiJobsProvider).single;
+    final a = File('${tmp.path}/a.png')..writeAsStringSync('橙子');
+    final b = File('${tmp.path}/b.png')..writeAsStringSync('团子');
+    final ids = await Future.wait([
+      jobs.addImages(job, [a.path]),
+      jobs.addImages(job, [b.path]),
+    ]);
+    expect(ids, [[1], [2]]);
+    final after = (await boot()).read(aiJobsProvider).single;
+    expect(after.imagePaths.toSet(), hasLength(3));
+    expect(after.originals, hasLength(3));
+    expect(File(after.imagePaths[1]).readAsStringSync(), '橙子');
+    expect(File(after.imagePaths[2]).readAsStringSync(), '团子');
+  });
+
+  test('批量加图第二张丢失时不残留第一张，下次加图仍能提交', () async {
+    await legacy([_draft('早餐', 1200)]);
+    final app = await boot();
+    final jobs = app.read(aiJobsProvider.notifier);
+    final job = app.read(aiJobsProvider).single;
+    final old = File(drafts.imagePath(_key, 'draft.json')).readAsStringSync();
+    final first = File('${tmp.path}/first.jpg')..writeAsStringSync('橙子');
+    await expectLater(jobs.addImages(job, [first.path, '${tmp.path}/missing.png']),
+        throwsA(isA<FileSystemException>()));
+    expect(job.imagePaths, hasLength(1));
+    expect(File(drafts.imagePath(_key, 'draft.json')).readAsStringSync(), old);
+    expect(File(job.imagePaths.single).parent.listSync(), hasLength(2));
+    expect(await jobs.addImages(job, ['assets/demo/demo_2.png']), [1]);
+    expect((await boot()).read(aiJobsProvider).single.imagePaths, hasLength(2));
+  });
+
+  test('已有草稿复制新图时中断，不覆盖原来的截图', () async {
+    await legacy([_draft('早餐', 1200)]);
+    final original = File(drafts.imagePath(_key, '0.png'));
+    final before = original.readAsBytesSync();
+    await expectLater(drafts.keepImages(_key, ['assets/demo/demo_2.png', '${tmp.path}/missing.png']),
+        throwsA(isA<FileSystemException>()));
+    expect(listEquals(original.readAsBytesSync(), before), isTrue);
+    expect((await boot()).read(aiJobsProvider).single.imagePaths.single, original.path);
+  });
+
+  test('重启时清理中断的复制目录，只读已提交的草稿和截图', () async {
+    await legacy([_draft('早餐', 1200)]);
+    final dir = File(drafts.imagePath(_key, 'draft.json')).parent;
+    final staging = await dir.parent.createTemp('.copy-');
+    File('${staging.path}/1.png').writeAsStringSync('还没复制完');
+    File('${dir.path}/draft.json.tmp').writeAsStringSync('{"images":');
+    final job = (await boot()).read(aiJobsProvider).single;
+    expect(staging.existsSync(), isFalse);
+    expect(job.drafts!.single.title, '早餐');
+    expect(job.imagePaths.single, drafts.imagePath(_key, '0.png'));
+    expect(File(job.imagePaths.single).lengthSync(), greaterThan(0));
+  });
 
   test('旧草稿文件没有编号：记完被关掉，重启后不再出现', () async {
     final old = await legacy([_draft('橙子的奶茶', 1000), _draft('团子的奶茶', 1000)]);

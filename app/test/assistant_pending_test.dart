@@ -112,6 +112,45 @@ void main() {
   Matcher fails(String message) =>
       throwsA(isA<AgentActionException>().having((e) => e.message, 'message', contains(message)));
 
+  test('确认原金额会改变可记范围，旧卡不写入，重新预览后只存两笔且可撤销', () async {
+    await open([[_draft('手冲咖啡', 1990, block: true), _draft('三明治', 1500)]]);
+    final before = await bills();
+    final old = await prepare({'do': 'pending.save'});
+    expect(old.summary, '记下 1 笔');
+    await run({'do': 'pending.update', 'ids': [(await of('手冲咖啡'))['id']], 'amount_cents': 1990});
+    await expectLater(executor.executeLogged(old, messageId: 'stale'), fails('刚才变了'));
+    expect(await bills(), hasLength(before.length));
+    expect(await look(), hasLength(2));
+    final fresh = await prepare({'do': 'pending.save'});
+    expect(fresh.preview, '支出 ¥34.90');
+    final saved = await executor.execute(fresh);
+    expect(await bills(), hasLength(before.length + 2));
+    await executor.undo(saved.undo);
+    expect(await bills(), hasLength(before.length));
+    expect(await look(), hasLength(2));
+  });
+
+  for (final kind in ['income', 'expense']) {
+    test('合并 $kind 无法计入全部退款时保留来源和金额', () async {
+      await open([[
+        _draft('早餐', 1000, type: kind),
+        _draft('退款', 200, type: 'refund'),
+        if (kind == 'expense') _draft('另一笔退款', 900, type: 'refund'),
+      ]]);
+      final before = await look();
+      await expectLater(run({'do': 'pending.merge', 'ids': [for (final b in before) b['id']]}), fails('退款'));
+      expect(await look(), before);
+    });
+  }
+
+  test('正常部分退款可以合并入账，净额正确', () async {
+    await open([[_draft('早餐', 1000), _draft('早餐退款', 200, type: 'refund', refundOf: 0)]]);
+    await run({'do': 'pending.merge', 'ids': [for (final b in await look()) b['id']]});
+    await run({'do': 'pending.save'});
+    final row = (await bills()).singleWhere((b) => b.bill.title == '早餐');
+    expect((row.bill.amount, row.refundedCents, row.netAmountCents), (1000, 200, 800));
+  });
+
   test('「这几笔都算日用，全记下」：两次截的一起改、一起记，两步都能撤销', () async {
     await open([
       [_draft('纸巾', 1290), _draft('洗衣液', 3990, hour: 10)],

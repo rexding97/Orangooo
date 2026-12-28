@@ -751,8 +751,20 @@ class AiJobsController extends Notifier<List<AiJob>> {
 
   /// 核对时加进来的图（另选的，或从别的识别 [from] 里并过来的）：另存一份，返回它们在 [job] 里的编号。
   Future<List<int>> addImages(AiJob job, List<String> paths, {AiJob? from}) async {
+    // 同一任务的追加和首次另存共用队列，在轮到自己时才分配编号。
+    final gen = job._generation;
+    final input = List<String>.of(paths);
+    final result = job._stashed.then((_) => _appendImages(job, gen, input, from));
+    // 错误交给本次调用者，后续重试仍能执行。
+    job._stashed = result.then<void>((_) {}, onError: (Object _) {});
+    return result;
+  }
+
+  Future<List<int>> _appendImages(AiJob job, int gen, List<String> paths, AiJob? from) async {
+    if (_stale(job, gen)) throw StateError('草稿已变化，请重新打开');
     final at = job.imagePaths.length;
     final kept = job.stored ? await _store!.addImages(job._key, at, paths) : paths;
+    if (_stale(job, gen)) throw StateError('草稿已变化，请重新打开');
     job
       ..imagePaths = List.unmodifiable([...job.imagePaths, ...kept])
       ..originals.addAll([

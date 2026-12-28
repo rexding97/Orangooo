@@ -2,7 +2,7 @@ import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
 
-import 'package:drift/drift.dart' show Value, Variable, OrderingTerm, OrderingMode, TableUpdateQuery;
+import 'package:drift/drift.dart' show Value, OrderingTerm, OrderingMode, TableUpdateQuery;
 import 'package:flutter/foundation.dart';
 import 'package:path/path.dart' as p;
 import 'package:uuid/uuid.dart';
@@ -11,9 +11,9 @@ import '../core/widgets/media_revision.dart';
 import '../data/database/app_database.dart';
 import '../data/ledgers/ledger_contracts.dart';
 import '../data/recurring/recurring_generator.dart';
+import '../sync/conflict_log.dart';
 import '../sync/sync_backend.dart';
 import '../sync/sync_engine.dart';
-import '../sync/sync_models.dart';
 import '../sync/versions/drift_version_store.dart';
 import 'identity/device_identity.dart';
 import 'identity/drift_membership_store.dart';
@@ -56,6 +56,7 @@ class P2pBackend extends ChangeNotifier implements SyncBackend, P2pLedgerService
   Map<String, String> _memberNames = const {};
   Map<String, P2pDeviceRow> _deviceRows = const {};
   List<ConflictEntry> _conflicts = const [];
+  late final ConflictLog _conflictLog = ConflictLog(_engine);
   LedgerMoved? _moved;
   int _pending = 0;
   P2pErrorCode? _error;
@@ -299,12 +300,7 @@ class P2pBackend extends ChangeNotifier implements SyncBackend, P2pLedgerService
     final last = [for (final d in devices) d.lastSyncMs ?? 0].fold(0, (a, b) => a > b ? a : b);
     _lastSyncAt = last == 0 ? null : DateTime.fromMillisecondsSinceEpoch(last);
     _pending = peerIds.isEmpty ? 0 : await versions.pendingFor(peerIds);
-    final rows =
-        await (_db.select(_db.conflictHistory)
-              ..orderBy([(c) => OrderingTerm(expression: c.id, mode: OrderingMode.desc)])
-              ..limit(500))
-            .get();
-    _conflicts = [for (final r in rows) _toConflict(r)];
+    _conflicts = await _conflictLog.load(_deviceName);
     final moved = await _engine.metaGet(movedMetaKey);
     _moved = null;
     if (moved != null) {
@@ -543,6 +539,22 @@ class P2pBackend extends ChangeNotifier implements SyncBackend, P2pLedgerService
     }
   }
 
+  // 交接的账本只接回原成员和原名单，防止同名新成员接管个人规则。
+  Future<void> checkHandoff(JoinApproval approval) async {
+    final member = await _engine.metaGet(memberMetaKey) ?? await _engine.metaGet('member_uuid');
+    final root = await _engine.metaGet('p2p_root_device');
+    final owner = await (_db.select(_db.p2pDevices)..where((d) => d.deviceId.equals(root ?? ''))).getSingleOrNull();
+    final expected = member == null || member.isEmpty ? owner?.memberUuid : member;
+    if (expected != approval.memberUuid || root != approval.root) {
+      throw const P2pException(P2pErrorCode.wrongLedger, null, '请由原设备名单里的成员邀请你以原身份加入');
+    }
+  }
+
+  Future<void> finishHandoff() => _db.transaction(() async {
+    await _engine.metaDelete('handoff_pending');
+    await _engine.metaSet('handoff_verified', '1');
+  });
+
   /// 加入方：对方同意后，用同一条连接收下名单和全部数据。
   Future<void> completeJoin(JoinApproval approval) async {
     await start();
@@ -618,6 +630,9 @@ class P2pBackend extends ChangeNotifier implements SyncBackend, P2pLedgerService
   // ---------------------------------------------------------------------------
 
   @override
+  Future<void> get ready async {}
+
+  @override
   List<ConflictEntry> get conflicts => _conflicts;
 
   String _deviceName(String device) {
@@ -625,69 +640,16 @@ class P2pBackend extends ChangeNotifier implements SyncBackend, P2pLedgerService
     return _book?.roster.entries[device]?.name ?? '其他设备';
   }
 
-  ConflictEntry _toConflict(ConflictRow r) {
-    final lost = jsonDecode(r.lostJson) as Map<String, dynamic>;
-    final kept = jsonDecode(r.keptJson) as Map<String, dynamic>;
-    Map<String, dynamic> data(Map<String, dynamic> json) =>
-        (json['data'] as Map?)?.cast<String, dynamic>() ?? const {};
-    return ConflictEntry(
-      id: r.id,
-      table: r.tableKey,
-      rowUuid: r.rowUuid,
-      lost: data(lost),
-      kept: data(kept),
-      lostDeviceName: _deviceName(r.lostDevice),
-      createdAt: DateTime.fromMillisecondsSinceEpoch(r.createdMs),
-      state: switch (r.state) {
-        'restored' => ConflictState.restored,
-        'seen' => ConflictState.seen,
-        _ => ConflictState.fresh,
-      },
-      keptDeleted: kept.isEmpty || kept['deleted_at'] != null,
-    );
-  }
-
   @override
   Future<void> restoreConflict(int id) async {
-    final row =
-        await (_db.select(_db.conflictHistory)..where((c) => c.id.equals(id))).getSingleOrNull();
-    if (row == null) return;
-    final lost = SyncRecord.fromJson(jsonDecode(row.lostJson) as Map<String, dynamic>);
-    await _db.transaction(() async {
-      final current = await _db
-          .customSelect('SELECT rev FROM ${_table(row.tableKey)} WHERE uuid = ?',
-              variables: [Variable.withString(row.rowUuid)])
-          .getSingleOrNull();
-      // 当作一次普通的新修改写入：触发器会给它一个比现在都新的版本，再传给其他设备。
-      await _engine.applyExact(SyncRecord(
-        table: lost.table,
-        uuid: lost.uuid,
-        rev: (current?.read<int>('rev') ?? lost.rev) + 1,
-        updatedAt: DateTime.now().toUtc().toIso8601String(),
-        deviceId: _db.deviceId,
-        deletedAt: lost.deletedAt,
-        data: lost.data,
-      ));
-      await _setConflictState(id, 'restored');
-    });
-    _engine.notifyTables({row.tableKey});
-    _db.markTablesUpdated([_db.rowVersions, _db.conflictHistory]);
+    await _conflictLog.restore(id);
+    _db.markTablesUpdated([_db.rowVersions]);
     await _refresh();
   }
 
-  static String _table(String name) => SyncEngine.tableOrder.contains(name)
-      ? name
-      : throw ArgumentError.value(name, 'table');
-
-  Future<void> _setConflictState(int id, String state) => (_db.update(
-    _db.conflictHistory,
-  )..where((c) => c.id.equals(id))).write(ConflictHistoryCompanion(state: Value(state)));
-
   @override
   Future<void> markConflictsSeen() async {
-    await (_db.update(_db.conflictHistory)..where((c) => c.state.equals('new'))).write(
-      const ConflictHistoryCompanion(state: Value('seen')),
-    );
+    await _conflictLog.markSeen();
     await _refresh();
   }
 }

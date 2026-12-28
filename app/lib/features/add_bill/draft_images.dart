@@ -66,6 +66,7 @@ Future<void> saveEditedImages({
   required String kind,
   List<NewAttachment>? imported,
 }) async {
+  await attachments.checkEditSource(ownerType, ownerId, originals);
   final keepIds = {for (final d in images) if (d.isExisting) d.existing!.id};
   for (final old in originals) {
     if (!keepIds.contains(old.id)) await attachments.removeAttachment(old.id);

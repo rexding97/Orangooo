@@ -81,6 +81,7 @@ class FakeSyncBackend {
   int pushCalls = 0;
   int pullCalls = 0;
   int blobPutCalls = 0;
+  Future<void> Function()? beforeBlobPut;
 
   /// 数据库代号；[restore] 之后会换，和真服务器从备份恢复一样。
   String epoch = 'epoch-1';
@@ -431,6 +432,7 @@ class FakeSyncApiClient implements SyncApiClient {
   Future<void> putBlob(String sha256, Uint8List bytes, {bool thumb = false}) async {
     _requireUser();
     backend.blobPutCalls++;
+    if (backend.beforeBlobPut case final hook?) await hook();
     if (backend.storageFull && !backend.blobs.containsKey(backend._blobKey(sha256, thumb))) {
       throw const SyncException(storageQuotaExceeded, statusCode: 403);
     }

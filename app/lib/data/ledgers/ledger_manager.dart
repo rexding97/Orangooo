@@ -1,4 +1,5 @@
 import 'dart:async';
+import 'dart:convert';
 
 import 'package:drift/drift.dart';
 import 'package:flutter/foundation.dart';
@@ -8,6 +9,8 @@ import 'package:uuid/uuid.dart';
 import '../../sync/sync_backend.dart';
 import '../../sync/thumbnail_upgrader.dart';
 import '../../sync/versions/drift_version_store.dart';
+import '../backup/handoff.dart';
+import '../backup/handoff_snapshot.dart';
 import '../database/app_database.dart';
 import '../database/ledger_lock.dart';
 import '../database/write_marks.dart';
@@ -20,6 +23,8 @@ import 'ledger_contracts.dart';
 import 'ledger_preferences.dart';
 import 'ledger_registry.dart';
 import 'ledger_storage.dart';
+
+part 'handoff_registration.dart';
 
 /// 账本库里的标记：转化已经切换成功，只差恢复可写。
 const String convertedMetaKey = 'convert_done';
@@ -171,6 +176,7 @@ class DriftLedgerManager extends ChangeNotifier implements LedgerManager {
   }
 
   void _upgradeThumbnails(LedgerRuntime r) {
+    if (_rows[r.localId]?.state == LedgerState.handoff.name) return;
     // 失败不影响记账，下次启动会再试。
     unawaited(
       ThumbnailUpgrader(
@@ -246,12 +252,16 @@ class DriftLedgerManager extends ChangeNotifier implements LedgerManager {
       ..addEntries([for (final r in rows) MapEntry(r.localId, r)]);
   }
 
+  void _notifyRows() {
+    if (!_disposed) notifyListeners();
+  }
+
   Future<void> _updateRow(String localId, LocalLedgersCompanion change) async {
     await (_registry.update(
       _registry.localLedgers,
     )..where((t) => t.localId.equals(localId))).write(change);
     await _loadRows();
-    if (!_disposed) notifyListeners();
+    _notifyRows();
   }
 
   // ---------------------------------------------------------------------------
@@ -287,6 +297,11 @@ class DriftLedgerManager extends ChangeNotifier implements LedgerManager {
     );
     try {
       if (await _finishConversion(db, row)) row = _row(localId);
+      if (row.state == LedgerState.handoff.name && await _handoffVerified(db)) {
+        // 已完成各自账本事务，仅登记未落盘。
+        await _updateRow(localId, const LocalLedgersCompanion(state: Value('ready')));
+        row = _row(localId);
+      }
       await _applyLock(db, row.state);
       final mediaStore = MediaStore(await storage.mediaParent(row.mediaRoot));
       final mode = await _readMode(db);
@@ -316,6 +331,7 @@ class DriftLedgerManager extends ChangeNotifier implements LedgerManager {
   }
 
   static const _readOnlyReasons = {
+    LedgerState.handoff: '这本账还在等待核对同步身份，暂时只读。',
     LedgerState.joining: '这本账还没传完，暂时不能修改。',
     LedgerState.converting: '这本账的转化还没完成，暂时不能修改。到这本账的设置里处理。',
     LedgerState.archived: '这本账只能查看，不能修改。',
@@ -456,6 +472,7 @@ class DriftLedgerManager extends ChangeNotifier implements LedgerManager {
     if (runtime == null || row == null || row.state == LedgerState.converting.name) return;
     final wanted =
         row.state != LedgerState.archived.name &&
+        !(row.state == LedgerState.handoff.name && row.mode == LedgerMode.p2p.name) &&
         (row.mode == LedgerMode.p2p.name || localId == _activeId || localId == _currentId);
     if (wanted == _running.containsKey(localId)) return;
     if (!wanted) return _stopBackend(localId);
@@ -575,8 +592,67 @@ class DriftLedgerManager extends ChangeNotifier implements LedgerManager {
       rethrow;
     }
     await _loadRows();
-    if (!_disposed) notifyListeners();
+    _notifyRows();
     return _toLedger(_row(localId));
+  });
+
+  /// 迁移文件全部写完才一次性登记。未登记的文件由启动时的清理流程接管。
+  Future<List<LocalLedger>> restoreLocalBatch({
+    required String digest,
+    required List<({String name, bool archived})> entries,
+    required Future<void> Function(int, AppDatabase, MediaStore, String) restore,
+  }) => _serial(() async {
+    final key = 'legacy-import:$digest';
+    final previous = await (_registry.select(_registry.registryMeta)
+          ..where((m) => m.key.equals(key))).getSingleOrNull();
+    if (previous != null && previous.value.split(',').any(_rows.containsKey)) {
+      throw StateError('这份文件已经导入过，请在账本列表中查看');
+    }
+    final pending = <PendingRemoval>[];
+    final rows = <LocalLedgerRow>[];
+    var sort = _rows.values.fold(0, (int max, row) => row.sort > max ? row.sort : max);
+    try {
+      for (final (index, entry) in entries.indexed) {
+        final id = const Uuid().v4().replaceAll('-', '');
+        final uuid = const Uuid().v4();
+        final files = PendingRemoval(localId: id, dbName: 'ledger_$id', mediaRoot: 'ledgers/$id');
+        await _registry.into(_registry.pendingRemovals).insert(files);
+        pending.add(files);
+        final db = AppDatabase(storage.openDatabase(files.dbName), deviceId: deviceId, localId: id);
+        try {
+          final media = MediaStore(await storage.mediaParent(files.mediaRoot));
+          await restore(index, db, media, uuid);
+        } finally {
+          await db.close();
+        }
+        rows.add(LocalLedgerRow(
+          localId: id, dbName: files.dbName, mediaRoot: files.mediaRoot,
+          name: entry.name, ledgerUuid: uuid, mode: LedgerMode.local.name,
+          state: (entry.archived ? LedgerState.archived : LedgerState.ready).name,
+          sort: ++sort, createdAt: DateTime.now().millisecondsSinceEpoch,
+        ));
+      }
+      await _registry.transaction(() async {
+        for (final row in rows) {
+          await _registry.into(_registry.localLedgers).insert(row);
+          await (_registry.delete(_registry.pendingRemovals)
+                ..where((p) => p.localId.equals(row.localId))).go();
+        }
+        await _registry.into(_registry.registryMeta).insertOnConflictUpdate(
+          RegistryMetaCompanion.insert(key: key, value: rows.map((r) => r.localId).join(',')),
+        );
+      });
+    } catch (_) {
+      for (final file in pending) {
+        await _removeFiles(file.localId, file.dbName, file.mediaRoot).catchError((_) {});
+      }
+      rethrow;
+    }
+    for (final row in rows) {
+      _rows[row.localId] = row;
+    }
+    if (!_disposed) notifyListeners();
+    return rows.map(_toLedger).toList();
   });
 
   Future<void> _writeNewLedger({
@@ -644,10 +720,23 @@ class DriftLedgerManager extends ChangeNotifier implements LedgerManager {
     await _refreshRow(localId);
   }
 
+  // 重启补登记和正常接管必须看到同一份完整的核验结果。
+  Future<bool> _handoffVerified(AppDatabase db) async {
+    final flags = await (db.select(db.syncMeta)
+          ..where((m) => m.key.isIn(['handoff_verified', 'handoff_pending'])))
+        .get();
+    return flags.length == 1 && flags.single.key == 'handoff_verified' && flags.single.value == '1';
+  }
+
   @override
   Future<void> setState(String localId, LedgerState state) async {
-    _row(localId);
+    final row = _row(localId);
     final db = _runtimes[localId]?.db;
+    if (row.state == LedgerState.handoff.name) {
+      if (db == null || state != LedgerState.ready || !await _handoffVerified(db)) {
+        throw StateError('请先完成交接核对');
+      }
+    }
     // 先锁再登记、先登记再解锁：中途失败时宁可多锁一会，也不能让只读的账本被改。
     if (db != null && state != LedgerState.ready) await _applyLock(db, state.name);
     await _updateRow(localId, LocalLedgersCompanion(state: Value(state.name)));
@@ -659,6 +748,7 @@ class DriftLedgerManager extends ChangeNotifier implements LedgerManager {
   @override
   Future<void> deleteLocal(String localId) => _serial(() async {
     final row = _row(localId);
+    if (row.state == LedgerState.handoff.name) throw StateError('请先完成交接核对');
     if (localId == _activeId || localId == _currentId) throw StateError('这本账正在使用，请先切换到别的账本');
     await _stopBackend(localId);
     // 先从登记里拿掉并记下要删的文件：删到一半被杀，下次启动接着删。
@@ -675,7 +765,7 @@ class DriftLedgerManager extends ChangeNotifier implements LedgerManager {
       )..where((t) => t.localId.equals(localId))).go();
     });
     await _loadRows();
-    if (!_disposed) notifyListeners();
+    _notifyRows();
     await _subscriptions.remove(localId)?.cancel();
     await _runtimes.remove(localId)?.db.close();
     try {

@@ -262,7 +262,7 @@ void main() {
         }));
         print("好了", "电话 13812345678");
       ''');
-      expect(r['printed'], '好了 电话 138****5678');
+      expect(r['printed'], '好了 电话 13812345678', reason: '遮挡在拼提示词时统一做');
       final report = r['report']! as Map;
       expect(report['will_import'], 2);
       expect((report['problems'] as Map).values.single, contains('第 3 行'));

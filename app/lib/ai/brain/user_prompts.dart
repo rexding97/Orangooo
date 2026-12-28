@@ -419,7 +419,7 @@ String buildAssistantPrompt(
         ? [observations.first, ...observations.skip(observations.length - 15)]
         : observations;
     for (final o in shown) {
-      b.write('${jsonEncode(fitObservation(_maskJson(mask, o), maxObservationBytes))}\n');
+      b.write('${jsonEncode(fitObservation('${o['action']}'.startsWith('import.') ? _maskAll(mask, o) : _maskJson(mask, o), maxObservationBytes))}\n');
     }
   }
   b.write('\n请按 system 要求输出下一个 JSON 对象。');
@@ -441,6 +441,27 @@ Map<String, dynamic> _maskJson(PrivacyMask mask, Map<dynamic, dynamic> json) => 
         ? mask.text(e.value as String)
         : _maskJsonValue(mask, e.value),
 };
+
+/// 账单文件的内容每一格都可能有号码和人名，连当作键的商户名一起遮。
+Map<String, dynamic> _maskAll(PrivacyMask mask, Map<dynamic, dynamic> json) {
+  dynamic value(dynamic v) => switch (v) {
+    String() => mask.text(v),
+    Map() => _maskAll(mask, v),
+    List() => [for (final e in v) value(e)],
+    _ => v,
+  };
+  final out = <String, dynamic>{};
+  for (final e in json.entries) {
+    final key = mask.text('${e.key}');
+    final next = value(e.value);
+    // 两个号码遮完可能一样，笔数要合起来。
+    out[key] = switch ((out[key], next)) {
+      (final num a, final num b) => a + b,
+      _ => next,
+    };
+  }
+  return out;
+}
 
 /// 查询结果太长时压到 [max] 字节以内：合计、排行原样保留，只精简账单明细——
 /// 先截短备注，再按金额从大到小留一部分，并标明明细不全。

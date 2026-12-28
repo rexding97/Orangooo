@@ -1,0 +1,13 @@
+<manifest xmlns:android="http://schemas.android.com/apk/res/android">
+    <!-- 仅旧包过渡版提供 v2 快照。每次调用还会核对 Binder UID、包名和应用证书。 -->
+    <application>
+        <provider
+            android:name=".HandoffProvider"
+            android:authorities="${applicationId}.handoff"
+            android:exported="true"
+            android:grantUriPermissions="false"/>
+    </application>
+    <queries>
+        <package android:name="cn.rexding.orangooo"/>
+    </queries>
+</manifest>

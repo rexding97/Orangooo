@@ -1,6 +1,6 @@
 import 'dart:io';
 
-import 'package:flutter/foundation.dart' show listEquals, setEquals;
+import 'package:flutter/foundation.dart' show listEquals;
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:path/path.dart' as p;
 
@@ -11,6 +11,7 @@ import '../data/database/tables.dart';
 import '../data/ledgers/ledger_providers.dart';
 import '../data/providers.dart';
 import '../data/repositories/attachment_repository.dart';
+import '../data/repositories/edit_conflict.dart';
 import '../data/repositories/models.dart';
 import '../data/repositories/refund_repository.dart';
 import 'ai_duplicate_checker.dart';
@@ -398,12 +399,22 @@ class BillReview {
 
   /// 把几条合成一笔：图片、标签、备注都并过去；一起选中的退款算作它已经退掉的钱。
   Future<ReviewEntry> merge(List<ReviewEntry> list, ({int cents, bool sum}) amount) async {
+    if (!canMerge(list) || !mergeAmounts(list).contains(amount)) throw StateError('草稿已变化，请重新选择');
     final bills = list.where((e) => !e.isRefund).toList();
     final kin = bills.isEmpty ? list : bills;
     final main = amount.sum
         ? kin.reduce((a, b) => b.draft.amountCents > a.draft.amountCents ? b : a)
         : kin.firstWhere((e) => e.draft.amountCents == amount.cents);
     final to = main.draft;
+    // 在跨任务复制图片、修改主项之前检查整组退款，不能部分计入再删掉来源。
+    if (bills.isNotEmpty) {
+      final refunded = list.fold<int>(0, (sum, e) => sum + (e.isRefund ? e.draft.amountCents : e.draft.refundedCents));
+      if (refunded > 0 && to.type != 'expense') throw StateError('退款只能合并到支出，请分开核对');
+      if (refunded > amount.cents) throw StateError('退款总额超过合并金额，请分开核对');
+      if (!amount.sum && bills.any((e) => e != main && e.draft.refundedCents > 0)) {
+        throw StateError('其他账单已有退款，请选择合计金额或分开核对');
+      }
+    }
     final others = [
       for (final e in list)
         if (e != main) e,
@@ -447,7 +458,7 @@ class BillReview {
           ..tagIds = [...to.tagIds, id]
           ..tagNames = [...to.tagNames, d.tagNames[i]];
       }
-      if (e.isRefund && to.type == 'expense' && to.refundedCents + d.amountCents <= to.amountCents) {
+      if (e.isRefund && to.type == 'expense') {
         to
           ..refundedCents += d.amountCents
           ..refundedAt ??= d.occurredAt;
@@ -498,7 +509,7 @@ class BillReview {
 
   /// 把 [ready] 的记下来，不记的丢掉，没处理好的留在待核对。
   /// 给了 [only] 就只处理这几条，其他的原样留着。
-  Future<ReviewSaved> save({Iterable<ReviewEntry>? only}) async {
+  Future<ReviewSaved> save({Iterable<ReviewEntry>? only, void Function()? checkPreview}) async {
     final all = entries;
     final go = readyIn(only);
     final going = {for (final e in go) e.draft};
@@ -525,6 +536,7 @@ class BillReview {
     final billRepo = _ref.read(billRepositoryProvider);
     final refundRepo = _ref.read(refundRepositoryProvider);
     await db.transaction(() async {
+      checkPreview?.call();
       final attachments = _ref.read(attachmentRepositoryProvider);
       for (final e in go) {
         if (e.isRefund) continue;
@@ -597,6 +609,7 @@ class BillReview {
         }
       }
       savedRows = await billRepo.deletionSnapshot(created.values, newRefunds);
+      checkPreview?.call();
     });
     // 并发确认同一批时，只有实际写入的一方能结束任务和恢复草稿。
     // 重放方不能清理第一次确认仍在使用的截图。
@@ -653,7 +666,7 @@ class BillReview {
       if (!unchanged()) throw const ReviewUndoConflict();
       await db.transaction(() async {
         final current = await billRepo.deletionSnapshot(created.values, newRefunds);
-        if (!setEquals(savedRows, current) || !unchanged()) throw const ReviewUndoConflict();
+        if (!sameContentSet(savedRows, current) || !unchanged()) throw const ReviewUndoConflict();
         for (final id in newRefunds) {
           await refundRepo.softDeleteRefund(id);
         }

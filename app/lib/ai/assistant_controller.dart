@@ -29,8 +29,10 @@ import 'assistant_bill_set.dart';
 import 'assistant_messages.dart';
 import 'import/import_file.dart';
 import 'import/import_file_picker.dart';
+import 'import/import_privacy.dart';
 import 'import/import_workspace.dart';
 import 'assistant_query_runner.dart';
+import 'brain/privacy_mask.dart';
 
 export 'assistant_messages.dart';
 
@@ -380,7 +382,7 @@ class AssistantController extends Notifier<List<AssistantMessage>> {
           'role': 'user',
           'content': m.fileName.isEmpty
               ? m.text
-              : '〔发来文件 ${m.fileId}：${m.fileName}${_files.containsKey(m.fileId) ? '' : '（已经不在了，要用得重新发）'}〕\n${m.text}',
+              : '〔发来文件 ${m.fileId}：${safeFileName(m.fileName)}${_files.containsKey(m.fileId) ? '' : '（已经不在了，要用得重新发）'}〕\n${m.text}',
         });
         continue;
       }
@@ -577,6 +579,9 @@ class AssistantController extends Notifier<List<AssistantMessage>> {
       });
       if (stale()) return;
     }
+    // 导入完了，之前的对话里仍会提到文件里的人。
+    final people = {for (final f in _files.values) ...f.people};
+    if (people.isNotEmpty) context = {...context, PrivacyMask.privatePeopleKey: people.toList()};
     final asked = <String>{};
     final printed = <String>{};
     var stuck = 0;
@@ -775,7 +780,7 @@ class AssistantController extends Notifier<List<AssistantMessage>> {
         final report = observations.lastIndexWhere((o) => o['data'] is Map && (o['data'] as Map).containsKey('report'));
         for (var i = 0; i < observations.length; i++) {
           if (observations[i]['data'] case final Map data when i < report) data.remove('report');
-          if (i < observations.length - 2) _dropBillDetails(observations[i]);
+          if (i < observations.length - 2) _dropBillDetails(observations[i], people);
         }
         reply.pendingHint = '正在整理结果…';
         continue;
@@ -803,7 +808,7 @@ class AssistantController extends Notifier<List<AssistantMessage>> {
     return {
       'action': action.name,
       'data': {
-        'code': code.length > 4000 ? '${code.substring(0, 4000)}…' : code,
+        'code': clipPrivate(code, 4000, file.people),
         ...await file.run(code),
       },
     };
@@ -831,12 +836,12 @@ class AssistantController extends Notifier<List<AssistantMessage>> {
     _touch();
   }
 
-  static void _dropBillDetails(Map<String, dynamic> observation) {
+  static void _dropBillDetails(Map<String, dynamic> observation, Set<String> people) {
     final data = observation['data'];
     if (data is! Map) return;
     if (observation['action'] == 'import.run') {
       final printed = data['printed'];
-      if (printed is String && printed.length > 600) data['printed'] = '${printed.substring(0, 600)}…（略）';
+      if (printed is String && printed.length > 600) data['printed'] = clipPrivate(printed, 600, people, suffix: '…（略）');
       return;
     }
     for (final holder in [data, ...(data['ranges'] as List? ?? const [])]) {

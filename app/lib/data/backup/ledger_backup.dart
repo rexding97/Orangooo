@@ -165,19 +165,26 @@ class LedgerBackupService {
   /// 会让备份里的账单和图片对不上。读文件、传网络都放在事务外面。
   Future<({List<SyncRecord> all, List<BackupImage> images})> read({bool includeImages = true}) =>
       db.transaction(() async {
-        final records = await _engine.exportAllRecords();
+        final records = RecordSchema.dropDangling(await _engine.exportAllRecords());
         return (
-          all: RecordSchema.dropDangling(records),
-          images: includeImages ? await images() : <BackupImage>[],
+          all: records,
+          images: includeImages ? await _images({
+            for (final r in records)
+              if (r.table == 'attachments' || r.table == 'categories') (r.table, r.uuid),
+          }) : <BackupImage>[],
         );
       });
 
   /// 这本账用到的全部图片（账单图片和自定义图标），同一张只列一次。
-  Future<List<BackupImage>> images() async {
+  Future<List<BackupImage>> images() => _images(null);
+
+  // 导出时按已过滤的记录编号取图，再按内容去重。已删目标的图可能仍被别的账单使用。
+  Future<List<BackupImage>> _images(Set<(String, String)>? included) async {
     final out = <String, BackupImage>{};
     final attachments =
         await (db.select(db.attachments)..where((a) => a.deletedAt.isNull())).get();
     for (final a in attachments) {
+      if (included != null && !included.contains(('attachments', a.uuid))) continue;
       final sha = a.sha256.trim().toLowerCase();
       if (!_shaPattern.hasMatch(sha)) continue;
       out.putIfAbsent(
@@ -194,6 +201,7 @@ class LedgerBackupService {
           ..where((c) => c.deletedAt.isNull() & c.iconType.equals('custom')))
         .get();
     for (final c in categories) {
+      if (included != null && !included.contains(('categories', c.uuid))) continue;
       final sha = p.basenameWithoutExtension(c.iconRef.trim()).toLowerCase();
       if (!_shaPattern.hasMatch(sha)) continue;
       final path = c.iconRef.contains('/') ? c.iconRef.trim() : 'media/icons/$sha.png';

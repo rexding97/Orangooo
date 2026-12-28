@@ -1,4 +1,5 @@
 import 'dart:async';
+import 'dart:io';
 
 import 'package:flutter/foundation.dart' show kProfileMode;
 import 'package:material_ui/material_ui.dart';
@@ -8,7 +9,9 @@ import 'app.dart';
 import 'core/services/app_info_service.dart';
 import 'core/services/app_news.dart';
 import 'core/widgets/svg_asset_cache.dart';
+import 'data/backup/handoff.dart';
 import 'data/ledgers/ledger_manager.dart';
+import 'features/settings/handoff_page.dart';
 import 'ledger_scope.dart';
 import 'p2p/p2p_node.dart';
 import 'startup_failed.dart';
@@ -20,6 +23,16 @@ import 'sync/sync_providers.dart';
 Future<void> main() async {
   WidgetsFlutterBinding.ensureInitialized();
   try {
+    if (Platform.isAndroid) {
+      const channel = HandoffChannel();
+      final source = await channel.isSource();
+      await channel.clearTemp();
+      // 旧包只有这个入口能启动正常账本。服务先唤醒进程时也不会越过冻结。
+      if (source) {
+        runApp(BridgeApp(startLedger: _start));
+        return;
+      }
+    }
     await _start();
   } catch (error, stack) {
     FlutterError.reportError(FlutterErrorDetails(exception: error, stack: stack, library: '启动'));

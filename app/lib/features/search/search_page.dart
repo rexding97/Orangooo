@@ -9,6 +9,7 @@ import '../../core/theme/app_tints.dart';
 import '../../core/utils/format.dart';
 import '../../core/utils/money.dart';
 import '../../core/widgets/candy_widgets.dart';
+import '../../core/widgets/load_failure.dart';
 import '../../data/database/app_database.dart';
 import '../../data/database/tables.dart';
 import '../../data/providers.dart';
@@ -133,8 +134,10 @@ class _SearchPageState extends ConsumerState<SearchPage> {
           : nextDay(_end!);
     }
     final resultAsync = ref.watch(allBillItemsProvider);
-    final categories =
-        ref.watch(categoriesProvider).value ?? const <Category>[];
+    final categoriesAsync = ref.watch(categoriesProvider);
+    final categories = categoriesAsync.value ?? const <Category>[];
+    final failed = resultAsync.hasError || categoriesAsync.hasError;
+    final ready = !failed && resultAsync.hasValue && categoriesAsync.hasValue;
     _find(resultAsync.value ?? const [], categories, start, end);
     final items = _found;
     final summary = _foundSummary;
@@ -277,7 +280,7 @@ class _SearchPageState extends ConsumerState<SearchPage> {
                 ],
               ),
             ),
-            Padding(
+            if (ready) Padding(
               padding: const EdgeInsets.fromLTRB(16, 4, 16, 8),
               child: Container(
                 padding: const EdgeInsets.symmetric(
@@ -294,7 +297,7 @@ class _SearchPageState extends ConsumerState<SearchPage> {
                   children: [
                     Expanded(
                       child: Text(
-                        resultAsync.hasValue ? '共 ${items.length} 笔' : '正在读账单…',
+                        '共 ${items.length} 笔',
                         key: const ValueKey('search-total-count'),
                         style: TextStyle(
                           fontSize: 11.5,
@@ -321,18 +324,15 @@ class _SearchPageState extends ConsumerState<SearchPage> {
               ),
             ),
             Expanded(
-              child: resultAsync.hasError
-                  ? Center(
-                      child: Padding(
-                        padding: const EdgeInsets.all(24),
-                        child: Text(
-                          '搜索失败：${resultAsync.error}',
-                          textAlign: TextAlign.center,
-                          style: TextStyle(fontSize: 12, color: c.text2),
-                        ),
-                      ),
+              child: failed
+                  ? LoadFailure(
+                      message: '账单或分类加载失败',
+                      onRetry: () {
+                        if (resultAsync.hasError) ref.invalidate(allBillItemsProvider);
+                        if (categoriesAsync.hasError) ref.invalidate(categoriesProvider);
+                      },
                     )
-                  : items.isEmpty && resultAsync.isLoading
+                  : !ready
                   ? Center(
                       child: SizedBox(
                         width: 26,

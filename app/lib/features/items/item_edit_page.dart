@@ -7,7 +7,9 @@ import '../../core/theme/app_colors.dart';
 import '../../core/theme/app_tints.dart';
 import '../../core/utils/money.dart';
 import '../../core/widgets/candy_widgets.dart';
+import '../../core/widgets/load_failure.dart';
 import '../../data/database/app_database.dart';
+import '../../data/repositories/edit_conflict.dart';
 import '../../data/providers.dart';
 import '../../data/database/tables.dart';
 import '../../data/repositories/item_repository.dart';
@@ -38,9 +40,11 @@ class _ItemEditPageState extends ConsumerState<ItemEditPage> {
   DateTime _purchasedAt = DateTime.now();
   DateTime? _expiryAt;
   String _trackingMode = 'count';
+  Item? _originalItem;
   List<Attachment> _originalAttachments = const [];
   List<DraftImage> _images = <DraftImage>[];
   bool _loading = false;
+  bool _loadFailed = false;
   bool _saving = false;
 
   bool get _isEdit => widget.editItemId != null;
@@ -48,16 +52,20 @@ class _ItemEditPageState extends ConsumerState<ItemEditPage> {
   @override
   void initState() {
     super.initState();
+    _loading = _isEdit;
     WidgetsBinding.instance.addPostFrameCallback((_) async {
       try {
         await seedDefaultItemTypes(ref.read(appDatabaseProvider));
       } catch (_) {}
-      if (_isEdit) await _load();
+      if (mounted && _isEdit) await _load();
     });
   }
 
   Future<void> _load() async {
-    setState(() => _loading = true);
+    setState(() {
+      _loading = true;
+      _loadFailed = false;
+    });
     try {
       final detail = await ref.read(itemRepositoryProvider).getItemDetail(widget.editItemId!);
       if (detail == null) {
@@ -83,11 +91,12 @@ class _ItemEditPageState extends ConsumerState<ItemEditPage> {
         _purchasedAt = item.purchasedAt;
         _expiryAt = item.expiryAt;
         _trackingMode = item.trackingMode;
+        _originalItem = item;
         _originalAttachments = detail.attachments;
         _images = [for (final a in detail.attachments) DraftImage.existing(a)];
       });
-    } catch (e) {
-      if (mounted) showAppSnack(context, '加载失败：$e');
+    } catch (_) {
+      _loadFailed = true;
     } finally {
       if (mounted) setState(() => _loading = false);
     }
@@ -108,6 +117,7 @@ class _ItemEditPageState extends ConsumerState<ItemEditPage> {
   }
 
   void _back() {
+    if (_saving) return;
     if (context.canPop()) {
       context.pop();
     } else {
@@ -137,7 +147,7 @@ class _ItemEditPageState extends ConsumerState<ItemEditPage> {
       '${d.year}-${d.month.toString().padLeft(2, '0')}-${d.day.toString().padLeft(2, '0')}';
 
   Future<void> _save() async {
-    if (_saving) return;
+    if (_saving || _loading || _loadFailed) return;
     final name = _nameCtrl.text.trim();
     if (name.isEmpty) {
       showAppSnack(context, '先填写物品名称');
@@ -158,6 +168,7 @@ class _ItemEditPageState extends ConsumerState<ItemEditPage> {
       showAppSnack(context, '请输入正确的目标成本');
       return;
     }
+    FocusScope.of(context).unfocus();
     setState(() => _saving = true);
     try {
       final repo = ref.read(itemRepositoryProvider);
@@ -170,11 +181,13 @@ class _ItemEditPageState extends ConsumerState<ItemEditPage> {
         drafts: _images,
         kind: 'item',
       );
+      if (!mounted) return;
       if (_isEdit) {
         final itemId = widget.editItemId!;
         await db.transaction(() async {
           await repo.updateItem(
             id: itemId,
+            expected: _originalItem!,
             typeId: _typeId,
             name: name,
             brand: _brandCtrl.text,
@@ -205,6 +218,7 @@ class _ItemEditPageState extends ConsumerState<ItemEditPage> {
         }
       } else {
         final ledger = await ref.read(ledgerRepositoryProvider).getDefaultLedger();
+        if (!mounted) return;
         final existing = ref.read(itemsProvider).value ?? const <ItemDetail>[];
         await db.transaction(() async {
           final itemId = await repo.createItem(
@@ -239,8 +253,10 @@ class _ItemEditPageState extends ConsumerState<ItemEditPage> {
         showAppSnack(context, '已添加物品「$name」');
         Navigator.of(context).pop(true);
       }
-    } catch (e) {
-      if (mounted) showAppSnack(context, '保存失败：$e');
+    } on EditConflict catch (e) {
+      if (mounted) showAppSnack(context, e.message);
+    } catch (_) {
+      if (mounted) showAppSnack(context, '保存失败，请检查图片和存储空间后重试');
     } finally {
       if (mounted) setState(() => _saving = false);
     }
@@ -337,7 +353,7 @@ class _ItemEditPageState extends ConsumerState<ItemEditPage> {
   Widget build(BuildContext context) {
     final c = context.colors;
     final types = ref.watch(itemTypesProvider).value ?? const <ItemType>[];
-    return Scaffold(
+    final page = Scaffold(
       backgroundColor: c.bg,
       body: SafeArea(
         child: Column(
@@ -365,14 +381,16 @@ class _ItemEditPageState extends ConsumerState<ItemEditPage> {
                       key: const ValueKey('item-save'),
                       label: _saving ? '保存中…' : '保存',
                       height: 30,
-                      onTap: _saving ? null : _save,
+                      onTap: _saving || _loading || _loadFailed ? null : _save,
                     ),
                   ],
                 ),
               ),
             ),
             Expanded(
-              child: _loading
+              child: _loadFailed
+                  ? LoadFailure(message: '物品加载失败', onRetry: _load)
+                  : _loading
                   ? Center(child: CircularProgressIndicator(strokeWidth: 2.5, color: c.primary))
                   : ListView(
                       padding: const EdgeInsets.fromLTRB(16, 6, 16, 28),
@@ -525,6 +543,10 @@ class _ItemEditPageState extends ConsumerState<ItemEditPage> {
           ],
         ),
       ),
+    );
+    return PopScope<Object?>(
+      canPop: !_saving,
+      child: AbsorbPointer(absorbing: _saving, child: page),
     );
   }
 

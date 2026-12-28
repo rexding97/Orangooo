@@ -6,8 +6,10 @@ import 'package:go_router/go_router.dart';
 import 'package:material_ui/material_ui.dart';
 
 import 'first_steps.dart';
+import '../../core/widgets/load_failure.dart';
 import '../../data/cloud_backup/cloud_backup_controller.dart';
 import '../../core/router/app_router.dart';
+import '../../core/services/app_info_service.dart';
 import '../../core/services/gallery_service.dart';
 import '../../core/services/image_picker_service.dart';
 import '../../core/services/screenshot_capture_service.dart';
@@ -29,6 +31,7 @@ import '../../data/ledgers/ledger_providers.dart';
 import '../../data/providers.dart';
 import '../../data/repositories/budget_repository.dart';
 import '../../data/repositories/bill_repository.dart';
+import '../../data/repositories/edit_conflict.dart';
 import '../../data/repositories/models.dart';
 import '../../data/repositories/savings_repository.dart';
 import '../../sync/member_label.dart';
@@ -176,7 +179,10 @@ class _HomePageState extends ConsumerState<HomePage>
   /// 不然会闪一下 ¥0.00 和转圈。换了账本就不留。
   AsyncValue<List<BillListItem>> _keepShown(BillRepository repo, AsyncValue<List<BillListItem>> bills) {
     final kept = identical(repo, _shownRepo) ? _shown : null;
-    if (kept != null && bills.isLoading && !bills.hasValue) return kept;
+    if (kept != null && kept.hasValue && !kept.hasError &&
+        bills.isLoading && !bills.hasValue && !bills.hasError) {
+      return kept;
+    }
     _shownRepo = repo;
     return _shown = bills;
   }
@@ -433,10 +439,13 @@ class _HomePageState extends ConsumerState<HomePage>
     final c = context.colors;
     final now = DateTime.now();
     final range = monthRange(_shownMonth);
-    final tags = ref.watch(tagsProvider).value ?? const <Tag>[];
+    final tagState = ref.watch(tagsProvider);
+    final tags = tagState.value ?? const <Tag>[];
     final layout = ref.watch(homeLayoutProvider);
     // 哪一排筛选不显示了，它选过的条件也不算数，免得少了账单又看不出原因。
-    final effectiveTagId = layout.shows(HomeBlock.tags) && tags.any((t) => t.id == _tagId) ? _tagId : null;
+    // 只有成功读取后才能判断已选标签是否被删除。
+    final keepTag = tagState.hasError || tagState.isLoading || tags.any((t) => t.id == _tagId);
+    final effectiveTagId = layout.shows(HomeBlock.tags) && keepTag ? _tagId : null;
     final byMember = layout.shows(HomeBlock.members);
     final arg = (
       start: range.$1,
@@ -444,13 +453,17 @@ class _HomePageState extends ConsumerState<HomePage>
       memberId: byMember ? _memberId : null,
       tagId: effectiveTagId,
     );
-    final billsAsync = _keepShown(ref.watch(billRepositoryProvider), ref.watch(monthBillsProvider(arg)));
+    final request = monthBillsProvider(arg);
+    final current = ref.watch(request);
+    final billsAsync = _keepShown(ref.watch(billRepositoryProvider), current);
+    final pending = !identical(billsAsync, current);
+    final ready = current.hasValue && !current.hasError;
     final members = ref.watch(membersProvider).value ?? const <Member>[];
     final categories =
         ref.watch(categoriesProvider).value ?? const <Category>[];
     final categoryById = {for (final cat in categories) cat.id: cat};
 
-    final baseItems = billsAsync.value ?? const <BillListItem>[];
+    final baseItems = billsAsync.hasError ? const <BillListItem>[] : billsAsync.value ?? const <BillListItem>[];
     final pendingItems = baseItems
         .where((it) => it.bill.reimburseStatus == ReimburseStatus.pending)
         .toList();
@@ -484,6 +497,16 @@ class _HomePageState extends ConsumerState<HomePage>
                     const SliverToBoxAdapter(
                       child: MovedLedgerBanner(padding: EdgeInsets.fromLTRB(16, 4, 16, 8)),
                     ),
+                    if ((ref.watch(legacyInstalledProvider).value ?? false) &&
+                        !(ref.watch(sharedPreferencesProvider).getBool('legacy_imported_v1') ?? false))
+                      SliverToBoxAdapter(
+                        child: ListTile(
+                          leading: const Icon(Icons.drive_file_move_outline),
+                          title: const Text('从旧版导入账本和图片'),
+                          trailing: const Icon(Icons.chevron_right_rounded),
+                          onTap: () => context.push(AppRoutes.legacyImport),
+                        ),
+                      ),
                     if (readOnly != null)
                       SliverToBoxAdapter(
                         child: Padding(
@@ -540,26 +563,45 @@ class _HomePageState extends ConsumerState<HomePage>
                     SliverToBoxAdapter(child: AiJobsStrip(onOpen: _openAiJob, onReview: _openPending)),
                     // 多选时概览和筛选照常显示（「已选 N 笔」条放到底部操作栏上），
                     // 避免列表上方内容高度突变、刚长按的那张卡片被顶出屏幕。
-                    if (!layout.shows(HomeBlock.summary))
+                    if (!layout.shows(HomeBlock.summary) || (!ready && !pending))
                       SliverToBoxAdapter(
                         child: Padding(
                           padding: const EdgeInsets.fromLTRB(16, 0, 16, 4),
                           child: _monthNav(),
                         ),
                       ),
+                    if (current.hasError)
+                      SliverToBoxAdapter(
+                        child: LoadFailure(
+                          message: '${_monthLabel(_shownMonth)}账单加载失败',
+                          onRetry: () => ref.invalidate(request),
+                        ),
+                      )
+                    else if (pending && !layout.shows(HomeBlock.summary))
+                      const SliverToBoxAdapter(child: Center(child: Text('更新中，暂时显示上次结果'))),
+                    if (ready && layout.shows(HomeBlock.summary) &&
+                        layout.stats.contains(HomeStat.budget) && ref.watch(budgetsProvider).hasError)
+                      SliverToBoxAdapter(
+                        child: LoadFailure(
+                          message: '预算加载失败',
+                          onRetry: () => ref.invalidate(budgetsProvider),
+                        ),
+                      ),
                     for (final (i, block) in layout.blocks.indexed)
                       switch (block) {
+                        HomeBlock.summary when !ready && !pending => const SliverToBoxAdapter(),
                         HomeBlock.summary => SliverToBoxAdapter(
                           child: Padding(
                             padding: EdgeInsets.only(top: i > 0 && layout.blocks[i - 1] != HomeBlock.bills ? 11 : 0),
                             child: _SummaryCard(
                               summary: summary,
+                              pending: pending,
                               monthLabel: _monthLabel(_shownMonth),
                               isCurrentMonth: _isCurrentMonth,
                               monthNav: _monthNav(),
                               jar: layout.jar,
                               stats: [
-                                for (final s in layout.stats)
+                                if (!pending) for (final s in layout.stats)
                                   (s.label, _statText(s, summary, items, pendingReimburseTotal, filtered: items != baseItems || arg.memberId != null || arg.tagId != null)),
                               ],
                             ),
@@ -568,16 +610,25 @@ class _HomePageState extends ConsumerState<HomePage>
                         HomeBlock.members => SliverToBoxAdapter(
                           child: Padding(
                             padding: EdgeInsets.only(top: _filterGap(layout, i)),
-                            child: _memberFilters(context, members, items.length, pendingReimburseTotal),
+                            child: _memberFilters(context, members, ready ? items.length : null, ready ? pendingReimburseTotal : 0),
                           ),
                         ),
                         HomeBlock.tags => SliverToBoxAdapter(
                           child: Padding(
                             padding: EdgeInsets.only(top: _filterGap(layout, i)),
-                            child: _tagFilters(context, tags, effectiveTagId),
+                            child: tagState.hasError
+                                ? LoadFailure(
+                                    message: '标签筛选加载失败',
+                                    onRetry: () => ref.invalidate(tagsProvider),
+                                  )
+                                : _tagFilters(context, tags, effectiveTagId),
                           ),
                         ),
-                        HomeBlock.bills => _billsSliver(context, billsAsync, items, rows, categoryById, layout, readOnly),
+                        HomeBlock.bills when current.hasError => const SliverToBoxAdapter(),
+                        HomeBlock.bills => SliverIgnorePointer(
+                          ignoring: pending,
+                          sliver: _billsSliver(context, billsAsync, items, rows, categoryById, layout, readOnly),
+                        ),
                       },
                     const SliverToBoxAdapter(child: SizedBox(height: 18)),
                   ],
@@ -586,7 +637,7 @@ class _HomePageState extends ConsumerState<HomePage>
             ],
           ),
         ),
-        bottomNavigationBar: _selecting
+        bottomNavigationBar: _selecting && ready
             ? _buildBatchBar(context, items)
             : _HomeBottomBar(
                 onAdd: readOnly == null ? _startAiImport : null,
@@ -1168,6 +1219,14 @@ class _HomePageState extends ConsumerState<HomePage>
   Future<void> _batchDelete() async {
     final ids = _requireSelection();
     if (ids.isEmpty) return;
+    final Set<Object> shown;
+    try {
+      shown = await ref.read(billRepositoryProvider).getDeletionPreview(ids);
+    } catch (_) {
+      if (mounted) showAppSnack(context, '读取账单失败，请重试');
+      return;
+    }
+    if (!mounted) return;
     final ok = await showDialog<bool>(
       context: context,
       builder: (ctx) {
@@ -1212,15 +1271,28 @@ class _HomePageState extends ConsumerState<HomePage>
     if (ok != true || !mounted) return;
     try {
       final repo = ref.read(billRepositoryProvider);
-      await repo.batchDeleteBills(ids);
+      final deleted = await repo.batchDeleteBills(ids, expected: shown);
       if (!mounted) return;
       _exitSelection();
+      if (deleted.isEmpty) {
+        showAppSnack(context, '这些账单已被删除');
+        return;
+      }
       showAppSnack(
         context,
-        '已删除 ${ids.length} 笔账单',
+        '已删除 ${deleted.length} 笔账单',
         actionLabel: '撤销',
-        onAction: () => repo.restoreBills(ids),
+        onAction: () async {
+          try {
+            final n = await repo.restoreDeletions(deleted);
+            if (mounted && n < deleted.length) showAppSnack(context, '已恢复 $n 笔，其他账单有变化，未恢复');
+          } catch (_) {
+            if (mounted) showAppSnack(context, '撤销失败，请检查账单');
+          }
+        },
       );
+    } on EditConflict {
+      if (mounted) showAppSnack(context, '账单、标签、退款或图片已有变化，请重新确认');
     } catch (e) {
       if (mounted) showAppSnack(context, '批量删除失败：$e');
     }
@@ -1236,21 +1308,6 @@ class _HomePageState extends ConsumerState<HomePage>
     String? readOnly,
   ) {
     final c = context.colors;
-    if (billsAsync.hasError) {
-      return SliverFillRemaining(
-        hasScrollBody: false,
-        child: Center(
-          child: Padding(
-            padding: const EdgeInsets.all(24),
-            child: Text(
-              '账单加载失败：${billsAsync.error}',
-              textAlign: TextAlign.center,
-              style: TextStyle(color: c.text2, fontSize: 12),
-            ),
-          ),
-        ),
-      );
-    }
     if (items.isEmpty && billsAsync.isLoading) {
       return SliverFillRemaining(
         hasScrollBody: false,
@@ -1378,7 +1435,9 @@ class _HomePageState extends ConsumerState<HomePage>
         return _money((summary.expenseNetCents / days).round());
       case HomeStat.budget:
         // 只看某个人、某个标签时，和总预算对不上。
-        final budget = (ref.watch(budgetsProvider).value ?? const <Budget>[])
+        final budgets = ref.watch(budgetsProvider);
+        if (budgets.hasError || !budgets.hasValue) return '—';
+        final budget = budgets.requireValue
             .where((b) => b.categoryId == null && budgetPeriodFrom(b.period) == BudgetPeriod.monthly)
             .firstOrNull;
         if (budget == null) return '没设预算';
@@ -1499,7 +1558,7 @@ class _HomePageState extends ConsumerState<HomePage>
     );
   }
 
-  Widget _memberFilters(BuildContext context, List<Member> members, int count, int pendingReimburseTotal) {
+  Widget _memberFilters(BuildContext context, List<Member> members, int? count, int pendingReimburseTotal) {
     final c = context.colors;
     final myMemberUuid = ref.watch(ledgerIdentityProvider).memberUuid;
     return SizedBox(
@@ -1546,7 +1605,7 @@ class _HomePageState extends ConsumerState<HomePage>
               Padding(
                 padding: const EdgeInsets.only(left: 6, right: 16),
                 child: Text(
-                  '共 $count 笔 · ${_isCurrentMonth ? '本月' : _monthLabel(_shownMonth)}',
+                  count == null ? '' : '共 $count 笔 · ${_isCurrentMonth ? '本月' : _monthLabel(_shownMonth)}',
                   style: TextStyle(
                     fontSize: 10,
                     fontWeight: FontWeight.w700,
@@ -1847,6 +1906,7 @@ class _DecoCircle extends StatelessWidget {
 class _SummaryCard extends StatelessWidget {
   const _SummaryCard({
     required this.summary,
+    required this.pending,
     required this.monthLabel,
     required this.isCurrentMonth,
     required this.monthNav,
@@ -1855,6 +1915,7 @@ class _SummaryCard extends StatelessWidget {
   });
 
   final MonthSummary summary;
+  final bool pending;
   final String monthLabel;
   final bool isCurrentMonth;
   final Widget monthNav;
@@ -1911,7 +1972,7 @@ class _SummaryCard extends StatelessWidget {
               monthNav,
               const SizedBox(height: 2),
               Text(
-                '${isCurrentMonth ? '本月' : monthLabel}支出（已扣退款/报销）',
+                pending ? '支出更新中，暂时显示上次结果' : '${isCurrentMonth ? '本月' : monthLabel}支出（已扣退款/报销）',
                 style: TextStyle(
                   fontSize: 11,
                   fontWeight: FontWeight.w700,

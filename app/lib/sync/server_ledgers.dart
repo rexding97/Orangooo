@@ -106,7 +106,7 @@ class ServerLedgers {
     for (final ledger in manager.ledgers) {
       if (ledger.ledgerUuid == ledgerUuid &&
           ledger.mode == LedgerMode.server &&
-          ledger.state == LedgerState.ready) {
+          (ledger.state == LedgerState.ready || ledger.state == LedgerState.handoff)) {
         return ledger;
       }
     }

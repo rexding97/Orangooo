@@ -1,5 +1,7 @@
 // 主页 UX 回归：窄屏 + 大字号不溢出；多选不跳动、返回键先退出多选。
+import 'dart:async';
 import 'dart:io';
+import 'package:chengtuan_ledger/core/theme/home_layout.dart';
 
 import 'package:drift/native.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
@@ -22,6 +24,8 @@ import 'package:chengtuan_ledger/data/repositories/member_repository.dart';
 import 'package:chengtuan_ledger/data/repositories/refund_repository.dart';
 import 'package:chengtuan_ledger/data/repositories/tag_repository.dart';
 import 'package:chengtuan_ledger/data/seed/seed_data.dart';
+
+import 'package:chengtuan_ledger/features/home/home_page.dart';
 
 import 'test_fonts.dart';
 
@@ -54,6 +58,9 @@ Future<ProviderContainer> _pump(
   bool empty = false,
   bool lots = false,
   bool jobs = false,
+  bool Function()? monthFails,
+  bool Function()? budgetFails,
+  Stream<List<Tag>> Function()? tagsStream,
 }) async {
   tester.view.physicalSize = Size(width * 2, 800 * 2);
   tester.view.devicePixelRatio = 2.0;
@@ -111,6 +118,15 @@ Future<ProviderContainer> _pump(
       sharedPreferencesProvider.overrideWithValue(prefs),
       appDatabaseProvider.overrideWithValue(db),
       mediaStoreProvider.overrideWithValue(store),
+      if (monthFails != null)
+        monthBillsProvider.overrideWith((_, arg) => monthFails()
+            ? Stream.error(StateError('模拟月账单故障'))
+            : Stream.value([])),
+      if (budgetFails != null)
+        budgetsProvider.overrideWith((_) => budgetFails()
+            ? Stream.error(StateError('模拟预算故障'))
+            : Stream.value([])),
+      if (tagsStream != null) tagsProvider.overrideWith((_) => tagsStream()),
       if (jobs) aiJobsProvider.overrideWith(_FakeJobs.new),
     ],
   );
@@ -150,6 +166,64 @@ void main() {
     await SvgAssetCache.preload();
   });
 
+  testWidgets('首页预算读取失败时不误报没设预算，恢复后才显示', (tester) async {
+    var broken = true;
+    final container = await _pump(tester, width: 390, empty: true, budgetFails: () => broken);
+    await tester.runAsync(() => container.read(homeLayoutProvider.notifier)
+        .setLayout(const HomeLayout(stats: [HomeStat.budget])));
+    await _settle(tester);
+    expect(find.text('没设预算'), findsNothing);
+    expect(find.text('预算加载失败'), findsOneWidget);
+    broken = false;
+    await tester.tap(find.text('重试'));
+    await _settle(tester);
+    expect(find.text('没设预算'), findsOneWidget);
+    await tester.pumpWidget(const SizedBox());
+  });
+
+  testWidgets('首页选中标签后读取中断不扩大到全部账单', (tester) async {
+    final stream = StreamController<List<Tag>>();
+    addTearDown(stream.close);
+    List<Tag>? restored;
+    final container = await _pump(tester, width: 390, lots: true,
+        tagsStream: () => restored == null ? stream.stream : Stream.value(restored));
+    final tags = await tester.runAsync(() => TagRepository(container.read(appDatabaseProvider)).getTags());
+    final tag = tags!.singleWhere((t) => t.name == '很长的标签名字0');
+    stream.add([tag]);
+    await _settle(tester);
+    String expense() => tester.widget<Text>(find.byKey(const ValueKey('home-expense'))).data!;
+    final total = expense();
+    final pill = find.byKey(ValueKey('tag-filter-${tag.id}'));
+    await tester.ensureVisible(pill);
+    await tester.tap(pill);
+    await _settle(tester);
+    final selected = expense();
+    expect(selected, isNot(total));
+    stream.addError(StateError('模拟筛选故障'));
+    await _settle(tester);
+    expect(expense(), selected);
+    expect(find.text('标签筛选加载失败'), findsOneWidget);
+    restored = [tag];
+    await tester.tap(find.text('重试'));
+    await _settle(tester);
+    expect(pill, findsOneWidget);
+    expect(expense(), selected);
+    await tester.pumpWidget(const SizedBox());
+  });
+
+  testWidgets('首页月账单读取失败时隐藏金额，重试后真实空账单显示零', (tester) async {
+    var broken = true;
+    await _pump(tester, width: 390, empty: true, monthFails: () => broken);
+    final expense = find.byKey(const ValueKey('home-expense'));
+    expect(expense, findsNothing);
+    expect(find.textContaining('模拟月账单故障'), findsNothing);
+    broken = false;
+    await tester.tap(find.text('重试'));
+    await _settle(tester);
+    expect(tester.widget<Text>(expense).data, '¥0.00');
+    await tester.pumpWidget(const SizedBox());
+  });
+
   testWidgets('切月份时不闪空白和转圈：新的读好之前留着原来的', (tester) async {
     await _pump(tester, width: 390);
     String expense() => tester.widget<Text>(find.byKey(const ValueKey('home-expense'))).data!;
@@ -159,9 +233,11 @@ void main() {
     await tester.pump();
     expect(find.byType(CircularProgressIndicator), findsNothing);
     expect(expense(), before);
+    expect(find.textContaining('上次结果'), findsOneWidget);
     await tester.runAsync(() => Future<void>.delayed(const Duration(milliseconds: 60)));
     await _settle(tester);
     expect(expense(), isNot(before));
+    expect(find.textContaining('上次结果'), findsNothing);
     await tester.pumpWidget(const SizedBox());
     await tester.pump(const Duration(seconds: 1));
   });

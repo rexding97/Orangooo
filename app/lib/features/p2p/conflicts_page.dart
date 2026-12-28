@@ -29,16 +29,19 @@ class _ConflictsPageState extends ConsumerState<ConflictsPage> {
   @override
   void initState() {
     super.initState();
-    final service = ref.read(p2pLedgerServiceProvider);
-    if (service == null) return;
-    _fresh = {for (final e in service.conflicts) if (e.state == ConflictState.fresh) e.id};
-    if (_fresh.isEmpty) return;
-    WidgetsBinding.instance.addPostFrameCallback(
-      (_) => unawaited(service.markConflictsSeen().catchError((_) {})),
-    );
+    WidgetsBinding.instance.addPostFrameCallback((_) async {
+      if (!mounted) return;
+      final service = ref.read(conflictSourceProvider);
+      await service.ready;
+      if (!mounted) return;
+      final fresh = {for (final e in service.conflicts) if (e.state == ConflictState.fresh) e.id};
+      if (fresh.isEmpty) return;
+      setState(() => _fresh = fresh);
+      unawaited(service.markConflictsSeen().catchError((_) {}));
+    });
   }
 
-  Future<void> _restore(P2pLedgerService service, ConflictEntry entry) async {
+  Future<void> _restore(ConflictSource service, ConflictEntry entry) async {
     final ok = await confirmAction(
       context,
       title: entry.keptDeleted ? '恢复这条记录？' : '改用这一版？',
@@ -69,10 +72,7 @@ class _ConflictsPageState extends ConsumerState<ConflictsPage> {
 
   @override
   Widget build(BuildContext context) {
-    final service = ref.watch(p2pLedgerServiceProvider);
-    if (service == null) {
-      return const LedgerPageShell(title: '冲突记录', children: [NotP2pBlock()]);
-    }
+    final service = ref.watch(conflictSourceProvider);
     final names = _names();
     return ListenableBuilder(
       listenable: service,
@@ -85,11 +85,11 @@ class _ConflictsPageState extends ConsumerState<ConflictsPage> {
                   StatusBlock(
                     icon: Icons.task_alt_rounded,
                     title: '没有冲突',
-                    text: '两人同时改同一条记录时，较晚的一版生效，另一版会留在这里，可以找回。',
+                    text: '两边都改过同一条记录时，较晚的一版生效，另一版会留在这里，可以找回。',
                   ),
                 ]
               : [
-                  const BodyText('两人同时改了同一条，较晚的一版已生效。被盖掉的在这里，需要时可以换回来。'),
+                  const BodyText('两边都改过同一条，较晚的一版已生效。被盖掉的在这里，需要时可以换回来。'),
                   const SizedBox(height: 12),
                   for (final entry in conflicts) ...[
                     _ConflictCard(

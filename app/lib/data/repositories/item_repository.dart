@@ -5,6 +5,7 @@ import '../../core/utils/dates.dart';
 import '../database/app_database.dart';
 import '../database/tables.dart';
 import '../database/write_marks.dart';
+import 'edit_conflict.dart';
 import 'stream_utils.dart';
 
 /// 物品类型的确定性 uuid 命名空间（和账户同一个命名空间，前缀不同）：
@@ -414,6 +415,7 @@ class ItemRepository {
   /// 返回调整记录的 id；库存和花费都不用调整时为空。
   Future<int?> updateItem({
     required int id,
+    Item? expected,
     int? typeId,
     required String name,
     String brand = '',
@@ -440,6 +442,7 @@ class ItemRepository {
       final current = await (db.select(db.items)
             ..where((i) => i.id.equals(id) & i.deletedAt.isNull()))
           .getSingleOrNull();
+      if (expected != null && !sameContent(current, expected)) throw const EditConflict('物品');
       if (current == null) throw StateError('物品不存在或已删除');
       await (db.update(db.items)..where((i) => i.id.equals(id))).write(
         ItemsCompanion(

@@ -7,6 +7,7 @@ import '../../core/theme/app_colors.dart';
 import '../../core/theme/app_tints.dart';
 import '../../core/utils/money.dart';
 import '../../core/widgets/candy_widgets.dart';
+import '../../core/widgets/load_failure.dart';
 import '../../data/database/app_database.dart';
 import '../../data/providers.dart';
 import '../../data/repositories/item_repository.dart';
@@ -261,6 +262,7 @@ class _ItemDetailPageState extends ConsumerState<ItemDetailPage> {
       backgroundColor: c.bg,
       body: SafeArea(
         child: StreamBuilder<ItemDetail?>(
+          key: ValueKey(widget.itemId),
           stream: repo.watchItemDetail(widget.itemId),
           builder: (context, snap) {
             final detail = snap.data;
@@ -278,7 +280,9 @@ class _ItemDetailPageState extends ConsumerState<ItemDetailPage> {
                   ),
                   Expanded(
                     child: Center(
-                      child: snap.connectionState == ConnectionState.waiting
+                      child: snap.hasError
+                          ? LoadFailure(message: '物品详情加载失败', onRetry: () => setState(() {}))
+                          : snap.connectionState == ConnectionState.waiting
                           ? SizedBox(width: 24, height: 24, child: CircularProgressIndicator(strokeWidth: 2.5, color: c.primary))
                           : Text('物品不存在或已删除', style: TextStyle(fontSize: 13, color: c.text2)),
                     ),

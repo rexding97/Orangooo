@@ -53,6 +53,107 @@ void main() {
 
   final refused = throwsA(isA<AgentActionException>());
 
+  test('删除清单不能恢复另一个账本中编号和版本相同的账单', () async {
+    final original = (await bills.batchDeleteBills([await add()])).single;
+    final other = AppDatabase(NativeDatabase.memory(), deviceId: 'second');
+    addTearDown(other.close);
+    await seedIfNeeded(other, now: at);
+    final repo = BillRepository(other);
+    final id = await repo.createBill(ledgerId: (await other.select(other.ledgers).getSingle()).id,
+        type: BillType.expense, amountCents: 200, occurredAt: at);
+    final own = (await repo.batchDeleteBills([id])).single;
+    expect((own.billId, own.rev), (original.billId, original.rev));
+    expect(await repo.restoreDeletions([BillDeletion.fromJson(original.toJson())]), 0);
+    expect(await repo.getBill(id), isNull);
+    expect(await repo.restoreDeletions([own]), 1);
+  });
+
+  test('账单删除后不能用旧的图片撤销恢复孤立附件', () async {
+    final id = await add();
+    final images = AttachmentRepository(db);
+    final image = await images.addAttachment(ownerType: AttachmentOwnerType.bill, ownerId: id,
+        sha256: 'demo', originalPath: 'a', thumbPath: 'b');
+    await images.removeAttachment(image);
+    await bills.softDeleteBill(id);
+    await images.restoreAttachment(image);
+    expect(await images.getAttachments(AttachmentOwnerType.bill, id), isEmpty);
+  });
+
+  test('助手确认删除退款前新增图片，过期预览不能连图一起删除', () async {
+    final billId = await add();
+    final id = await refunds.addRefund(billId: billId, amountCents: 200, occurredAt: at);
+    final plan = await prepare('refund.delete', {'refund_id': id});
+    final images = AttachmentRepository(db);
+    await images.addAttachment(ownerType: AttachmentOwnerType.refund, ownerId: id,
+        sha256: 'demo', originalPath: 'a', thumbPath: 'b');
+    await expectLater(agent.execute(plan), refused);
+    expect(await refunds.getRefunds(billId), hasLength(1));
+    expect(await images.getAttachments(AttachmentOwnerType.refund, id), hasLength(1));
+  });
+
+  test('退款删除确认前又收到一笔退款，预览净额已变，保留两笔退款', () async {
+    final bill = await add();
+    final id = await refunds.addRefund(billId: bill, amountCents: 200, occurredAt: at);
+    final plan = await prepare('refund.delete', {'refund_id': id});
+    await refunds.addRefund(billId: bill, amountCents: 300, occurredAt: at);
+    await expectLater(agent.execute(plan), refused);
+    expect((await bills.getBillDetail(bill))!.netAmountCents, 9500);
+  });
+
+  test('账单修订号相同但内容已变，助手不能覆盖新备注', () async {
+    final id = await add();
+    final plan = await prepare('bill.update', {'bill_id': id, 'patch': {'title': '早餐'}});
+    await db.customStatement("UPDATE bills SET note = '另一台设备', device_id = 'peer' WHERE id = ?", [id]);
+    await expectLater(agent.execute(plan), refused);
+    expect((await bills.getBill(id))!.note, '另一台设备');
+  });
+
+  test('退款修订号相同但内容已变，助手不能覆盖新备注', () async {
+    final id = await refunds.addRefund(billId: await add(), amountCents: 500, occurredAt: at);
+    final plan = await prepare('refund.update', {'refund_id': id, 'amount_cents': 300});
+    await db.customStatement("UPDATE refunds SET reason = '团子改过' WHERE id = ?", [id]);
+    await expectLater(agent.execute(plan), refused);
+    expect((await db.select(db.refunds).getSingle()).reason, '团子改过');
+  });
+
+  test('批量撤销跳过修订号未变但备注被改的账单，其他账单正常恢复', () async {
+    final ids = [await add(), await add()];
+    await TagRepository(db).createTag(ledgerId: ledger, name: '团子');
+    final undo = await run('bill.batch_update', {
+      'bill_ids': ids, 'patch': {'add_tags': ['团子']},
+    });
+    await db.customStatement("UPDATE bills SET note = '另一台设备' WHERE id = ?", [ids.first]);
+    await agent.undo(undo);
+    final changed = (await bills.getBillDetail(ids.first))!;
+    expect(changed.bill.note, '另一台设备');
+    expect(changed.tags.single.name, '团子');
+    expect((await bills.getBillDetail(ids.last))!.tags, isEmpty);
+  });
+
+  test('旧批量日志缺少写后内容时跳过，不能覆盖相同修订号的后写备注', () async {
+    final id = await add();
+    await TagRepository(db).createTag(ledgerId: ledger, name: '团子');
+    final undo = await run('bill.batch_update', {
+      'bill_ids': [id], 'patch': {'add_tags': ['团子']},
+    });
+    final old = (undo['bills'] as List).single as Map;
+    old.remove('changes');
+    old.remove('uuid');
+    await db.customStatement("UPDATE bills SET note = '新备注' WHERE id = ?", [id]);
+    await expectLater(agent.undo(undo), throwsA(isA<AgentActionException>()
+        .having((e) => e.message, 'message', contains('旧版记录'))));
+    expect((await bills.getBill(id))!.note, '新备注');
+  });
+
+  test('报销预览后同版本报销备注改变，确认不能覆盖', () async {
+    final id = await add();
+    await bills.updateReimbursement(billId: id, status: ReimburseStatus.done, reimbursedCents: 100);
+    final plan = await prepare('reimburse.update', {'bill_id': id, 'status': 'none'});
+    await db.customStatement("UPDATE bills SET reimburse_note = '团子改过' WHERE id = ?", [id]);
+    await expectLater(agent.execute(plan), refused);
+    expect((await bills.getBill(id))!.reimburseNote, '团子改过');
+  });
+
   test('两次操作改不同字段能分别撤销，后补的备注保留；同一字段后来改过就拒绝', () async {
     final id = await add();
     final first = await patch(id, {'title': '橙子的午饭'});
@@ -547,6 +648,22 @@ void main() {
       files = AttachmentRepository(db);
       bill = await add();
       ids = [for (final n in ['a', 'b', 'c']) await addImage(n)];
+    });
+
+    test('助手撤销图片删除时不能复活后来独立删除的图片', () async {
+      final undo = await adjust(delete: [1]);
+      await files.restoreAttachment(ids.first);
+      await files.removeAttachment(ids.first);
+      await expectLater(agent.undo(undo), refused);
+      expect(await order(), ids.skip(1));
+    });
+
+    test('撤销图片删除只接受对应版本，账单未删除也不能复活旧图片', () async {
+      final first = await files.removeAttachment(ids.first);
+      expect(await files.restoreAttachment(ids.first, expectedRev: first), isTrue);
+      final next = await files.removeAttachment(ids.first);
+      expect(await files.restoreAttachment(ids.first, expectedRev: first), isFalse);
+      expect(await files.restoreAttachment(ids.first, expectedRev: next), isTrue);
     });
 
     test('之后又加图、又删图：原顺序照样恢复，新加的排后面', () async {

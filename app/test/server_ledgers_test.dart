@@ -492,7 +492,7 @@ void main() {
       );
       await tapKey(tester, 'remote-trip');
       await tapKey(tester, 'remote-remove');
-      expect(find.textContaining('不能恢复'), findsOneWidget);
+      expect(find.textContaining('保留 14 天'), findsOneWidget);
       await tapKey(tester, 'confirm-cancel');
       expect(server.calls, isEmpty);
       await tapKey(tester, 'remote-trip');

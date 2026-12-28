@@ -7,6 +7,7 @@ import '../../core/theme/app_colors.dart';
 import '../../core/theme/app_tints.dart';
 import '../../core/utils/tag_style.dart';
 import '../../core/widgets/candy_widgets.dart';
+import '../../core/widgets/load_failure.dart';
 import '../../data/database/app_database.dart';
 import '../../data/providers.dart';
 import '../bills/bill_collection_view.dart';
@@ -38,7 +39,7 @@ class TagDetailPage extends ConsumerWidget {
         break;
       }
     }
-    if (tag == null) {
+    if (tag == null || tagsAsync.hasError) {
       return Scaffold(
         backgroundColor: c.bg,
         body: SafeArea(
@@ -59,7 +60,12 @@ class TagDetailPage extends ConsumerWidget {
               ),
               Expanded(
                 child: Center(
-                  child: tagsAsync.value == null
+                  child: tagsAsync.hasError
+                      ? LoadFailure(
+                          message: '标签加载失败',
+                          onRetry: () => ref.invalidate(tagsProvider),
+                        )
+                      : tagsAsync.value == null
                       // 直接打开详情时标签列表还在加载，先别误报「不存在」。
                       ? SizedBox(
                           width: 24,

@@ -756,11 +756,11 @@ class _CloudBackupPageState extends ConsumerState<CloudBackupPage> {
               key: ValueKey('cloud-ledger-${l.uuid}'),
               contentPadding: EdgeInsets.zero,
               title: Text(
-                l.name,
+                l.infoUnavailable ? '账本信息不完整（${l.uuid}）' : l.name,
                 style: TextStyle(fontSize: 14, fontWeight: FontWeight.w800, color: c.text),
               ),
               subtitle: Text(
-                '${l.bills} 笔 · ${l.images} 张图 · ${_when(l.backedUpAt)}',
+                l.infoUnavailable ? '点此从历史备份恢复' : '${l.bills} 笔 · ${l.images} 张图 · ${_when(l.backedUpAt)}',
                 style: TextStyle(fontSize: 12, color: c.text2),
               ),
               trailing: Icon(Icons.chevron_right_rounded, color: c.text2),

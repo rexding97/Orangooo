@@ -1,4 +1,5 @@
 import 'package:drift/drift.dart';
+import 'package:uuid/uuid.dart';
 
 import '../../data/database/app_database.dart';
 import '../../data/database/write_marks.dart';
@@ -73,6 +74,25 @@ class LedgerSwitch {
         );
         await _clearLogin();
       });
+
+  /// 换新版后不再接回原来的同步：换一个账本编号当作单独的一本，
+  /// 以后还能从服务器重新下载，或扫码加入原来那本，两份互不影响。
+  Future<void> releaseHandoff({required Iterable<String> oldOwners}) => db.transaction(() async {
+    await toLocal(oldOwners: oldOwners);
+    await _clearP2p();
+    await db.applyingRemote(() async {
+      await db.customStatement("DELETE FROM sync_outbox WHERE table_name = 'ledgers'");
+      await db.customStatement(
+        'UPDATE ledgers SET uuid = ?, updated_at = ?, rev = rev + 1 WHERE deleted_at IS NULL',
+        [const Uuid().v4(), DateTime.now().millisecondsSinceEpoch ~/ 1000],
+      );
+    });
+    for (final key in const ['server_url', 'server_epoch', 'p2p_root_device', 'handoff_device_id', 'handoff_rebased', 'handoff_pending']) {
+      await engine.metaDelete(key);
+    }
+    // 切换和登记在两个库里：登记前被杀，下次打开看到这个标记就会补上。
+    await engine.metaSet('handoff_verified', '1');
+  });
 
   /// 本机这份换成和服务器上刚核对过的一样。行的本地编号不变，
   /// 所以只改账本和「我」两行的 uuid，引用它们的账单自动跟着变。

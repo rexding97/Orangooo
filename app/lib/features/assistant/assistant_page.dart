@@ -455,7 +455,7 @@ class _AssistantPageState extends ConsumerState<AssistantPage> {
           chip(t, Icons.edit_note_rounded, fill: true),
         const SizedBox(height: 10),
         Text(
-          '查账时，和问题相关的账单（金额、分类、标题、备注，已去掉手机号、卡号、详细地址）会发给 AI 用来回答。',
+          '查账时，和问题相关的账单（金额、分类、标题、备注，会按规则遮挡手机号、卡号和详细地址，可能有遗漏）会发给 AI 用来回答。',
           textAlign: TextAlign.center,
           style: TextStyle(fontSize: 10, color: c.text2, height: 1.5),
         ),

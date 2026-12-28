@@ -24,12 +24,41 @@ void main() {
       if (f.path.endsWith('.tmp')) f.path,
   ];
 
+  test('重启后空文件、截断的缩略图需要补图，重新导入后恢复', () async {
+    final saved = await store.importBytes(image, extension: '.png');
+    final path = saved.thumbPath;
+    final file = store.thumbFile(path);
+    final good = file.readAsBytesSync();
+    for (final length in [0, 12, good.length - 1]) {
+      file.writeAsBytesSync(good.sublist(0, length));
+      final after = MediaStore(tmp);
+      expect(await after.missingThumbs([path]), {path}, reason: '剩余 $length 字节');
+      await after.importBytes(image, extension: '.png');
+      expect(await after.missingThumbs([path]), isEmpty);
+      expect(digest(after.originalFile(saved.originalPath)), saved.sha256);
+    }
+  });
+
+  test('大于文件头探测范围的 JPEG 从尾部核对结束标记', () async {
+    await store.ensureDirectories();
+    const path = 'media/thumbs/long.jpg';
+    final file = store.thumbFile(path);
+    // 仅构造 SOF 尺寸段和 EOI 标记，模拟大缩略图的首尾读取。
+    final header = [0xff, 0xd8, 0xff, 0xc0, 0, 11, 8, 3, 32, 2, 208, 1, 1, 17, 0];
+    final body = [...header, ...List.filled(65536, 0)];
+    await file.writeAsBytes([...body, 0xff, 0xd9]);
+    expect(await store.isThumbOutdated(file), isFalse);
+    await file.writeAsBytes([...body, 0xff]);
+    expect(await MediaStore(tmp).missingThumbs([path]), {path});
+  });
+
   test('同步重新检查曾经核对过的缩略图，消失后恢复旧规格仍需补图', () async {
     await store.ensureDirectories();
     const path = 'media/thumbs/test.jpg';
     final file = store.thumbFile(path);
-    // 虚构的 720 和 256 像素 PNG 文件头。
-    List<int> header(int width) => [137, 80, 78, 71, ...List.filled(12, 0), 0, 0, width >> 8, width & 255, 0, 0, 1, 0];
+    // 虚构的 720 和 256 像素 PNG 首尾标记。
+    List<int> header(int width) => [137, 80, 78, 71, ...List.filled(12, 0), 0, 0, width >> 8, width & 255, 0, 0, 1, 0,
+      0x49, 0x45, 0x4E, 0x44, 0xAE, 0x42, 0x60, 0x82];
     file.writeAsBytesSync(header(720));
     expect(await store.missingThumbs([path]), isEmpty);
     file.deleteSync();

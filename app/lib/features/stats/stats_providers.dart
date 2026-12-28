@@ -41,6 +41,11 @@ _RangeQuery _rangeOf(StatsQuery q, StatsPeriod p) => (
       accountId: q.accountId,
     );
 
+/// 只重新订阅失败的时间段，保留筛选条件。
+void retryStatsPeriod(WidgetRef ref, StatsQuery query, StatsPeriod period) {
+  ref.invalidate(_statsBillsProvider(_rangeOf(query, period)));
+}
+
 /// 当前周期的账单（分类下钻列表也用它，保证和统计数字一致）。
 final statsPeriodBillsProvider = Provider.autoDispose
     .family<AsyncValue<List<BillListItem>>, StatsQuery>(
@@ -59,15 +64,15 @@ final statsSnapshotProvider =
     return AsyncValue.error(current.error!, current.stackTrace ?? StackTrace.current);
   }
   final cur = current.value;
-  final prev = previous.value;
-  // 上期还没到时先等一下，避免对比文案闪一下「多 ¥全部」。
-  if (cur == null || (prev == null && !previous.hasError)) {
+  // 本期可用就先显示，环比单独区分加载、失败和真实空列表。
+  if (cur == null) {
     return const AsyncValue.loading();
   }
   return AsyncValue.data(
     computeStatsSnapshot(
       current: cur,
-      previous: prev ?? const <BillListItem>[],
+      previous: previous.hasError ? null : previous.value,
+      previousFailed: previous.hasError && !previous.isLoading,
       period: q.period,
       categories: categories,
       members: members,

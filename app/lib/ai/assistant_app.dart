@@ -410,7 +410,10 @@ class AssistantApp {
     final manager = ref.read(ledgerManagerProvider);
     final status = ref.read(syncBackendProvider).status;
     final p2p = ref.read(p2pLedgerServiceProvider);
-    final names = p2p == null || p2p.conflicts.isEmpty ? const <String, String>{} : await namesByUuid();
+    final source = ref.read(conflictSourceProvider);
+    await source.ready;
+    final conflicts = source.conflicts;
+    final names = conflicts.isEmpty ? const <String, String>{} : await namesByUuid();
     return {
       'ledgers': [
         for (final l in manager.ledgers)
@@ -427,7 +430,7 @@ class AssistantApp {
         'waiting_to_sync': status.pendingCount,
         if ((status.message ?? '').isNotEmpty) 'reason': status.message,
       },
-      if (p2p != null) ...{
+      if (p2p != null)
         'devices': [
           for (final d in p2p.devices)
             {
@@ -435,8 +438,9 @@ class AssistantApp {
               if (d.isSelf) 'this_phone': true else ...{'online': d.online, 'last_sync': _time(d.lastSyncAt)},
             },
         ],
+      if (conflicts.isNotEmpty || p2p != null)
         'conflicts': [
-          for (final c in p2p.conflicts.take(20))
+          for (final c in conflicts.take(20))
             {
               'id': c.id,
               'what': conflictTitle(c),
@@ -450,8 +454,7 @@ class AssistantApp {
               ],
             },
         ],
-        if (p2p.conflicts.length > 20) 'conflicts_more': p2p.conflicts.length - 20,
-      },
+      if (conflicts.length > 20) 'conflicts_more': conflicts.length - 20,
       'how': assistantStepHow['sync'],
     };
   }

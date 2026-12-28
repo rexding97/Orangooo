@@ -20,6 +20,147 @@ flutter test --no-pub --concurrency=1 --reporter expanded scenarios
 | [restart_test.dart](restart_test.dart) | L01 打开失败后继续切换账本并重开。S06 回放旧草稿，分别测试默认选择和手动重新勾选。 |
 | [scale_test.dart](scale_test.dart) | P01 单图打开与索引查询对照。P02 单笔待推送记录生成与清理。只输出中位数，无固定耗时门槛。 |
 
+## Android 跨包迁移
+
+### 同机交接与恢复
+
+在 app 目录运行以下检查。服务端演练只在本机启动临时 ledgerd，使用虚构数据。直连用例使用回环网络和模拟的设备存储及发现服务。
+
+```sh
+flutter test --no-pub --concurrency=1 test/handoff_snapshot_test.dart test/handoff_registration_test.dart test/sync_handoff_test.dart test/handoff_rescue_test.dart
+flutter test --no-pub --concurrency=1 test/p2p/e2e_test.dart --plain-name 同机交接
+LEDGER_HANDOFF_E2E=1 flutter test --no-pub test/sync_e2e_real_server_test.dart --plain-name 本地交接演练
+(cd android && ./gradlew :app:testDebugUnitTest --offline)
+(cd ../server && go test -race -count=1 ./...)
+```
+
+| 路径 | 核对项目 |
+| --- | --- |
+| [原生交接记录](../android/app/src/test/kotlin/cn/rexding/tuantuan/HandoffJournalTest.kt)与[登记](../test/handoff_registration_test.dart) | 取消与提交竞争、传输截断、第二本磁盘不足、同编号、回执丢失再启动。只登记一次，保留归档和原偏好。核验标记为 0 或仍有待核验标记时，冷启动也不可解锁。 |
+| [快照](../test/handoff_snapshot_test.dart) | 对照软删除、自增高水位、队列、旧草稿路径、历史助手操作及图片。替换目标内容但保留总额仍须检出。缺少唯一原图时阻止接管，远端引用待核对。 |
+| [服务器核对](../test/sync_handoff_test.dart)与[写入保护](../../server/handoff_test.go) | 拒绝账号、账本、成员和进度不一致。同一条两边都改时较新的生效，本机落败内容进入冲突记录。重复预算和周期账单只留一条。服务器代号变化须确认后从头核对。真实本地服务中旧端离线退 234 分、另记带图 567 分，对端新增 333 分。两边结果应为 766、567、333 分，退款一笔，队列清空，原图可读。 |
+| [旧版副本](../test/handoff_rescue_test.dart) | 移交后逐本导出，含归档账本。恢复成新账本后支出为 12.34 元，原图可读。取消或写入失败时清理临时文件，交接状态和旧账本不变。 |
+| [直连重配](../test/p2p/e2e_test.dart) | 校验原成员、新副本身份、双方离线账单及后续互传，服务器账务请求为零。 |
+
+在隔离设备用 v0.6.8 记虚构支出 12.34 元。关 Wi-Fi、开飞行模式，按[迁移说明](../../docs/backup-restore.md#从旧版导入)安装两包并准备交接。验证预览、旧端取消、新端刷新、重新准备和强停。确认接管后重启两端，新端仍只有一笔、旧端只能显示移交状态。另在真机验证带图多账本、空间边界和实际配对。数据库测试无法覆盖 Android 跨应用调用和系统回收。
+
+### 旧格式和风险对照
+
+在 app 目录运行 `flutter test --no-pub --concurrency=1 scenarios/migration_handoff_test.dart`。这组[交接实验](migration_handoff_test.dart)用临时 SQLite 库和模拟服务区分本机复制、登录和重新同步。H01、H06 走旧格式迁移文件。H02 至 H05 只模拟同构单账本的数据复制，跨包验收另见上节。
+
+| 场景 | 检查结果的含义 |
+| --- | --- |
+| H01、H06 | 本地原图齐全时无取图请求。移除一张图后，对比服务器断网和直连对端离线、在线。旧文件导入后核对账本编号、退款、删除记录和同步进度。 |
+| H02 | 复制后断网重启，检查退款净额与待发删除。登录其他账号不得上传，登录原账号后验证增量拉取、对端新成员、原图按需下载。 |
+| H03、H04 | 风险对照。模拟服务端从备份恢复，观察首次推送与从零拉取的先后。再用同刻修改验证换设备编号可能改变冲突结果。这两项通过表示复现了原路径的风险，新路径另跑上节核对测试。 |
+| H05 | 模拟旧端推送已落库但回执丢失。换设备重试后核对服务端序号、删除、退款条数、净额和队列。 |
+
+在 app 目录运行 `flutter test --no-pub --concurrency=1 test/legacy_import_test.dart test/ledger_migration_test.dart test/migration_page_test.dart test/app_news_test.dart`。检查[迁移文件导入](../test/legacy_import_test.dart)中第二本写入失败后的清理与重试、重启后重复提交、重名、归档、退款净额和附件内容，以及文件被替换和错误来源。
+
+另用隔离 Android 设备安装旧版和两份相同新证书、版本号递增的正式构建。用虚构账单按[从旧版导入](../../docs/backup-restore.md#从旧版导入)分别测试新版未启动和已打开时的交接，确认导入前不改变当前账本。重开并核对金额、原图和归档，再覆盖升级新包。缺签名配置、错误包名、错误版本号和旧证书均应阻止正式包通过校验。测试时不要卸载实际用户的旧包。
+
+## 隐私、注销与备份保留
+
+从仓库根目录运行。全部使用虚构文字、临时库和测试目录，无需模型密钥或线上账号。
+
+```sh
+(cd app && flutter test --no-pub --concurrency=1 test/privacy_prompt_test.dart test/privacy_mask_test.dart test/account_security_page_test.dart)
+(cd server && go test -race -count=1 -run '^Test(PrivacyRetention|BlobDeletion|BackupCommand)' .)
+python3 -B tools/test_rotate_ledger_backups.py
+```
+
+| 用例 | 故障与通过条件 |
+| --- | --- |
+| [模型最终输入](../test/privacy_prompt_test.dart) | 给个人号码和姓名插入换行、全角空格或分组。检查明文不会传给模型，商品编号、相邻金额、行号保留，标签不跨图生效。 |
+| [注销任务](../../server/privacy_retention_test.go) | 让任务登记失败，检查账号和原图仍在。阻塞文件删除，再模拟重启、重新上传、其他账本引用、跨版本恢复。独享残图不进入新备份，恢复后不从旧目录带回，共用图片保留。只读目录测试可能因管理员权限跳过，非空目录故障仍会执行。 |
+| [备份命令](../../server/restore_test.go) | 用相对路径备份到同级目录，拒绝本目录、上下级目录及指向其中的链接。 |
+| [轮换](../../tools/test_rotate_ledger_backups.py) | 模拟连续失败、损坏或过期的副本、空原图、迁移记录缺失、切换和删除中断。校验失败保留原入口，成功后才清理到期快照和上次未删完的目录。 |
+
+## 备份、恢复和旧客户端重连
+
+从仓库根目录依次执行。需要 Go 工具链，竞态检测需要支持 cgo。最后一条命令临时构建本地 ledgerd，只运行恢复用例，使用随机回环端口和虚构账号。
+
+```sh
+(cd server && go vet ./... && go test -race -count=1 ./...)
+(cd app && flutter test --no-pub --concurrency=1 test/ledger_backup_test.dart test/cloud_backup_test.dart test/thumbnail_upgrade_test.dart test/assistant_pending_test.dart test/agent_undo_test.dart test/save_atomic_test.dart)
+(cd app && LEDGER_RESTORE_E2E=1 flutter test --no-pub test/sync_e2e_real_server_test.dart --plain-name 本地恢复演练)
+```
+
+| 用例 | 注入故障与通过条件 |
+| --- | --- |
+| [服务端快照](../../server/restore_test.go) | 将备份源指向缺库目录、零字节库或无关库，检查不会创建空备份。复用备份目录、删除图片、破坏库结构、让代号更新或最后一次切换失败。检查原账号、代号、原图、新旧缩略图和 SQLite 辅助文件。模拟 v8 迁移后源库仍是 v8。有未完成标记时禁止创建空库。 |
+| [本机 HTTP](../test/sync_e2e_real_server_test.dart) | 备份后退 300 分、另记带图车票。停服恢复，两个旧客户端重连，再用空客户端验证净额 700、1201 分，三端代号更新、待推送归零且两份原图摘要匹配。 |
+| [模拟网盘](../test/cloud_backup_test.dart) | 损坏或移除单本信息，仍能找到健康账本和历史快照。删除目标后，检查导出和备份中的独占图与共享图。 |
+| [缩略图升级](../test/thumbnail_upgrade_test.dart) | 上传前截断一张缩略图，检查服务器原文件、其他图上传和待办，修复后重试。 |
+| [草稿](../test/assistant_pending_test.dart) · [撤销](../test/agent_undo_test.dart) · [转账](../test/save_atomic_test.dart) | 确认前改变可记集合、合并不适用的退款、旧日志撤销同修订号后写内容、编辑与复制转账。检查保存范围、原记录、报表和导出类型。 |
+
+## 编辑、确认与撤销时的数据一致性
+
+在 app 目录依次运行。每条命令结束后再启动下一条，避免多个 Flutter 进程同时更新本机构建目录。
+
+```sh
+flutter test --no-pub --concurrency=1 test/save_atomic_test.dart test/bill_ux_test.dart test/agent_undo_test.dart test/assistant_parity_test.dart test/batch_edit_test.dart test/attachment_order_test.dart test/assistant_bill_set_test.dart test/ledger_scope_widget_test.dart test/ledger_read_only_test.dart test/ledger_manager_test.dart
+flutter test --no-pub --concurrency=1 scenarios/shared_data_test.dart scenarios/agent_consistency_test.dart scenarios/operations_test.dart scenarios/collection_switch_test.dart scenarios/capture_undo_test.dart scenarios/continuity_test.dart scenarios/kill_test.dart
+```
+
+| 故障入口 | 注入时机与判据 |
+| --- | --- |
+| [编辑页与首页](../test/save_atomic_test.dart) | 输入后补货，或只改变原行、标签、图片。检查原行、库存流水、关联行和待同步队列，冲突时保留输入。删除确认前加退款，10 元账单仍有 7 元净额。再测恢复后重新删除，旧撤销应失效。 |
+| [账单详情](../test/bill_ux_test.dart) | 备注弹窗与退款删除弹窗打开后改动数据库，确认旧输入和新数据都在。正常保存、删除、图片撤销作对照。 |
+| [助手确认与撤销](../test/agent_undo_test.dart) | 保持修订号不变，修改备注、报销或退款。预览后新增退款或图片。批量撤销只恢复未冲突的账单。把删除清单传给编号与修订号相同的另一内存库，确认拒绝恢复。 |
+| [双端同步](shared_data_test.dart) | A 预览删除，B 新增 300 分退款并同步，A 确认应被拒。再次同步，两端均保留原账单和退款。 |
+
+直接写入测试库用于控制修订号，双端场景使用独立数据库和模拟同步服务。进程中断场景只终止由测试启动的子进程。
+
+## 中断与恢复
+
+在 app 目录执行。强杀场景只终止测试创建的子进程。SQLite 空间限制仅作用于临时库。
+
+```sh
+flutter test --no-pub --reporter expanded --concurrency=1 scenarios/capture_fault_test.dart scenarios/capture_undo_test.dart scenarios/sync_test.dart scenarios/backup_test.dart scenarios/recovery_test.dart scenarios/restart_test.dart scenarios/resume_test.dart scenarios/kill_test.dart
+flutter test --no-pub --reporter expanded test/idempotent_entry_test.dart test/media_integrity_test.dart test/read_failure_test.dart test/draft_unsaved_test.dart test/thumbnail_upgrade_test.dart test/ai_pending_review_test.dart test/image_repair_test.dart test/sync_v7_test.dart
+```
+
+| 检查入口 | 注入与复核 |
+| --- | --- |
+| [进程中断](kill_test.dart)、[空间不足](recovery_test.dart) | 在指定事务阶段终止测试子进程并重开磁盘账本，检查退款、批量操作和升级。用 SQLite 页数上限模拟写满，验证账单、同步队列一起回滚并可再次写入。 |
+| [草稿图片](../test/idempotent_entry_test.dart)、[核对表单](../test/read_failure_test.dart) | 并发追加不同图片，核对编号和重启后的文件内容。第二张图缺失时核对旧图和清单，检查重试。构造未完成复制目录及半截临时清单，验证重启只读已提交版本。 |
+| [缩略图检查](../test/media_integrity_test.dart) | 模拟空文件、截断的 PNG 和大于 64 KiB 的 JPEG 尾标记缺失，核对补图结果和原图摘要。 |
+| [升级与上传](../test/thumbnail_upgrade_test.dart) | 在图片更新后阻断待上传清单写入，解除故障后重新运行升级，核对模拟服务端收到 720 像素宽图片。上传时再加入第二张图，检查下一轮可续传。 |
+
+## 写入失败与重试
+
+[保存与回滚测试](../test/save_atomic_test.dart)纳入默认 Flutter 测试。使用独立内存库、虚构账单和演示图片。在 app 目录定向运行以下检查。
+
+```sh
+flutter test --no-pub test/save_atomic_test.dart test/budget_savings_test.dart test/over_review_test.dart test/ai_config_actions_test.dart test/read_failure_test.dart scenarios/shared_data_test.dart scenarios/accounting_test.dart scenarios/operations_test.dart scenarios/collection_switch_test.dart
+```
+
+| 注入条件 | 验收结果 |
+| --- | --- |
+| 同一目标余额 100 元，两次并发取 60 元 | 只成功一笔，剩 40 元，版本只增加一次。弹窗打开后余额变化时可按新限额修改再提交。 |
+| [G01 两台设备离线取款](shared_data_test.dart) | 各端本地余额都够用时允许分别取款。合并后保留全部流水，实际余额为负时提示核对。[透支回归](../test/over_review_test.dart)另检查界面、助手和纠正流程。 |
+| SQLite 触发器中止附件插入、目标更新、流水插入或软删除 | 失败后核对旧记录、输入与附件。移除触发器后直接重试，核对金额、记录数和关联对象。 |
+| 保存物品时延迟账本读取 | 连点保存与返回只写一次。事务开始前卸载旧页面并换用另一套容器，延迟结束后两库都没有新增物品。 |
+| 账单提交后来源通知或原图处理回调抛错 | 账单仅一笔，页面退出，提示已保存及后续处理异常。 |
+
+## 界面读取失败专项
+
+[界面读取回归](../test/experience_review_test.dart)已纳入默认 Flutter 测试。可在 app 目录执行 `flutter test --no-pub test/experience_review_test.dart`。UX01、UX05 检查切月、快速返回、慢查询和上期对比，UX02–04 检查存钱、周期及物品列表。每项都有正常与故障对照，验证读取失败时的提示和重试结果。另测周期规则从成功到失败再恢复的连续变化。
+
+| 回归入口 | 故障注入与验收 |
+| --- | --- |
+| [跨页面故障回归](../test/read_failure_test.dart) | 模拟列表、详情和汇总读取失败，重试成功后才显示空状态。延迟年度预算，确认月度结果已隐藏。 |
+| [编辑与记账](../test/read_failure_test.dart) | 让原记录连续读取失败，确认无法提交空表单。分别中断四类选项，另在输入标题后中断标签流，确认重试后标题保留。 |
+| [首页](../test/home_ux_test.dart) | 月账单失败时隐藏汇总并允许重试。切月等待时标明上次结果。预算读取失败时不显示「没设预算」，标签流中断和重试后保持原筛选金额。 |
+| [账户与标签范围](../test/collection_switch_test.dart) | 在账户页延迟新范围账单，检查更新提示、隐藏支出和旧卡片不可点击。更换账户后立即清除旧卡片。 |
+
+在 `app` 目录复跑两轮界面检查。
+
+```sh
+flutter test --no-pub test/experience_review_test.dart test/read_failure_test.dart test/home_ux_test.dart test/collection_switch_test.dart
+```
+
 ## 第四轮新增场景
 
 | 文件 | 场景与检查目标 |
@@ -55,7 +196,7 @@ P09 在 `app/android/` 执行 `./gradlew :app:testDebugUnitTest --tests "*Screen
 
 在 app 目录运行 `flutter test --no-pub --concurrency=1 --reporter expanded scenarios/lookup_test.dart`。耗时用于同机比较，断言核对数据和查询次数。
 
-- [P05](lookup_test.dart) 写入 1000 份合成图片头，记录首次扫描及随后五次的中位数。删除其中三份，核对缺失路径，写回后再查应为空。未经过远端传输和图片解码。
+- [P05](lookup_test.dart) 计时前生成一张完整的 720 × 720 PNG 并写入 1000 份，记录首次扫描及随后五次的中位数。删除其中三份，核对缺失路径，写回后再查应为空。未经过远端传输和图片解码。
 - [P06](lookup_test.dart) 给同一分类和成员生成 1000 条同金额候选，核对时间顺序、名称、119 条强匹配以及最多三次查询。该次数只适用于这组数据。
 
 ## 第五轮新增场景

@@ -1,4 +1,5 @@
 import 'dart:io';
+import 'dart:ui' as ui;
 
 import 'package:chengtuan_ledger/ai/ai_duplicate_checker.dart';
 import 'package:chengtuan_ledger/data/database/app_database.dart';
@@ -27,6 +28,7 @@ class _Counter extends QueryInterceptor {
 }
 
 void main() {
+  TestWidgetsFlutterBinding.ensureInitialized();
   test('P05 冷查、热查和已核对的缩略图消失后重新补齐', () async {
     final dir = await Directory.systemTemp.createTemp('thumb_scan');
     addTearDown(() => dir.delete(recursive: true));
@@ -47,25 +49,18 @@ void main() {
       SELECT 'a-'||i,'bill',?,printf('%064x',i),'media/originals/'||i||'.jpg','media/thumbs/'||i||'.jpg',0,1000,1000 FROM nums""",
       [id],
     );
-    // 只测 PNG 文件头中的宽高，避免把解码耗时算入扫描。
-    final header = [
-      137,
-      80,
-      78,
-      71,
-      ...List.filled(12, 0),
-      0,
-      0,
-      2,
-      208,
-      0,
-      0,
-      2,
-      208,
-    ];
+    // 计时前生成一次完整 PNG，冷查和复原使用同一份可解码图片。
+    final recorder = ui.PictureRecorder();
+    ui.Canvas(recorder).drawColor(const ui.Color(0xffee8833), ui.BlendMode.src);
+    final picture = recorder.endRecording();
+    final image = await picture.toImage(720, 720);
+    final data = (await image.toByteData(format: ui.ImageByteFormat.png))!;
+    final png = data.buffer.asUint8List(data.offsetInBytes, data.lengthInBytes);
+    image.dispose();
+    picture.dispose();
     File thumb(int i) => phone.store.thumbFile('media/thumbs/$i.jpg');
     for (var i = 1; i <= n; i++) {
-      thumb(i).writeAsBytesSync(header);
+      thumb(i).writeAsBytesSync(png);
     }
     final times = <int>[];
     for (var i = 0; i < 6; i++) {
@@ -88,7 +83,7 @@ void main() {
       ]),
     );
     for (final task in missing) {
-      await engine.saveBlobBytes(task, Uint8List.fromList(header));
+      await engine.saveBlobBytes(task, png);
     }
     expect(await engine.missingBlobDownloads(), isEmpty);
   });

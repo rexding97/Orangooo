@@ -290,13 +290,23 @@ class LedgerMoved {
   final String byDeviceName;
 }
 
+/// 这本账的冲突记录：两边都改过时没有生效的那一版。
+abstract interface class ConflictSource implements Listenable {
+  /// 第一次读完库之后完成；在这之前 [conflicts] 是空的。
+  Future<void> get ready;
+  List<ConflictEntry> get conflicts;
+
+  /// 用输掉的那一版作为一次新修改写回；原记录已删除时会恢复它。
+  Future<void> restoreConflict(int id);
+  Future<void> markConflictsSeen();
+}
+
 /// 当前直连账本的设备、冲突和诊断。
-abstract interface class P2pLedgerService implements Listenable {
+abstract interface class P2pLedgerService implements ConflictSource {
   /// 非空时界面要提示用户去服务器上继续。
   LedgerMoved? get moved;
 
   List<PeerDevice> get devices;
-  List<ConflictEntry> get conflicts;
   List<ConnectAttempt> get attempts;
 
   Future<PairingSession> invite(InviteAs who);
@@ -304,10 +314,6 @@ abstract interface class P2pLedgerService implements Listenable {
   /// 移除后对方无法再同步，但它已有的数据删不掉。
   Future<void> removeDevice(String deviceId);
   Future<void> renameThisDevice(String name);
-
-  /// 用输掉的那一版作为一次新修改写回；原记录已删除时会恢复它。
-  Future<void> restoreConflict(int id);
-  Future<void> markConflictsSeen();
 }
 
 @immutable

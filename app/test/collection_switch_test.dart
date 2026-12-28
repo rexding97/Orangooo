@@ -79,6 +79,9 @@ void main() {
     await tester.tap(find.byKey(const ValueKey('collection-range-all')));
     await tester.pump();
     expect(old, findsOneWidget);
+    expect(find.text('更新中…'), findsOneWidget);
+    expect(find.byKey(const ValueKey('collection-expense')), findsNothing);
+    expect(old.hitTestable(), findsNothing);
     selected.value = second;
     await tester.pump();
     expect(old, findsNothing);

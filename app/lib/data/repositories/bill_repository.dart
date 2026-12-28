@@ -4,6 +4,7 @@ import 'package:uuid/uuid.dart';
 import '../../core/utils/money.dart';
 import '../database/app_database.dart';
 import '../database/tables.dart';
+import 'edit_conflict.dart';
 import 'models.dart';
 import 'stream_utils.dart';
 
@@ -24,6 +25,7 @@ class BillAmountLimitError extends StateError {
 class BillDeletion {
   const BillDeletion({
     required this.billId,
+    this.billUuid,
     required this.rev,
     this.refunds = const {},
     this.attachments = const {},
@@ -37,6 +39,7 @@ class BillDeletion {
         };
     return BillDeletion(
       billId: (json['bill_id'] as num).toInt(),
+      billUuid: json['bill_uuid'] as String?,
       rev: (json['rev'] as num).toInt(),
       refunds: revs('refunds'),
       attachments: revs('attachments'),
@@ -45,6 +48,7 @@ class BillDeletion {
   }
 
   final int billId;
+  final String? billUuid;
   final int rev;
   final Map<int, int> refunds;
   final Map<int, int> attachments;
@@ -54,6 +58,7 @@ class BillDeletion {
     Map<String, int> revs(Map<int, int> map) => {for (final e in map.entries) '${e.key}': e.value};
     return {
       'bill_id': billId,
+      if (billUuid != null) 'bill_uuid': billUuid,
       'rev': rev,
       'refunds': revs(refunds),
       'attachments': revs(attachments),
@@ -163,6 +168,18 @@ class BillRepository {
           ..where((a) => a.id.equals(accountId)))
         .getSingleOrNull();
     return row?.name ?? '';
+  }
+
+  /// 与页面打开时对照。同步可能带来相同修订号的不同内容，标签也可独立变化。
+  /// 在调用方保存整笔账的事务内检查，早于金额和报销的任何调整。
+  Future<void> checkEditSource(BillDetail original) async {
+    final id = original.bill.id;
+    if (!sameContent(await getBill(id), original.bill)) throw const EditConflict('账单');
+    final tags = (await _tagsByBill([id]))[id] ?? const <Tag>[];
+    final ids = original.tags.map((t) => t.id).toSet();
+    if (tags.length != ids.length || tags.any((t) => !ids.contains(t.id))) {
+      throw const EditConflict('账单标签');
+    }
   }
 
   Future<void> updateBill({
@@ -325,8 +342,8 @@ class BillRepository {
     }
   }
 
-  /// 只留本次撤销会删除的行。关联的新增、移除或改动也算冲突。
-  /// 在保存事务结束前读取一次，撤销事务内再读取一次。Drift 行按字段比较。
+  /// 只留本次会删除的行。确认删除和撤销入账都要核对关联的新增、移除或改动。
+  /// 在事务内读取，用 [sameContentSet] 比较。
   Future<Set<Object>> deletionSnapshot(Iterable<int> bills, Iterable<int> refunds) async {
     final ids = bills.toSet();
     final standalone = refunds.toSet();
@@ -352,9 +369,7 @@ class BillRepository {
 
   /// 软删除账单，并级联软删除它的退款与全部图片附件（同步时作为墓碑推送）。
   Future<void> softDeleteBill(int id) async {
-    final current = await getBill(id);
-    if (current == null) return;
-    await db.transaction(() => _softDeleteBillInTx(current));
+    await batchDeleteBills([id]);
   }
 
   Future<BillDeletion> _softDeleteBillInTx(Bill current) async {
@@ -426,6 +441,7 @@ class BillRepository {
     );
     final deletion = BillDeletion(
       billId: id,
+      billUuid: current.uuid,
       rev: current.rev + 1,
       refunds: {for (final r in refunds) r.id: r.rev + 1},
       attachments: {for (final a in [...billAttachments, ...refundAttachments]) a.id: a.rev + 1},
@@ -515,6 +531,7 @@ class BillRepository {
         .get();
     return BillDeletion(
       billId: bill.id,
+      billUuid: bill.uuid,
       rev: bill.rev,
       refunds: {for (final r in refunds) r.id: r.rev},
       attachments: {for (final a in attachments) a.id: a.rev},
@@ -526,6 +543,8 @@ class BillRepository {
     final id = deletion.billId;
     final bill = await (db.select(db.bills)..where((b) => b.id.equals(id))).getSingleOrNull();
     if (bill == null || bill.deletedAt == null || bill.rev != deletion.rev) return false;
+    // 旧日志没有 UUID。新清单不能凭自增编号和版本号恢复另一个账本的账单。
+    if (deletion.billUuid != null && deletion.billUuid != bill.uuid) return false;
     final now = DateTime.now();
     final refunds = await (db.select(db.refunds)..where((r) => r.billId.equals(id))).get();
     final alive = <int>{};
@@ -544,7 +563,9 @@ class BillRepository {
         .get();
     for (final a in attachments) {
       if (deletion.attachments[a.id] != a.rev) continue;
-      if (a.ownerType == AttachmentOwnerType.refund && !alive.contains(a.ownerId)) continue;
+      final belongs = (a.ownerType == AttachmentOwnerType.bill && a.ownerId == id) ||
+          (a.ownerType == AttachmentOwnerType.refund && alive.contains(a.ownerId));
+      if (!belongs) continue;
       await (db.update(db.attachments)..where((t) => t.id.equals(a.id))).write(
         AttachmentsCompanion(deletedAt: const Value(null), updatedAt: Value(now), rev: Value(a.rev + 1)),
       );
@@ -553,6 +574,7 @@ class BillRepository {
       innerJoin(db.tags, db.tags.id.equalsExp(db.billTags.tagId)),
     ])
           ..where(
+            db.billTags.billId.equals(id) &
             db.billTags.id.isIn(deletion.tagLinks.keys) &
                 db.billTags.deletedAt.isNotNull() &
                 db.tags.deletedAt.isNull(),
@@ -790,11 +812,20 @@ class BillRepository {
     });
   }
 
+  Future<Set<Object>> getDeletionPreview(Iterable<int> billIds) =>
+      db.transaction(() => deletionSnapshot(billIds, const []));
+
   /// 返回实际删掉的每一笔的清单，撤销时交给 [restoreDeletions]。
-  Future<List<BillDeletion>> batchDeleteBills(Iterable<int> billIds) async {
+  Future<List<BillDeletion>> batchDeleteBills(Iterable<int> billIds, {Set<Object>? expected}) async {
     final ids = billIds.toSet().toList();
     if (ids.isEmpty) return const [];
     return db.transaction(() async {
+      if (expected != null) {
+        final current = await deletionSnapshot(ids, const []);
+        if (!sameContentSet(current, expected)) {
+          throw const EditConflict('账单或关联记录');
+        }
+      }
       final deletions = <BillDeletion>[];
       for (final id in ids) {
         final current = await getBill(id);

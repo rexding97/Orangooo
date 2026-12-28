@@ -11,6 +11,7 @@ import '../../core/theme/app_tints.dart';
 import '../../core/utils/account_kind_ui.dart';
 import '../../core/utils/tag_style.dart';
 import '../../core/widgets/candy_widgets.dart';
+import '../../core/widgets/load_failure.dart';
 import '../../data/database/app_database.dart';
 import '../../data/ledgers/ledger_providers.dart';
 import '../../data/providers.dart';
@@ -44,9 +45,6 @@ class _StatsPageState extends ConsumerState<StatsPage> {
   final Set<int> _expanded = <int>{};
   int? _selectedBar;
   bool _summaryExpanded = false;
-
-  /// 切换周期/筛选时新数据到达前继续显示上一份，避免整页闪空。
-  StatsSnapshot? _lastSnapshot;
 
   int? _filterId(String key) => int.tryParse(widget.filter[key] ?? '');
 
@@ -286,9 +284,7 @@ class _StatsPageState extends ConsumerState<StatsPage> {
   Widget build(BuildContext context) {
     final c = context.colors;
     final snapAsync = ref.watch(statsSnapshotProvider(_query));
-    final snap = snapAsync.value;
-    if (snap != null) _lastSnapshot = snap;
-    final shown = snap ?? _lastSnapshot;
+    final shown = snapAsync.value;
     final members = ref.watch(membersProvider).value ?? const <Member>[];
     final myUuid = ref.watch(ledgerIdentityProvider).memberUuid;
 
@@ -306,15 +302,10 @@ class _StatsPageState extends ConsumerState<StatsPage> {
             _activeFilterBar(c, members, myUuid),
             const SizedBox(height: 6),
             Expanded(
-              child: snapAsync.hasError && shown == null
-                  ? Center(
-                      child: Padding(
-                        padding: const EdgeInsets.all(24),
-                        child: Text(
-                          '统计加载失败：${snapAsync.error}',
-                          style: TextStyle(fontSize: 12, color: c.text2),
-                        ),
-                      ),
+              child: snapAsync.hasError
+                  ? LoadFailure(
+                      message: '${_period.label()}统计加载失败',
+                      onRetry: () => retryStatsPeriod(ref, _query, _period),
                     )
                   : shown == null
                   ? Center(
@@ -327,59 +318,54 @@ class _StatsPageState extends ConsumerState<StatsPage> {
                         ),
                       ),
                     )
-                  // 换周期/筛选时新数据还没到：先显示旧数据但调淡，免得误读成新周期的数字。
-                  : AnimatedOpacity(
-                      opacity: snap == null ? 0.45 : 1,
-                      duration: const Duration(milliseconds: 120),
-                      child: ListView(
-                        key: const ValueKey('stats-list'),
-                        padding: const EdgeInsets.fromLTRB(16, 4, 16, 32),
+                  : ListView(
+                    key: const ValueKey('stats-list'),
+                    padding: const EdgeInsets.fromLTRB(16, 4, 16, 32),
+                    children: [
+                      _overview(c, shown),
+                      const SizedBox(height: 14),
+                      Row(
                         children: [
-                          _overview(c, shown),
-                          const SizedBox(height: 14),
-                          Row(
-                            children: [
-                              StatsSegmented<StatsKind>(
-                                value: _kind,
-                                items: const [
-                                  (
-                                    StatsKind.expense,
-                                    '支出',
-                                    ValueKey('stats-kind-expense'),
-                                  ),
-                                  (
-                                    StatsKind.income,
-                                    '收入',
-                                    ValueKey('stats-kind-income'),
-                                  ),
-                                ],
-                                onChanged: (k) => _update(() => _kind = k),
+                          StatsSegmented<StatsKind>(
+                            value: _kind,
+                            items: const [
+                              (
+                                StatsKind.expense,
+                                '支出',
+                                ValueKey('stats-kind-expense'),
                               ),
-                              const Spacer(),
-                              Text(
-                                '${_kind == StatsKind.expense ? '支出' : '收入'}共 ${shown.of(_kind).count} 笔',
-                                style: TextStyle(
-                                  fontSize: 10.5,
-                                  fontWeight: FontWeight.w700,
-                                  color: c.text2,
-                                ),
+                              (
+                                StatsKind.income,
+                                '收入',
+                                ValueKey('stats-kind-income'),
                               ),
                             ],
+                            onChanged: (k) => _update(() => _kind = k),
                           ),
-                          const SizedBox(height: 10),
-                          _categorySection(c, shown.of(_kind)),
-                          // 没有账单时趋势图和成员对比全是 0，不显示，避免一屏空图表。
-                          if (shown.of(_kind).count > 0) ...[
-                            const SizedBox(height: 14),
-                            _trendSection(c, shown.of(_kind)),
-                            if (_memberId == null && members.length > 1) ...[
-                              const SizedBox(height: 14),
-                              _memberSection(c, shown, myUuid),
-                            ],
-                          ],
+                          const Spacer(),
+                          Text(
+                            '${_kind == StatsKind.expense ? '支出' : '收入'}共 ${shown.of(_kind).count} 笔',
+                            style: TextStyle(
+                              fontSize: 10.5,
+                              fontWeight: FontWeight.w700,
+                              color: c.text2,
+                            ),
+                          ),
                         ],
                       ),
-                    ),
+                      const SizedBox(height: 10),
+                      _categorySection(c, shown.of(_kind)),
+                      // 没有账单时趋势图和成员对比全是 0，不显示，避免一屏空图表。
+                      if (shown.of(_kind).count > 0) ...[
+                        const SizedBox(height: 14),
+                        _trendSection(c, shown.of(_kind)),
+                        if (_memberId == null && members.length > 1) ...[
+                          const SizedBox(height: 14),
+                          _memberSection(c, shown, myUuid),
+                        ],
+                      ],
+                    ],
+                  ),
             ),
           ],
         ),
@@ -674,15 +660,29 @@ class _StatsPageState extends ConsumerState<StatsPage> {
             ),
           ),
           const SizedBox(height: 4),
-          _compareChip(
-            c,
-            key: const ValueKey('stats-expense-compare'),
-            current: sum.expenseNetCents,
-            previous: prev.expenseNetCents,
-            kindName: '支出',
-            sameSpan: s.previousIsSameSpan,
-            upIsGood: false,
-          ),
+          if (prev == null && !s.previousFailed)
+            Text('正在加载${_prevName()}数据…', style: TextStyle(color: c.text2))
+          else if (prev == null)
+            Wrap(
+              crossAxisAlignment: WrapCrossAlignment.center,
+              children: [
+                Text('${_prevName()}数据加载失败，暂时无法对比'),
+                TextButton(
+                  onPressed: () => retryStatsPeriod(ref, _query, _period.previous),
+                  child: const Text('重试'),
+                ),
+              ],
+            )
+          else
+            _compareChip(
+              c,
+              key: const ValueKey('stats-expense-compare'),
+              current: sum.expenseNetCents,
+              previous: prev.expenseNetCents,
+              kindName: '支出',
+              sameSpan: s.previousIsSameSpan,
+              upIsGood: false,
+            ),
           const SizedBox(height: 12),
           Container(height: 1, color: c.lineSoft),
           const SizedBox(height: 10),
@@ -696,16 +696,18 @@ class _StatsPageState extends ConsumerState<StatsPage> {
                   value: statsMoney(sum.incomeCents),
                   valueKey: const ValueKey('stats-income-total'),
                   color: c.successInk,
-                  footer: _compareChip(
-                    c,
-                    key: const ValueKey('stats-income-compare'),
-                    current: sum.incomeCents,
-                    previous: prev.incomeCents,
-                    kindName: '收入',
-                    sameSpan: s.previousIsSameSpan,
-                    upIsGood: true,
-                    compact: true,
-                  ),
+                  footer: prev == null
+                      ? const SizedBox.shrink()
+                      : _compareChip(
+                          c,
+                          key: const ValueKey('stats-income-compare'),
+                          current: sum.incomeCents,
+                          previous: prev.incomeCents,
+                          kindName: '收入',
+                          sameSpan: s.previousIsSameSpan,
+                          upIsGood: true,
+                          compact: true,
+                        ),
                 ),
               ),
               Container(width: 1, height: 40, color: c.lineSoft),

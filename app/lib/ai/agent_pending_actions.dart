@@ -1,4 +1,5 @@
 import 'dart:async';
+import 'dart:convert';
 
 import 'package:drift/drift.dart' show BooleanExpressionOperators;
 
@@ -195,7 +196,7 @@ extension AssistantPending on AgentActionExecutor {
           '把 ${list.length} 笔合成一笔',
           preview: _names(list),
           diff: [AgentDiffLine('金额', '', formatCents(amount.cents, withSymbol: true))],
-          data: {'ids': ids(list), 'cents': amount.cents, 'sum': amount.sum},
+          data: {'ids': ids(list), 'cents': amount.cents, 'sum': amount.sum, 'seen': _seen(review, list)},
           direct: true,
         );
       case 'pending.drop':
@@ -204,7 +205,7 @@ extension AssistantPending on AgentActionExecutor {
           list.length == 1 ? '不要「${list.single.title}」了' : '这 ${list.length} 笔都不要了',
           preview: '还没记到账本里，从待核对里去掉。',
           diff: _lines(list),
-          data: {'ids': ids(list), 'seen': _seen(list)},
+          data: {'ids': ids(list), 'seen': _seen(review, list)},
         );
       default:
         final some = args['ids'] is List && (args['ids'] as List).isNotEmpty;
@@ -234,7 +235,7 @@ extension AssistantPending on AgentActionExecutor {
             for (final e in held) '「${e.title}」${_held(review, e)}，先留着',
           ].join('\n'),
           diff: _lines(go),
-          data: {if (some) 'ids': ids(list), 'seen': _seen(list)},
+          data: {if (some) 'ids': ids(list), 'seen': _seen(review, list, ready: go)},
         );
     }
   }
@@ -254,10 +255,19 @@ extension AssistantPending on AgentActionExecutor {
   }
 
   /// 确认前后要是同一批、同样的内容。
-  static List<String> _seen(List<ReviewEntry> list) => [
-    for (final e in list)
-      '${_idOf(e.draft)}|${e.draft.skip}|${e.draft.amountCents}|${e.draft.type}|${e.title}|${e.draft.categoryId}|${e.draft.occurredAt}',
-  ];
+  static String _seen(BillReview review, List<ReviewEntry> list, {List<ReviewEntry>? ready}) {
+    final rows = <Object>[];
+    for (final e in list) {
+      final d = e.draft;
+      final to = e.isRefund ? review.refundTargetOf(e) : null;
+      rows.add([
+        _idOf(d), d.toJson(const []), d.skip, d.memberId, d.accountId, d.categoryId, d.tagIds,
+        e.imagePaths, if (d.refundTo != null) _idOf(d.refundTo!),
+        to?.billId, to?.leftCents, if (to?.draft != null) _idOf(to!.draft!),
+      ]);
+    }
+    return jsonEncode([rows, if (ready != null) [for (final e in ready) _idOf(e.draft)]]);
+  }
 
   /// 把要改的对上本地的分类、账户等，记成可以直接写进草稿的样子。
   Future<({List<AgentDiffLine> diff, Map<String, dynamic> data})> _patch(
@@ -381,6 +391,14 @@ extension AssistantPending on AgentActionExecutor {
     );
     if (what == 'pending.open') return done('');
     final list = _pick(review, v['ids'] == null ? const {'all': true} : v);
+    void checkPreview() {
+      final current = v['ids'] == null ? review.entries : _pick(review, v);
+      final ready = what == 'pending.save' ? review.readyIn(current) : null;
+      if (_seen(review, current, ready: ready) != v['seen']) {
+        throw const AgentActionException('待核对的账刚才变了，请再说一次');
+      }
+    }
+    if (v.containsKey('seen')) checkPreview();
 
     switch (what) {
       case 'pending.update':
@@ -412,7 +430,12 @@ extension AssistantPending on AgentActionExecutor {
         });
       case 'pending.merge':
         final back = review.snapshot();
-        final to = await review.merge(list, (cents: v['cents'] as int, sum: v['sum'] as bool));
+        final ReviewEntry to;
+        try {
+          to = await review.merge(list, (cents: v['cents'] as int, sum: v['sum'] as bool));
+        } on StateError catch (e) {
+          throw AgentActionException(e.message);
+        }
         // 顺序和内容都没再变过才能拆回去，不然会把后来记下的又放回来。
         List<String> look(BillReview r) => [for (final e in r.entries) '${_idOf(e.draft)}${_shape(e.draft)}'];
         final after = look(review);
@@ -424,15 +447,14 @@ extension AssistantPending on AgentActionExecutor {
           return '已拆回原来的 ${list.length} 笔';
         });
       default:
-        if (_seen(list).join() != [...v['seen'] as List].join()) {
-          throw const AgentActionException('待核对的账刚才变了，请再说一次');
-        }
         final drop = what == 'pending.drop';
         final skips = [for (final e in list) (e.draft, e.draft.skip, e.draft.skipChosen)];
         if (drop) review.setSkip(list, true);
         final ReviewSaved saved;
         try {
-          saved = await review.save(only: v['ids'] == null ? null : list);
+          saved = await review.save(only: v['ids'] == null ? null : list, checkPreview: drop ? null : checkPreview);
+        } on AgentActionException {
+          rethrow;
         } catch (e) {
           throw AgentActionException(BillReview.errorText(e));
         }

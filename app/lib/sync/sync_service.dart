@@ -11,6 +11,7 @@ import '../data/database/app_database.dart';
 import '../data/ledgers/ledger_contracts.dart';
 import '../data/media/media_store.dart';
 import '../data/recurring/recurring_generator.dart';
+import 'conflict_log.dart';
 import 'server_account.dart';
 import 'sync_api.dart';
 import 'sync_engine.dart';
@@ -19,6 +20,8 @@ import 'sync_time.dart';
 import 'thumbnail_upgrader.dart';
 
 export 'server_account.dart' show ServerCredentials, normalizeServerUrl;
+
+part 'sync_handoff.dart';
 
 /// 源码里不预置任何服务器地址；用户在「我的 › 账号」里填写自己的自托管地址。
 const String defaultSyncServerUrl = '';
@@ -56,7 +59,10 @@ class SyncService extends ChangeNotifier {
   final SyncEngine engine;
 
   SyncState _state = SyncState.notLoggedIn;
-  bool _initialized = false;
+  Future<void>? _initializing;
+  bool _handoffPending = false;
+  final Set<String> _badRemoteThumbs = {};
+  bool get handoffPending => _handoffPending;
   bool _disposed = false;
   bool _foreground = true;
   bool _suspended = false;
@@ -127,9 +133,10 @@ class SyncService extends ChangeNotifier {
     if (!_disposed) notifyListeners();
   }
 
-  Future<void> init() async {
-    if (_initialized) return;
-    _initialized = true;
+  Future<void> init() => _initializing ??= _initialize();
+
+  Future<void> _initialize() async {
+    _handoffPending = await engine.metaGet('handoff_pending') != null;
     _serverUrl = normalizeServerUrl(
       await engine.metaGet('server_url') ?? defaultSyncServerUrl,
     );
@@ -139,7 +146,7 @@ class SyncService extends ChangeNotifier {
       _notify();
       return;
     }
-    _token = await engine.metaGet('token');
+    _token = _handoffPending ? null : await engine.metaGet('token');
     _userUuid = await engine.metaGet('user_uuid');
     _username = await engine.metaGet('username');
     _displayName = await engine.metaGet('display_name');
@@ -155,7 +162,7 @@ class SyncService extends ChangeNotifier {
       _state = SyncState.idle;
     } else if (_isServer) {
       _state = SyncState.unauthorized;
-      _lastError = _needSignIn;
+      _lastError = _handoffPending ? '请先核对交接账本的服务器身份。' : _needSignIn;
     }
     _pendingCount = await engine.pendingCount();
     account?.addListener(_onAccount);
@@ -177,6 +184,7 @@ class SyncService extends ChangeNotifier {
 
   /// 账号重新登录后换上新的登录信息，退出后停下来。别的账号的账本不受影响。
   Future<void> _followAccount() async {
+    if (_handoffPending) return;
     final known = account?.lastKnown;
     if (known == null || !_isServer || _stopping || _disposed) return;
     if (!known.sameUser(
@@ -350,8 +358,51 @@ class SyncService extends ChangeNotifier {
   }
 
   Future<void> _ensureCanAttach() async {
+    if (_handoffPending || await engine.metaGet('handoff_pending') != null) {
+      throw const SyncException('请先完成交接核对');
+    }
     if (await engine.metaGet(syncModeMetaKey) == LedgerMode.p2p.name) {
       throw const SyncException('这本账正在用设备直连，请先在「同步方式」里转化');
+    }
+  }
+
+  /// 交接核验失败保留全部旧队列，交由用户重新登录或重试。
+  ///
+  /// 服务器恢复过时抛 [HandoffRestoredException]，用户同意后带 [acceptRestored] 再来一次。
+  /// 返回两边都改过、采用了服务器那一版的条数，本机的内容在冲突记录里。
+  Future<int> resumeHandoff({bool acceptRestored = false}) async {
+    await init();
+    if (!_handoffPending) {
+      if (_isServer && await engine.metaGet('handoff_verified') == '1') return 0;
+      throw const SyncException('没有待核对的服务器交接信息');
+    }
+    if (_stopping || _disposed || syncing) throw const SyncException('账本正在切换或同步，请稍后重试');
+    final active = _activeSync = Completer<void>();
+    _syncRunning = true;
+    _state = SyncState.syncing;
+    _notify();
+    try {
+      final lost = await _resumeHandoffQueue(acceptRestored: acceptRestored);
+      _state = SyncState.idle;
+      if (_foreground && !_stopping && !_disposed) _startPeriodic();
+      return lost;
+    } catch (e) {
+      _state = SyncState.unauthorized;
+      _lastError = switch (e) {
+        SyncException(statusCode: 401) => '登录已过期，请重新登录原账号',
+        SyncException(statusCode: 404, message: 'ledger_not_found') => '这本账在服务器上已经不在了，或者这个账号已退出。本机数据还在。',
+        SyncException(statusCode: 404) => '服务器版本较旧，还不支持交接核对。请先升级服务器再重试，待同步内容已保留。',
+        SyncException(statusCode: 409) => '服务器进度或记录发生冲突，请核对后重试',
+        SyncException(statusCode: 0) => e.message,
+        _ => '交接核对未完成，待发记录已保留，请检查服务器和网络后重试',
+      };
+      if (e is HandoffRestoredException) rethrow;
+      throw SyncException(_lastError!);
+    } finally {
+      _syncRunning = false;
+      _activeSync = null;
+      active.complete();
+      _notify();
     }
   }
 
@@ -521,7 +572,7 @@ class SyncService extends ChangeNotifier {
   // ---------------------------------------------------------------------------
 
   Future<void> syncNow() {
-    if (!loggedIn || _stopping) return Future<void>.value();
+    if (_handoffPending || !loggedIn || _stopping) return Future<void>.value();
     final active = _activeSync;
     if (active != null) {
       _queued = true;
@@ -676,31 +727,23 @@ class SyncService extends ChangeNotifier {
       if (deferred.isNotEmpty) {
         deferred = await engine.applyRemoteRecords(deferred, keepLocalPending: true);
       }
-      // 子记录没有独立业务含义：全量拉取并重试后仍找不到父记录，
-      // 说明父记录已被删除或是历史遗留的孤立关联，丢弃而不是永久阻塞同步。
-      const dependentTables = {
-        'bill_tags',
-        'refunds',
-        'attachments',
-        'savings_entries',
-        'item_logs',
-      };
-      if (deferred.any((r) => dependentTables.contains(r.table))) {
-        deferred = [
-          for (final r in deferred)
-            if (!dependentTables.contains(r.table)) r,
-        ];
-      }
+      deferred = _withoutOrphans(deferred);
       await _saveDeferred(deferred);
 
       // 3) 下载缺失的缩略图与自定义图标（原图全屏查看时按需下载）
       final tasks = await engine.missingBlobDownloads();
       var mediaChanged = false;
       for (final task in tasks) {
+        if (task.thumb && _badRemoteThumbs.contains(task.sha256)) continue;
         try {
           final bytes = await client.getBlob(task.sha256, thumb: task.thumb);
           await engine.saveBlobBytes(task, bytes);
           mediaChanged = true;
+          // 服务器上的缩略图已损坏时，每轮重下也没有用，下次启动再试。旧规格的会被高清版替换，继续重下。
+          if (task.thumb &&
+              await mediaStore.readImageSize(mediaStore.thumbFile(task.relativePath), checkEnd: true) == null) {
+            _badRemoteThumbs.add(task.sha256);
+          }
         } on SyncException catch (e) {
           if (e.statusCode == 404 && !e.unauthorized) continue;
           rethrow;
@@ -738,15 +781,37 @@ class SyncService extends ChangeNotifier {
     }
   }
 
+  /// 子记录没有独立业务含义：全量拉取并重试后仍找不到父记录，
+  /// 说明父记录已被删除或是历史遗留的孤立关联，丢弃而不是永久阻塞同步。
+  static List<SyncRecord> _withoutOrphans(List<SyncRecord> deferred) {
+    const dependentTables = {
+      'bill_tags',
+      'refunds',
+      'attachments',
+      'savings_entries',
+      'item_logs',
+    };
+    return [
+      for (final r in deferred)
+        if (!dependentTables.contains(r.table)) r,
+    ];
+  }
+
+  /// [requireImages]：交接时原图两边都没有就停下，不能让唯一的一份悄悄丢掉。
   Future<void> _uploadBlobs(
     List<SyncRecord> records,
     SyncApiClient client,
-    Set<String> checked,
-  ) async {
+    Set<String> checked, {
+    bool requireImages = false,
+  }) async {
     for (final record in records) {
       if (record.isDeleted) continue;
       if (record.table == 'attachments') {
         final row = await engine.attachmentRowByUuid(record.uuid);
+        if (requireImages && (row == null || (row['sha256'] as String? ?? '').isEmpty ||
+            (row['original_path'] as String? ?? '').isEmpty)) {
+          throw const SyncException('待上传的交接图片信息不完整');
+        }
         if (row == null) continue;
         final sha = row['sha256'] as String? ?? '';
         if (sha.isEmpty) continue;
@@ -756,6 +821,8 @@ class SyncService extends ChangeNotifier {
           if (await file.exists()) {
             final exists = await client.blobExists(sha);
             if (!exists) await _put(client, sha, file, originalPath);
+          } else if (requireImages && !await client.blobExists(sha)) {
+            throw const SyncException('本机和服务器都缺少待上传的交接原图');
           }
         }
         if (checked.add('t:$sha')) {
@@ -776,6 +843,8 @@ class SyncService extends ChangeNotifier {
         if (await file.exists()) {
           final exists = await client.blobExists(sha);
           if (!exists) await _put(client, sha, file, 'media/icons/$sha.png', icon: true);
+        } else if (requireImages && !await client.blobExists(sha)) {
+          throw const SyncException('本机和服务器都缺少待上传的交接图标');
         }
       }
     }
@@ -860,6 +929,9 @@ class SyncService extends ChangeNotifier {
       };
       // 图已经被删掉的不用再传。
       if (!await file.exists()) {
+        if (_handoffPending && !await client.blobExists(entry['sha']!, thumb: kind == 't')) {
+          throw const SyncException('缺少交接清单里待补传的图片');
+        }
         _skippedBlobs.remove(entry);
         continue;
       }
@@ -867,39 +939,44 @@ class SyncService extends ChangeNotifier {
     }
   }
 
-  /// 把升级后的高清缩略图强制 PUT 到服务端（覆盖旧版本）。上传成功后清空待办。
+  /// 把升级后的高清缩略图强制 PUT 到服务端（覆盖旧版本）。只清除本轮已处理的待办。
   Future<void> _uploadPendingThumbs(SyncApiClient client) async {
-    final raw = await engine.metaGet(ThumbnailUpgrader.pendingUploadKey);
-    if (raw == null || raw.isEmpty) return;
-    List<String> shas;
-    try {
-      final decoded = jsonDecode(raw);
-      shas = decoded is List ? [for (final item in decoded) item.toString()] : const [];
-    } catch (_) {
-      shas = const [];
+    const key = ThumbnailUpgrader.pendingUploadKey;
+    final list = (await ThumbnailUpgrader.pendingUploads(engine)).toList();
+    if (list.isEmpty) return;
+
+    // 网络请求期间升级任务可能已追加新图，只移除这一轮处理完的部分。
+    final done = <String>{};
+    Future<void> acknowledge() async {
+      if (done.isEmpty) return;
+      await db.transaction(() async {
+        final pending = await ThumbnailUpgrader.pendingUploads(engine);
+        pending.removeAll(done);
+        if (pending.isEmpty) {
+          await engine.metaDelete(key);
+        } else {
+          await engine.metaSet(key, jsonEncode(pending.toList()));
+        }
+      });
     }
-    if (shas.isEmpty) {
-      await engine.metaDelete(ThumbnailUpgrader.pendingUploadKey);
-      return;
-    }
-    final list = shas.toSet().toList(growable: false);
-    for (var i = 0; i < list.length; i++) {
-      final sha = list[i];
+
+    for (final sha in list) {
       final file = mediaStore.thumbFile('media/thumbs/$sha.jpg');
-      if (!await file.exists()) continue;
       try {
-        await client.putBlob(sha, await file.readAsBytes(), thumb: true);
+        if (!await file.exists()) continue;
+        final bytes = await file.readAsBytes();
+        // 核对即将发送的字节，不能用截断的本机文件覆盖服务端完好副本。
+        if (!MediaStore.validThumbBytes(bytes, upgraded: true)) continue;
+        await client.putBlob(sha, bytes, thumb: true);
+        done.add(sha);
       } catch (e) {
-        await engine.metaSet(
-          ThumbnailUpgrader.pendingUploadKey,
-          jsonEncode(list.sublist(i)),
-        );
+        await acknowledge();
         // 空间满了不算同步失败，留着下次再传。
         if (e is SyncException && e.storageFull) return;
         rethrow;
       }
     }
-    await engine.metaDelete(ThumbnailUpgrader.pendingUploadKey);
+    await acknowledge();
   }
 
   /// 记下服务器数据的代号。代号换了说明它从备份恢复过，游标和序号都对不上了：

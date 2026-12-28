@@ -164,7 +164,7 @@ class _MyLedgersPageState extends ConsumerState<MyLedgersPage> {
       title: leave ? '退出「${ledger.name}」？' : '从服务器删除「${ledger.name}」？',
       message: leave
           ? '$what退出后你不能再同步这本账，其他 ${ledger.memberCount - 1} 位成员照常使用。以后有邀请码可以再加入。'
-          : '$what删除后服务器上就没有它了，不能恢复。',
+          : '$what$serverDeleteNote',
       confirmLabel: leave ? '退出' : '删除',
     );
     if (!ok || !mounted) return;
@@ -376,7 +376,7 @@ class _LedgerTile extends StatelessWidget {
                 ),
               ),
               const SizedBox(width: 8),
-              if (!active && (ledger.state == LedgerState.ready || ledger.state == LedgerState.archived))
+              if (!active && (ledger.writable || ledger.state == LedgerState.archived || ledger.state == LedgerState.handoff))
                 CandyPillButton(
                   key: ValueKey('ledger-use-${ledger.localId}'),
                   label: '切换',

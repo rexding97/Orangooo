@@ -16,8 +16,15 @@ abstract final class ProjectLinks {
   static const license = '$repo/blob/main/LICENSE';
   static const latestRelease = '$releases/latest';
 
+  static const site = 'https://orangooo.rexding.cn';
+
+  /// 官网上两个安装包各自的下载位置：新版，和从 v0.6.x 换过来要先装的旧版过渡包。
+  static const siteDownload = '$site/#download';
+  static const siteUpgrade = '$site/#upgrade';
+
   /// 官网上给 App 看的文件：最新版本、更新内容和公告，由 site/build.py 生成。
-  static const appFeed = String.fromEnvironment('APP_FEED_URL', defaultValue: 'https://orangooo.rexding.cn/app.json');
+  /// 换包名以前的 App 读的是 app.json，那里永远指向过渡包；过渡包构建时也用它，免得跳过交接直接装新版。
+  static const appFeed = String.fromEnvironment('APP_FEED_URL', defaultValue: '$site/orangooo.json');
 }
 
 class AppInfo {
@@ -313,3 +320,33 @@ final appInfoProvider = FutureProvider<AppInfo>((ref) => ref.watch(appInfoServic
 
 /// 桌面图标；换过以后 invalidate。
 final launcherIconProvider = FutureProvider<LauncherIcon?>((ref) => ref.watch(appInfoServiceProvider).launcherIcon());
+
+/// 旧版只交给新版一个有临时读权限的文件。选择导入前不写账本。
+abstract final class LegacyHandoff {
+  static const _channel = MethodChannel('cn.rexding.chengtuan/app_info');
+
+  static Future<bool> _request(String action) async {
+    if (!Platform.isAndroid) return false;
+    try {
+      return await _channel.invokeMethod<bool>(action) ?? false;
+    } on PlatformException {
+      return false;
+    } on MissingPluginException {
+      return false;
+    }
+  }
+
+  static Future<bool> openOldApp() => _request('openLegacyMigration');
+  static Future<bool> pending() => _request('hasIncomingMigration');
+
+  static Future<String?> takeFile() async {
+    if (!Platform.isAndroid) return null;
+    final file = await _channel.invokeMapMethod<String, String>('takeIncomingMigration');
+    return file?['path'];
+  }
+}
+
+final legacyInstalledProvider = FutureProvider.autoDispose<bool>((ref) async {
+  if (!Platform.isAndroid) return false;
+  return ref.watch(appInfoServiceProvider).isPackageInstalled('cn.rexding.tuantuan');
+});

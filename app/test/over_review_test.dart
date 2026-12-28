@@ -58,14 +58,17 @@ Future<int> _bill(
   return id;
 }
 
-/// 存 100，再直接写两笔各取 60（仓储本身不拦，拦在界面和助手）。
+/// 存 100，本地取 60，再模拟合入另一台设备离线取出的 60。
 Future<int> _goal(AppDatabase db, {String name = '旅行'}) async {
   final ledger = await db.select(db.ledgers).getSingle();
   final repo = SavingsRepository(db);
   final id = await repo.createGoal(ledgerId: ledger.id, name: name, targetAmountCents: 50000);
-  for (final cents in [10000, -6000, -6000]) {
+  for (final cents in [10000, -6000]) {
     await repo.addEntry(goalId: id, amountCents: cents, occurredAt: _at);
   }
+  await db.into(db.savingsEntries).insert(SavingsEntriesCompanion.insert(
+    uuid: 'remote-$id', goalId: id, amount: -6000, occurredAt: _at, createdAt: _at, updatedAt: _at,
+  ));
   return id;
 }
 

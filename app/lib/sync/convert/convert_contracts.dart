@@ -76,6 +76,9 @@ abstract interface class LedgerConverter {
 
   /// App 中途被杀后，下次打开时放弃未完成的转化。
   Future<void> abandon(String localId);
+
+  /// 换新版后接不回原来的同步时，把账本留在本机当作单独的一本，恢复可写。
+  Future<void> releaseHandoff(String localId);
 }
 
 @immutable

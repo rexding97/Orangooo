@@ -106,6 +106,13 @@ abstract interface class LedgerScopedApi {
   bool get ledgerConfirmed;
 }
 
+typedef HandoffScope = ({String userUuid, String memberUuid, String ledgerUuid, String epoch, int maxSeq});
+
+abstract interface class HandoffApi {
+  Future<({HandoffScope scope, PullResult page})> handoffPull(int since);
+  Future<PushResult> handoffPush(HandoffScope scope, String deviceId, List<SyncRecord> records);
+}
+
 abstract class SyncApiFactory {
   SyncApiClient create({required String baseUrl, String? token});
 }
@@ -118,7 +125,7 @@ class HttpSyncApiFactory implements SyncApiFactory {
       HttpSyncApiClient(baseUrl: baseUrl, token: token);
 }
 
-class HttpSyncApiClient implements SyncApiClient, LedgerScopedApi {
+class HttpSyncApiClient implements SyncApiClient, LedgerScopedApi, HandoffApi {
   HttpSyncApiClient({required String baseUrl, this.token})
       : baseUrl = baseUrl.replaceAll(RegExp(r'/+$'), '');
 
@@ -404,6 +411,49 @@ class HttpSyncApiClient implements SyncApiClient, LedgerScopedApi {
     );
     await _ensureOk(response);
     return PullResult.fromJson(await _jsonBody(response));
+  }
+
+  Future<Map<String, dynamic>> _handoffBody(HttpClientResponse response) async {
+    await _ensureOk(response);
+    final body = await _jsonBody(response);
+    if (ledgerUuid == null || response.headers.value(ledgerHeader) != ledgerUuid) {
+      throw const SyncException('服务器未确认交接账本，请升级服务器后再试');
+    }
+    return body;
+  }
+
+  @override
+  Future<({HandoffScope scope, PullResult page})> handoffPull(int since) async {
+    final body = await _handoffBody(await _open(
+      'GET', _uri('/v1/sync/handoff/pull', {'since': '$since'}),
+    ));
+    final page = PullResult.fromJson(body);
+    if (body['next_since'] is! int || body['has_more'] is! bool ||
+        (body['records'] as List).length != page.records.length) {
+      throw const SyncException('服务器返回的交接进度不完整');
+    }
+    return (scope: (
+      userUuid: body['user_uuid'] as String, memberUuid: body['member_uuid'] as String,
+      ledgerUuid: body['ledger_uuid'] as String, epoch: page.epoch, maxSeq: body['max_seq'] as int,
+    ), page: page);
+  }
+
+  @override
+  Future<PushResult> handoffPush(HandoffScope scope, String deviceId, List<SyncRecord> records) async {
+    final body = await _handoffBody(await _open(
+      'POST', _uri('/v1/sync/handoff/push'),
+      body: utf8.encode(jsonEncode({
+        'scope': {
+          'user_uuid': scope.userUuid, 'member_uuid': scope.memberUuid,
+          'ledger_uuid': scope.ledgerUuid, 'epoch': scope.epoch, 'max_seq': scope.maxSeq,
+        },
+        'device_id': deviceId,
+        'records': [for (final record in records) record.toJson()],
+      })),
+      contentType: 'application/json; charset=utf-8',
+    ));
+    if (body['server_seq'] is! int) throw const SyncException('服务器未确认交接进度');
+    return PushResult.fromJson(body);
   }
 
   Uri _blobUri(String sha256, bool thumb) =>

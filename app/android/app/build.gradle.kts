@@ -4,7 +4,16 @@ plugins {
     id("dev.flutter.flutter-gradle-plugin")
 }
 
+// 过渡包需要覆盖旧版，必须显式选择，且限制在独立的历史版本。
+val legacyBridge = providers.environmentVariable("ORANGOOO_LEGACY_BRIDGE").orNull == "1"
+
 android {
+    if (legacyBridge) {
+        require(flutter.versionName == "0.6.9" && flutter.versionCode > 2138) {
+            "Bridge requires version 0.6.9 and an increased build number"
+        }
+        sourceSets.getByName("release").manifest.srcFile("src/bridge/AndroidManifest.xml")
+    }
     namespace = "cn.rexding.tuantuan"
     compileSdk = flutter.compileSdkVersion
     ndkVersion = flutter.ndkVersion
@@ -15,8 +24,8 @@ android {
     }
 
     defaultConfig {
-        // 沿用改名前的 ID：改了系统会当成另一个 App，已安装的用户无法覆盖升级，数据也带不过去。
-        applicationId = "cn.rexding.tuantuan"
+        // 独立安装，保留旧版的 Kotlin 类名和跨包迁移动作。
+        applicationId = if (legacyBridge) "cn.rexding.tuantuan" else "cn.rexding.orangooo"
         // You can update the following values to match your application needs.
         // For more information, see: https://flutter.dev/to/review-gradle-config.
         minSdk = flutter.minSdkVersion
@@ -42,12 +51,33 @@ android {
         }
     }
 
+    val store = providers.environmentVariable("ORANGOOO_SIGNING_STORE").orNull
+    val passwordFile = providers.environmentVariable("ORANGOOO_SIGNING_PASSWORD_FILE").orNull
+    val releaseKey = signingConfigs.create("release") {
+        storeType = "PKCS12"
+        keyAlias = "orangooo"
+        // 始终配置签名，缺文件时由 validateSigningRelease 阻止产出。
+        storeFile = file(store ?: "MISSING_ORANGOOO_SIGNING_STORE")
+        val password = passwordFile?.let { file(it).readText().trimEnd() } ?: ""
+        storePassword = password
+        keyPassword = password
+    }
     buildTypes {
+        configureEach {
+            if (name == "debug" || name == "profile") applicationIdSuffix = ".$name"
+        }
         release {
-            // TODO: Add your own signing config for the release build.
-            // Signing with the debug keys for now, so `flutter run --release` works.
-            signingConfig = signingConfigs.getByName("debug")
+            signingConfig = if (legacyBridge) signingConfigs.getByName("debug") else releaseKey
             proguardFiles(getDefaultProguardFile("proguard-android-optimize.txt"), "proguard-rules.pro")
+        }
+    }
+}
+
+tasks.matching { !legacyBridge && it.name == "validateSigningRelease" }.configureEach {
+    doFirst {
+        require(!System.getenv("ORANGOOO_SIGNING_STORE").isNullOrBlank() &&
+                !System.getenv("ORANGOOO_SIGNING_PASSWORD_FILE").isNullOrBlank()) {
+            "Release requires ORANGOOO_SIGNING_STORE and ORANGOOO_SIGNING_PASSWORD_FILE"
         }
     }
 }

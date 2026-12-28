@@ -216,6 +216,7 @@ Future<void> syncDraftAttachments({
   String kind = 'item',
   List<NewAttachment>? imported,
 }) async {
+  await repo.checkEditSource(ownerType, ownerId, originals);
   final keepIds = <int>{
     for (final d in drafts)
       if (d.isExisting) d.existing!.id,

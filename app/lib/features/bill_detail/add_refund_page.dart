@@ -8,7 +8,9 @@ import '../../core/theme/app_tints.dart';
 import '../../core/utils/format.dart';
 import '../../core/utils/money.dart';
 import '../../core/widgets/candy_widgets.dart';
+import '../../core/widgets/load_failure.dart';
 import '../../data/database/app_database.dart';
+import '../../data/repositories/edit_conflict.dart';
 import '../../data/database/tables.dart';
 import '../../data/providers.dart';
 import '../../data/repositories/refund_repository.dart';
@@ -50,7 +52,9 @@ class _AddRefundPageState extends ConsumerState<AddRefundPage> {
 
   bool get _isEdit => widget.refundId != null;
   bool _loaded = false;
-  int _originalAmount = 0;
+  bool _editLoadFailed = false;
+  Refund? _originalRefund;
+  int get _originalAmount => _originalRefund?.amount ?? 0;
   List<Attachment> _originalAttachments = const [];
   String _initialSnapshot = '';
 
@@ -73,7 +77,13 @@ class _AddRefundPageState extends ConsumerState<AddRefundPage> {
       ].join('|');
 
   Future<void> _loadForEdit() async {
-    final detail = await ref.read(billRepositoryProvider).getBillDetail(widget.billId);
+    final BillDetail? detail;
+    try {
+      detail = await ref.read(billRepositoryProvider).getBillDetail(widget.billId);
+    } catch (_) {
+      if (mounted) setState(() => _editLoadFailed = true);
+      return;
+    }
     final item = detail?.refunds.where((r) => r.refund.id == widget.refundId).firstOrNull;
     if (!mounted) return;
     if (item == null) {
@@ -82,7 +92,7 @@ class _AddRefundPageState extends ConsumerState<AddRefundPage> {
       return;
     }
     setState(() {
-      _originalAmount = item.refund.amount;
+      _originalRefund = item.refund;
       _amountCtrl.text = formatCents(item.refund.amount);
       _reasonCtrl.text = item.refund.reason;
       _occurredAt = item.refund.occurredAt;
@@ -247,6 +257,7 @@ class _AddRefundPageState extends ConsumerState<AddRefundPage> {
     try {
       final billRepo = ref.read(billRepositoryProvider);
       final detail = await billRepo.getBillDetail(widget.billId);
+      if (!mounted) return;
       if (detail == null) throw _RefundValidationError('原账单不存在或已删除');
       final remaining =
           detail.bill.amount - detail.refundedCents - detail.reimbursedCents + _originalAmount;
@@ -267,12 +278,14 @@ class _AddRefundPageState extends ConsumerState<AddRefundPage> {
       final reason = _reasonCtrl.text.trim();
       // 新图片先存进图库，主记录和附件关联在同一个事务里：图片写失败时退款也回滚，重试不会多出一笔。
       final imported = await importPickedImages(mediaStore, _images, kind: 'refund');
+      if (!mounted) return;
       var refundId = 0;
       await db.transaction(() async {
         if (_isEdit) {
           refundId = widget.refundId!;
           await refunds.updateRefund(
             id: refundId,
+            expected: _originalRefund!,
             amountCents: cents,
             occurredAt: _occurredAt,
             reason: reason,
@@ -298,6 +311,8 @@ class _AddRefundPageState extends ConsumerState<AddRefundPage> {
       });
       if (!mounted) return;
       Navigator.of(context).pop(true);
+    } on EditConflict catch (e) {
+      if (mounted) showAppSnack(context, e.message);
     } on _RefundValidationError catch (e) {
       if (mounted) showAppSnack(context, e.message);
     } on RefundLimitError catch (e) {
@@ -309,8 +324,8 @@ class _AddRefundPageState extends ConsumerState<AddRefundPage> {
               : '退款不能超过可退金额 ${formatCents(e.maxCents, withSymbol: true)}',
         );
       }
-    } catch (e) {
-      if (mounted) showAppSnack(context, '保存退款失败：$e');
+    } catch (_) {
+      if (mounted) showAppSnack(context, '保存退款失败，请检查原账单和图片后重试');
     } finally {
       if (mounted) setState(() => _saving = false);
     }
@@ -322,6 +337,8 @@ class _AddRefundPageState extends ConsumerState<AddRefundPage> {
     final readOnly = ref.watch(ledgerReadOnlyReasonProvider);
     final detailAsync = ref.watch(billDetailProvider(widget.billId));
     final detail = detailAsync.value;
+    final failed = detailAsync.hasError || _editLoadFailed;
+    final loading = (_isEdit && !_loaded) || detailAsync.isLoading;
     // 可退 = 原金额 − 已退款 − 已报销（与仓库层 RefundRepository.refundableCents 一致）。
     final remaining = detail == null
         ? 0
@@ -359,7 +376,7 @@ class _AddRefundPageState extends ConsumerState<AddRefundPage> {
                     CandyPillButton(
                       label: _saving ? '保存中…' : '保存',
                       height: 30,
-                      onTap: _saving || readOnly != null ? null : _save,
+                      onTap: _saving || readOnly != null || failed || loading || detail == null ? null : _save,
                     ),
                   ],
                 ),
@@ -371,68 +388,71 @@ class _AddRefundPageState extends ConsumerState<AddRefundPage> {
                 child: NoticeBox(readOnly, tone: NoticeTone.warning),
               ),
             Expanded(
-              child: SingleChildScrollView(
+              child: failed
+                  ? LoadFailure(
+                      message: '退款信息加载失败',
+                      onRetry: () {
+                        if (detailAsync.hasError) ref.invalidate(billDetailProvider(widget.billId));
+                        if (_editLoadFailed) {
+                          setState(() => _editLoadFailed = false);
+                          _loadForEdit();
+                        }
+                      },
+                    )
+                  : loading
+                  ? const Center(child: CircularProgressIndicator())
+                  : detail == null
+                  ? const Center(child: Text('原账单不存在或已删除'))
+                  : SingleChildScrollView(
                 padding: const EdgeInsets.fromLTRB(16, 4, 16, 20),
                 child: Column(
                   crossAxisAlignment: CrossAxisAlignment.stretch,
                   children: [
-                    if (detail != null) ...[
-                      Container(
-                        padding: const EdgeInsets.all(10),
-                        decoration: BoxDecoration(
-                          color: c.surface,
-                          borderRadius: BorderRadius.circular(14),
-                          border: Border.all(color: c.border),
-                          boxShadow: c.shadow1,
-                        ),
-                        child: Row(
-                          children: [
-                            CategoryIconBox(category: detail.category, size: 36),
-                            const SizedBox(width: 9),
-                            Expanded(
-                              child: Column(
-                                crossAxisAlignment: CrossAxisAlignment.start,
-                                children: [
-                                  Text(
-                                    title,
-                                    maxLines: 1,
-                                    overflow: TextOverflow.ellipsis,
-                                    style: TextStyle(fontSize: 13, fontWeight: FontWeight.w800, color: c.text),
-                                  ),
-                                  const SizedBox(height: 2),
-                                  Text(
-                                    '原价 ${formatCents(detail.bill.amount, withSymbol: true)} · ${_isEdit ? '其他退款' : '已退'} ${formatCents(detail.refundedCents - _originalAmount, withSymbol: true)}',
-                                    style: TextStyle(fontSize: 9.5, fontWeight: FontWeight.w600, color: c.text2),
-                                  ),
-                                ],
-                              ),
-                            ),
-                            const SizedBox(width: 6),
-                            Column(
-                              crossAxisAlignment: CrossAxisAlignment.end,
+                    Container(
+                      padding: const EdgeInsets.all(10),
+                      decoration: BoxDecoration(
+                        color: c.surface,
+                        borderRadius: BorderRadius.circular(14),
+                        border: Border.all(color: c.border),
+                        boxShadow: c.shadow1,
+                      ),
+                      child: Row(
+                        children: [
+                          CategoryIconBox(category: detail.category, size: 36),
+                          const SizedBox(width: 9),
+                          Expanded(
+                            child: Column(
+                              crossAxisAlignment: CrossAxisAlignment.start,
                               children: [
-                                Text('可退', style: TextStyle(fontSize: 9, fontWeight: FontWeight.w700, color: c.text2)),
                                 Text(
-                                  formatCents(remaining < 0 ? 0 : remaining, withSymbol: true),
-                                  style: TextStyle(fontSize: 13, fontWeight: FontWeight.w800, color: c.pInk),
+                                  title,
+                                  maxLines: 1,
+                                  overflow: TextOverflow.ellipsis,
+                                  style: TextStyle(fontSize: 13, fontWeight: FontWeight.w800, color: c.text),
+                                ),
+                                const SizedBox(height: 2),
+                                Text(
+                                  '原价 ${formatCents(detail.bill.amount, withSymbol: true)} · ${_isEdit ? '其他退款' : '已退'} ${formatCents(detail.refundedCents - _originalAmount, withSymbol: true)}',
+                                  style: TextStyle(fontSize: 9.5, fontWeight: FontWeight.w600, color: c.text2),
                                 ),
                               ],
                             ),
-                          ],
-                        ),
-                      ),
-                      const SizedBox(height: 12),
-                    ] else
-                      Padding(
-                        padding: const EdgeInsets.symmetric(vertical: 10),
-                        child: Center(
-                          child: SizedBox(
-                            width: 22,
-                            height: 22,
-                            child: CircularProgressIndicator(strokeWidth: 2.5, color: c.primary),
                           ),
-                        ),
+                          const SizedBox(width: 6),
+                          Column(
+                            crossAxisAlignment: CrossAxisAlignment.end,
+                            children: [
+                              Text('可退', style: TextStyle(fontSize: 9, fontWeight: FontWeight.w700, color: c.text2)),
+                              Text(
+                                formatCents(remaining < 0 ? 0 : remaining, withSymbol: true),
+                                style: TextStyle(fontSize: 13, fontWeight: FontWeight.w800, color: c.pInk),
+                              ),
+                            ],
+                          ),
+                        ],
                       ),
+                    ),
+                    const SizedBox(height: 12),
                     Text('退款金额', style: TextStyle(fontSize: 12, fontWeight: FontWeight.w800, color: c.text)),
                     const SizedBox(height: 6),
                     Container(
@@ -471,7 +491,7 @@ class _AddRefundPageState extends ConsumerState<AddRefundPage> {
                             ),
                           ),
                           InkWell(
-                            onTap: detail == null || remaining <= 0
+                            onTap: remaining <= 0
                                 ? null
                                 : () => setState(() {
                                       _amountCtrl.text = formatCents(remaining);
@@ -629,7 +649,7 @@ class _AddRefundPageState extends ConsumerState<AddRefundPage> {
       onPopInvokedWithResult: (didPop, _) {
         if (!didPop) _close();
       },
-      child: page,
+      child: AbsorbPointer(absorbing: _saving, child: page),
     );
   }
 }

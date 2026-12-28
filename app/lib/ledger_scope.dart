@@ -223,12 +223,15 @@ class _LedgerScopeState extends State<LedgerScope> with WidgetsBindingObserver {
 
   /// 装好的独立新版叫过我们，就打开迁移页；平时什么也不做。
   Future<void> _openMigrationIfAsked() async {
-    if (!await _containers[_currentId]!.read(appInfoServiceProvider).takeMigrationRequest()) return;
+    final service = _containers[_currentId]!.read(appInfoServiceProvider);
+    final incoming = await LegacyHandoff.pending();
+    if (!incoming && !await service.takeMigrationRequest()) return;
+    final route = incoming ? AppRoutes.legacyImport : AppRoutes.settingsMigrate;
     // 刚启动时等第一屏出来再打开。
     await WidgetsBinding.instance.endOfFrame;
     if (!mounted) return;
     final router = _containers[_currentId]!.read(appRouterProvider);
-    if (router.state.matchedLocation != AppRoutes.settingsMigrate) unawaited(router.push(AppRoutes.settingsMigrate));
+    if (router.state.matchedLocation != route) unawaited(router.push(route));
   }
 
   @override

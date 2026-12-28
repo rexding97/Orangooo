@@ -1,13 +1,20 @@
 <?xml version="1.0" encoding="utf-8"?>
-<!-- Android 12 及以上的系统备份和换机迁移，内容与 backup_rules.xml 一致。 -->
+<!-- Android 12 及以上。云备份什么都不带：里面有账本、图片，以及明文保存的 AI 密钥和登录信息。
+     换机直传照旧，只排除换了手机也用不了的设备私钥，规则与 xml-v28/backup_rules.xml 一致。 -->
 <data-extraction-rules>
     <cloud-backup>
-        <exclude domain="sharedpref" path="mikanoo_p2p.xml" />
-        <exclude domain="sharedpref" path="FlutterSecureKeyStorage:mikanoo_p2p.xml" />
-        <exclude domain="sharedpref" path="FlutterSecureStorageConfiguration:mikanoo_p2p.xml" />
-        <exclude domain="sharedpref" path="p2p_service.xml" />
+        <exclude domain="root" path="." />
+        <exclude domain="file" path="." />
+        <exclude domain="database" path="." />
+        <exclude domain="sharedpref" path="." />
+        <exclude domain="external" path="." />
+        <exclude domain="device_root" path="." />
+        <exclude domain="device_file" path="." />
+        <exclude domain="device_database" path="." />
+        <exclude domain="device_sharedpref" path="." />
     </cloud-backup>
     <device-transfer>
+        <exclude domain="file" path="handoff/" />
         <exclude domain="sharedpref" path="mikanoo_p2p.xml" />
         <exclude domain="sharedpref" path="FlutterSecureKeyStorage:mikanoo_p2p.xml" />
         <exclude domain="sharedpref" path="FlutterSecureStorageConfiguration:mikanoo_p2p.xml" />

@@ -1,0 +1,16 @@
+<manifest xmlns:android="http://schemas.android.com/apk/res/android">
+    <!-- 只给正式包登记。调试包和测试包不能成为旧版账本的接收目标。 -->
+    <application>
+        <meta-data android:name="cn.rexding.orangooo.HANDOFF_VERSION" android:value="2"/>
+        <activity android:name=".LedgerActivity">
+            <intent-filter>
+                <action android:name="cn.rexding.tuantuan.action.RECEIVE_MIGRATION"/>
+                <category android:name="android.intent.category.DEFAULT"/>
+                <data android:mimeType="application/vnd.orangooo.migration+zip"/>
+            </intent-filter>
+        </activity>
+    </application>
+    <queries>
+        <package android:name="cn.rexding.tuantuan"/>
+    </queries>
+</manifest>

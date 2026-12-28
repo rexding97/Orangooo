@@ -9,6 +9,8 @@
 /// 这是启发式规则，认不出没有标签的人名；靠用户自己填的遮挡词补上。
 library;
 
+import '../import/import_privacy.dart' show looksLikeFullName;
+
 String _str(Object? v) => (v ?? '').toString().trim();
 
 /// 称呼不暴露身份，换掉反而让 AI 看不懂「老婆买的」是谁。
@@ -67,7 +69,7 @@ final _maskedPhoneRe = RegExp(r'\d{2,3}[ -]?\d{0,4}[*＊]{3,}\d{2,4}');
 /// 平台打过码的姓名：「丁**（先生）」「张*」。
 final _maskedNameRe = RegExp(r'\p{Script=Han}[*＊]+', unicode: true);
 final _idCardRe = RegExp(r'(?<![0-9A-Za-z])\d{17}[0-9Xx](?![0-9A-Za-z])');
-final _emailRe = RegExp(r'[A-Za-z0-9._%+-]+@[A-Za-z0-9-]+(?:\.[A-Za-z0-9-]+)+');
+final _emailRe = RegExp(r'[A-Za-z0-9._%+*-]+@[A-Za-z0-9-]+(?:\.[A-Za-z0-9-]+)+');
 final _plateRe = RegExp(r'[京沪粤浙苏皖鲁豫川湘鄂闽赣冀晋陕渝津黑吉辽蒙桂琼贵云藏甘青宁新][A-Z][·. ]?[A-Z0-9]{5,6}(?![A-Z0-9])');
 final _groupedCardRe = RegExp(r'(?<!\d)[3-6]\d{3}(?:[ -]\d{4}){3}(?:[ -]?\d{1,3})?(?![\d.])');
 final _longTokenRe = RegExp(r'(?<![0-9A-Za-z.])[0-9A-Za-z]{12,}(?![0-9A-Za-z.])');
@@ -92,6 +94,18 @@ final _codeLabelRe = RegExp(
   r'(?:订)?(?:编号|单号|号码|号|码)|券码|卡密|密码|身份证号?|证件号码?)'
   r'([:：\s]*)([0-9A-Za-z*][0-9A-Za-z* \-]{2,}[0-9A-Za-z*])',
 );
+
+/// 能对上具体某个人的号码：只在写明是什么号时才遮，光一串数字可能是商品或金额。
+const _personalLabel =
+    r'(?<![A-Za-z])(微信(?:号|ID)|QQ(?:\s*号码?)?|护照(?:号码?)?|通行证(?:号码?)?|(?:社保|医保|就诊|会员)卡?(?:号码?|编号)|'
+    r'(?:病历|门诊|住院|病案|登记)号|(?:用户|客户|会员|用电|用水|燃气)(?:户号|编号)|户号|学号|工号|用户(?:名|ID)|UID|账号)';
+// OCR 会把同一个号码拆成多组，每组都很短。前一组已是完整号码时，后面的是金额、日期或用量，不能吞掉。
+const _personalValue =
+    r'([:：\s]*)(?!\d[\d,]*\.\d|20\d\d-\d\d?-\d)([0-9A-Za-z][0-9A-Za-z_\-]*'
+    r'(?:(?<=(?<![0-9A-Za-z])[0-9A-Za-z]{1,5})\s+\d{2,5}(?!\d|[.,:：/\-]\d|\s*[元年月日度]))*)';
+final _personalNoRe = RegExp(_personalLabel + _personalValue, caseSensitive: false);
+final _personalLabelOnlyRe = RegExp(_personalLabel + r'[\s:：]*$', caseSensitive: false);
+final _personalNextRe = RegExp(r'^()' + _personalValue);
 final _codeLabelOnlyRe = RegExp(
   r'(?:订单编号|(?:订单|交易|商户|商家|支付|流水|运单|快递|转账)(?:单)?号|取件码|券码|提货码|核销码)[:：]?$',
 );
@@ -115,13 +129,27 @@ final _tripRe = RegExp(
 );
 final _tripWord = RegExp(r'^(起点|终点|上车|下车|出发|目的地|到达)');
 
-final _personLabelRe = RegExp(
-  r'(收货人|收件人|寄件人|联系人|乘车人|乘机人|乘客|入住人|就诊人|患者姓名|患者|持卡人|付款人|收款人|对方账户|姓名|户名|配送骑手|配送员|快递员|司机)'
-  r'([:：\s]+)([\p{Script=Han}A-Za-z*·]{1,20})',
+const _personLabel =
+    r'(收货人|收件人|寄件人|联系人|乘车人|乘机人|乘客|入住人|就诊人|患者姓名|患者|持卡人|付款人|收款人|对方账户|发票抬头|姓名|户名|配送骑手|配送员|快递员|司机)';
+const _personValue = r'([\p{Script=Han}A-Za-z*·]{1,20})';
+final _personLabelRe = RegExp(_personLabel + r'([:：\s]+)' + _personValue, unicode: true);
+// 「联系司机」「打赏司机」是按钮，标签必须在行首。
+final _personLabelOnlyRe = RegExp(r'^[^\p{L}\d]*' + _personLabel + r'[\s:：]*$', unicode: true);
+final _personNextRe = RegExp(
+  r'^()([:：\s]*)(?!实付|应付|金额|支付|合计|付款|交易|商品|订单|收款|商家|微信|开票|税号'
+  r'|已支付|总计|性别|年龄|电话|手机|余额|零钱|\p{Script=Han}*(?:银行|信用卡|储蓄卡|咖啡|奶茶|快车|专车))'
+  '$_personValue',
   unicode: true,
 );
 final _transferRe = RegExp(
-  r'((?:转账|红包|微信转账|二维码收款)[ \-—–－]*(?:来自|转给|付给|给))([ :：]*)([\p{Script=Han}A-Za-z*·]{1,20})',
+  r'((?:转账|红包|微信转账|二维码收款)[\s\-—–－]*(?:来自|转给|付给|给))([\s:：]*)' + _personValue,
+  unicode: true,
+);
+
+/// 「向王小明转账」。付款不算：「向瑞幸咖啡付款」后面是商户，遮了会认不出分类。
+final _transferToRe = RegExp(
+  r'(向)(\s*)(?!商家|对方|好友|朋友|银行|他人|亲友|微信|支付宝|余额宝|零钱通|\p{Script=Han}{0,4}[卡户])'
+  r'(\p{Script=Han}{2,6}?)(?=\s*(?:转账|发红包|发起转账))',
   unicode: true,
 );
 
@@ -163,7 +191,19 @@ const privacyPromptNote = '''
 
 class PrivacyMask {
   /// [members] 按成员列表的顺序；[words] 是用户自己填的遮挡词。
-  PrivacyMask({Iterable<String> members = const [], Iterable<String> words = const []}) {
+  /// [people] 是账单文件里找出来的人名和昵称，可能有几千个。
+  PrivacyMask({
+    Iterable<String> members = const [],
+    Iterable<String> words = const [],
+    Iterable<String> people = const [],
+  }) {
+    for (final raw in people) {
+      final name = raw.trim();
+      if (_isAlias(name)) (_people[name.codeUnitAt(0)] ??= []).add(name);
+    }
+    for (final list in _people.values) {
+      list.sort((a, b) => b.length.compareTo(a.length));
+    }
     var i = 0;
     for (final raw in members) {
       final name = raw.trim();
@@ -189,11 +229,18 @@ class PrivacyMask {
     return PrivacyMask(
       members: strings(context['members']),
       words: strings(context[privateWordsKey]),
+      people: strings(context[privatePeopleKey]),
     );
   }
 
   /// 上下文里放遮挡词的键；只给手机自己用，不写进提示词。
   static const privateWordsKey = 'private_words';
+
+  /// 账单文件里的人名，同样不写进提示词。
+  static const privatePeopleKey = 'private_people';
+
+  /// 第一个字 → 以它开头的名字，长的在前。名字多，不能拼成一条正则逐个试。
+  final _people = <int, List<String>>{};
 
   final _names = <String, String>{};
   RegExp? _namesRe;
@@ -229,16 +276,44 @@ class PrivacyMask {
     return _hide0(what);
   }
 
+  static final _letter = RegExp(r'[\p{L}\p{N}]', unicode: true);
+
+  /// 「李小团」这样的全名夹在句子里也换；昵称可能就是普通的词，前后没有别的字时才换。
+  String _peopleIn(String s) {
+    if (_people.isEmpty) return s;
+    bool letterAt(int i) => i >= 0 && i < s.length && _letter.hasMatch(s[i]);
+    final out = StringBuffer();
+    var i = 0;
+    while (i < s.length) {
+      if (s[i] == _open) {
+        final end = s.indexOf(_close, i);
+        if (end > 0) {
+          out.write(s.substring(i, end + 1));
+          i = end + 1;
+          continue;
+        }
+      }
+      final name = _people[s.codeUnitAt(i)]
+          ?.where((n) =>
+              s.startsWith(n, i) &&
+              ((n.length > 2 && looksLikeFullName(n)) || (!letterAt(i - 1) && !letterAt(i + n.length))))
+          .firstOrNull;
+      out.write(name == null ? s[i] : _token('人名', name));
+      i += name?.length ?? 1;
+    }
+    return out.toString();
+  }
+
   /// 只换成员名和遮挡词。整段提示词拼好后再过一遍，结构化的名称（成员列表、分类名）也不会漏。
   String names(String s) {
     final re = _namesRe;
-    if (re == null) return s;
-    return s.replaceAllMapped(re, (m) {
+    if (re == null) return _peopleIn(s);
+    return _peopleIn(s.replaceAllMapped(re, (m) {
       final word = m.group(0)!;
       final token = _names[word]!;
       _valueOf[token] = word;
       return token;
-    });
+    }));
   }
 
   /// 遮住一段自由文字。不增减行数：金额核对要靠行号对回原文。
@@ -246,6 +321,8 @@ class PrivacyMask {
     if (s.isEmpty) return s;
     final out = <String>[];
     var pending = '';
+    String? numberLabel;
+    var personLabel = false;
     for (final raw in s.split('\n')) {
       final line = raw.trimRight();
       final previous = pending;
@@ -266,7 +343,12 @@ class PrivacyMask {
           !_moneyRe.hasMatch(line)) {
         out.add(_hide('收货信息'));
       } else {
-        out.add(_keepMoney(raw, _line(names(raw))));
+        out.add(_keepMoney(raw, _line(names(raw), numberLabel, personLabel)));
+      }
+      // 仅在同一张图的下一条非空行生效，保留中间所有空行和原行号。
+      if (line.isNotEmpty) {
+        numberLabel = _personalLabelOnlyRe.firstMatch(line)?.group(1);
+        personLabel = _personLabelOnlyRe.hasMatch(line);
       }
     }
     return out.join('\n');
@@ -277,7 +359,7 @@ class PrivacyMask {
       _maskedPhoneRe.hasMatch(line) ||
       RegExp(r'[省市区县镇乡路街].*\d|\d ?[号栋幢室]').hasMatch(line);
 
-  String _line(String line) {
+  String _line(String line, String? numberLabel, bool personLabel) {
     final hasPhone = _phoneRe.hasMatch(line) || _maskedPhoneRe.hasMatch(line);
     // 「张*，86-138****5678，广东省广州市…」这样的整行都是收货信息。
     if (hasPhone && _regionRe.hasMatch(line.replaceAll(_moneyRe, ''))) {
@@ -286,6 +368,11 @@ class PrivacyMask {
     }
     if (_maskedPhoneRe.hasMatch(line) && _contactRe.hasMatch(line)) return _hide('收货信息');
     if (_maskedPhoneRe.hasMatch(line) && _maskedNameRe.hasMatch(line)) return _hide('收货信息');
+    if (line.contains('@')) line = line.replaceAllMapped(_emailRe, (_) => _hide('邮箱'));
+    if (numberLabel != null) {
+      line = line.replaceFirstMapped(_personalNextRe, (m) => _personalNumber(m, numberLabel));
+    }
+    if (personLabel) line = line.replaceFirstMapped(_personNextRe, _person);
     return line
         .replaceAllMapped(_deliveryLabelRe, (m) {
           final value = m.group(2)!.trim();
@@ -299,6 +386,7 @@ class PrivacyMask {
               ? '${m.group(1)} ${_hide('已略')}'
               : m.group(0)!;
         })
+        .replaceAllMapped(_personalNoRe, _personalNumber)
         .replaceAllMapped(_idCardRe, (_) => _hide('证件号'))
         .replaceAllMapped(_maskedPhoneRe, (m) {
           final d = m.group(0)!.replaceAll(RegExp(r'\D'), '');
@@ -316,7 +404,6 @@ class PrivacyMask {
           return card && line.contains(RegExp('卡|银行')) ? _hide('卡号 尾号${_last4(v)}') : _hide('单号');
         })
         .replaceAllMapped(_dashedCodeRe, (_) => _hide('单号'))
-        .replaceAllMapped(_emailRe, (_) => _hide('邮箱'))
         .replaceAllMapped(_plateRe, (_) => _hide('车牌'))
         .replaceAllMapped(_tripRe, (m) {
           final place = m.group(3)!;
@@ -327,14 +414,26 @@ class PrivacyMask {
         .replaceAllMapped(_unitRe, (m) => _token('地点', m.group(0)!))
         .replaceAllMapped(_addressRe, (m) => _token('地点', m.group(0)!))
         .replaceAllMapped(_transferRe, _person)
+        .replaceAllMapped(_transferToRe, _person)
         .replaceAllMapped(_riderRe, _person)
         .replaceAllMapped(_personLabelRe, _person)
         .replaceAllMapped(_titledRe, (m) => _token('人名', m.group(0)!));
   }
 
+  String _personalNumber(Match m, [String? previousLabel]) {
+    final label = previousLabel ?? m.group(1)!;
+    final value = m.group(3)!;
+    // 微信号可以全是字母，QQ Music 等商品名保留。
+    if (value.length < 5 || _timestampRe.hasMatch(value) ||
+        (!label.startsWith('微信') && value.replaceAll(RegExp(r'\D'), '').length < 4)) {
+      return m.group(0)!;
+    }
+    return m.group(1)! + m.group(2)! + _hide('已略');
+  }
+
   String _person(Match m) {
     final name = m.group(3)!;
-    if (_companyRe.hasMatch(name)) return m.group(0)!;
+    if (_companyRe.hasMatch(name) || _kinship.contains(name)) return m.group(0)!;
     return '${m.group(1)}${m.group(2)}${_token('人名', name)}';
   }
 

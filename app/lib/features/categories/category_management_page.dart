@@ -18,6 +18,7 @@ import '../../core/theme/app_tints.dart';
 import '../../core/utils/money.dart';
 import '../../core/widgets/candy_widgets.dart';
 import '../../core/widgets/drag_effects.dart';
+import '../../core/widgets/load_failure.dart';
 import '../../data/database/app_database.dart';
 import '../../data/database/tables.dart';
 import '../../data/providers.dart';
@@ -75,6 +76,7 @@ class _CategoryManagementPageState
     extends ConsumerState<CategoryManagementPage> {
   late CategoryKind _kind = widget.initialKind;
   bool _loading = true;
+  bool _loadFailed = false;
   bool _saving = false;
   bool _importing = false;
   bool _dirty = false;
@@ -95,7 +97,9 @@ class _CategoryManagementPageState
   @override
   void initState() {
     super.initState();
-    WidgetsBinding.instance.addPostFrameCallback((_) => _load());
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (mounted) _load();
+    });
   }
 
   Future<void> _load() async {
@@ -115,10 +119,12 @@ class _CategoryManagementPageState
         if (firstTop.isNotEmpty) _expanded.add(firstTop.first.id);
         _loading = false;
       });
-    } catch (e) {
+    } catch (_) {
       if (!mounted) return;
-      setState(() => _loading = false);
-      showAppSnack(context, '读取分类失败：${_err(e)}');
+      setState(() {
+        _loading = false;
+        _loadFailed = true;
+      });
     }
   }
 
@@ -1045,7 +1051,7 @@ class _CategoryManagementPageState
                         key: const ValueKey('category-done'),
                         label: _saving ? '保存中…' : '完成',
                         height: 32,
-                        onTap: _saving ? null : _done,
+                        onTap: _loading || _loadFailed || _saving ? null : _done,
                       ),
                     ],
                   ),
@@ -1084,7 +1090,19 @@ class _CategoryManagementPageState
                   ),
                 ),
               Expanded(
-                child: _loading
+                child: _loadFailed
+                    ? LoadFailure(
+                        message: '分类加载失败',
+                        onRetry: () {
+                          if (_loading) return;
+                          setState(() {
+                            _loadFailed = false;
+                            _loading = true;
+                          });
+                          _load();
+                        },
+                      )
+                    : _loading
                     ? Center(
                         child: SizedBox(
                           width: 26,

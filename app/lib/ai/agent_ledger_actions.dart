@@ -52,10 +52,10 @@ String _ledgerName(Object? raw) {
   return name;
 }
 
-ConflictEntry _conflict(P2pLedgerService? p2p, Object? raw) {
-  if (p2p == null) throw const AgentActionException('这本账没有用设备直连，没有冲突记录');
+Future<ConflictEntry> _conflict(ConflictSource source, Object? raw) async {
   final id = _number(raw, 'id');
-  final entry = p2p.conflicts.where((c) => c.id == id).firstOrNull;
+  await source.ready;
+  final entry = source.conflicts.where((c) => c.id == id).firstOrNull;
   if (entry == null) throw AgentActionException('没有 $id 这条冲突，先用 app.get 看 sync');
   if (entry.state == ConflictState.restored) throw const AgentActionException('这一条已经换回来了');
   return entry;
@@ -138,7 +138,7 @@ extension AssistantSteps on AssistantApp {
           data: {'id': ledger.localId, 'name': ledger.name, 'leaves': true},
         );
       case 'conflict.restore':
-        final entry = _conflict(ref.read(p2pLedgerServiceProvider), args['id']);
+        final entry = await _conflict(ref.read(conflictSourceProvider), args['id']);
         final names = await namesByUuid();
         return card(
           entry.keptDeleted ? '恢复「${conflictTitle(entry)}」' : '换回「${conflictTitle(entry)}」的另一版',
@@ -192,9 +192,9 @@ extension AssistantSteps on AssistantApp {
         leave(id);
         return done('正在打开「${v['name']}」');
       case 'conflict.restore':
-        final p2p = ref.read(p2pLedgerServiceProvider);
-        final entry = _conflict(p2p, v['id']);
-        await p2p!.restoreConflict(entry.id);
+        final source = ref.read(conflictSourceProvider);
+        final entry = await _conflict(source, v['id']);
+        await source.restoreConflict(entry.id);
         return done(entry.keptDeleted ? '已恢复' : '已换回那一版');
       case 'trigger.add':
         if (!await capture.autoShowManualPage(v['id'] as int)) {

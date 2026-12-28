@@ -7,6 +7,7 @@ import '../../core/utils/format.dart';
 import '../../core/utils/money.dart';
 import '../../core/utils/tag_style.dart';
 import '../../core/widgets/candy_widgets.dart';
+import '../../core/widgets/load_failure.dart';
 import '../../data/database/tables.dart';
 import '../../data/providers.dart';
 import '../../data/repositories/models.dart';
@@ -66,7 +67,12 @@ class _PeekCard extends ConsumerWidget {
           side: BorderSide(color: c.border),
         ),
         clipBehavior: Clip.antiAlias,
-        child: detail == null
+        child: async.hasError
+            ? LoadFailure(
+                message: '相似账单加载失败',
+                onRetry: () => ref.invalidate(billDetailProvider(billId)),
+              )
+            : detail == null
             ? SizedBox(
                 height: 72,
                 child: Center(

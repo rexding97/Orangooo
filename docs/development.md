@@ -45,7 +45,29 @@ python3 -B tools/test_check_ledger.py
 
 ## Android 构建注意
 
-- 发布构建请配置自己的 keystore；`key.properties`、`*.jks`、`*.keystore` 已被 `.gitignore` 忽略，**不要提交**。
+v0.7.0 起正式应用 ID 为 `cn.rexding.orangooo`，调试包和性能测试包分别追加 `.debug` 和 `.profile`。Kotlin 命名空间保留 `cn.rexding.tuantuan`。启动默认图标用 `adb shell am start -n cn.rexding.orangooo/cn.rexding.tuantuan.MainActivity`。迁移接收动作只在正式构建登记，测试时请使用隔离设备和虚构账本。
+
+Release 需要仓库外的 PKCS12 签名文件，别名 `orangooo`，私钥和证书库使用同一口令。将单行口令放在仅自己可读的文件中。环境变量只传文件的绝对路径。不要把密钥或口令放进 Dart 配置、仓库或日志。缺少正式配置时构建会失败，普通开发可用 `flutter run`。
+
+```bash
+# 在 app/ 执行，替换为自己的路径
+export ORANGOOO_SIGNING_STORE=/path/to/release.p12
+export ORANGOOO_SIGNING_PASSWORD_FILE=/path/to/release.pass
+flutter build apk --release
+```
+
+官方证书 SHA-256 为 `69a11f1c32f3cc74e58c59ac1b9d6828cffdf717a217859eb258acd7c41c3b7c`。在仓库根目录执行 `sh tools/verify_release_apk.sh 文件名 版本名 实际版本号` 校验官方 APK 的证书、应用 ID、versionName、versionCode 和调试标志。分架构打包时，以输出 APK 中的 versionCode 为准。自行分发的构建请使用自己的应用 ID、签名和更新渠道，勿与官方包混用。
+
+#### 同机交接验收包
+
+具备原版签名环境和新版正式签名的维护者，设置 `ANDROID_HOME` 和上述签名路径、完成 Flutter 依赖准备后，准备好 `app/dart_defines.local.json`（内置服务地址），可在根目录执行 `sh tools/build_handoff_pair.sh <过渡包编号> <过渡包文件名> <新版版本名> <新版编号> <新版文件名>`。该脚本只在本地构建并校验两份 arm64 APK，不发布或修改更新源。
+
+| 用途 | 应用 ID | 版本及实际 versionCode |
+| --- | --- | --- |
+| 覆盖 v0.6.8，提供本机快照 | `cn.rexding.tuantuan` | 0.6.9 · 4000 加编号 |
+| 接收快照并登记账本 | `cn.rexding.orangooo` | 参数指定的版本 · 4000 加编号 |
+
+旧包构建单独启用 `ORANGOOO_LEGACY_BRIDGE=1`，使用与 v0.6.8 一致的原证书。普通 release 仍要求新版正式签名。两端还要核对交接能力，仅包名匹配无法交接。后续发布包的实际版本号须高于同应用 ID 的候选包。按[跨包故障模拟](../app/scenarios/README.md#android-跨包迁移)在隔离设备验收。
 - 主 Manifest 不允许明文 HTTP；本地开发调试可用 debug 构建（`android/app/src/debug/AndroidManifest.xml` 允许 localhost/局域网 http）。
 - 截屏记账默认关闭；改动 `AutoBillAccessibilityService` 时请保持：
   - 自己的无障碍服务类名，不伪装成系统服务；

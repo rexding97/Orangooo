@@ -42,6 +42,12 @@ Android App（Flutter）
 
 设备直连通过 [p2p](../app/lib/p2p/) 交换版本和记录，独立于上述 HTTP 流程。网盘备份由 [cloud_backup](../app/lib/data/cloud_backup/) 实现，恢复步骤见[备份与恢复](backup-restore.md)。
 
+### Android 同机交接
+
+旧包过渡版在常规账本和同步服务启动前进入交接页。[快照](../app/lib/data/backup/handoff_snapshot.dart)逐本保存业务表、删除历史、草稿、媒体和允许迁移的同步信息。[旧端交接记录](../app/android/app/src/main/kotlin/cn/rexding/tuantuan/HandoffJournal.kt)保存会话、摘要和移交决定。旧端可在准备阶段取消，提交后只允许原目标安装实例继续。
+
+[新版登记](../app/lib/data/ledgers/handoff_registration.dart)先写入不可见的暂存库，关闭重开并核验，取得旧端决定后在登记库事务里整批公开。提交回执丢失时按同一会话重试。仅本机账本恢复可写，归档保持只读。其余账本以 `handoff` 状态等待[服务器核对](sync-protocol.md#同机交接后的首次同步)或直连重新配对。重启补登记与正常解锁都要求 `handoff_verified=1` 且不存在 `handoff_pending`。手选旧格式文件仅能导入本机副本。
+
 ## 4. 服务端数据表
 
 | 表 | 作用 |
@@ -53,6 +59,7 @@ Android App（Flutter）
 | `ledger_invites` | 加入账本的邀请码 |
 | `records` | 每个账本的同步记录 `(ledger_id, uuid)` |
 | `ledger_blobs` | 每个账本引用的 blob sha256（访问控制） |
+| `pending_blob_deletions` | 注销后待清理的独享图片摘要，v10 起与账号删除同事务登记 |
 | `ledger_past_members` | 退出后重新加入时复用成员身份 |
 | `register_invites` | 注册邀请码，与账本邀请码分开 |
 | `ai_usage` / `trial_devices` | AI 用量和试用设备记录 |

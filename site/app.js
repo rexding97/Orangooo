@@ -103,15 +103,3 @@ $('[data-undo]').addEventListener('click', (e) => {
   const dark = chat.classList.toggle('dark');
   e.target.textContent = dark ? '撤销' : '再换回深色';
 });
-
-// 微信内置浏览器会拦下安装包，点下载时改为说明怎么做。
-if (/MicroMessenger/i.test(navigator.userAgent)) {
-  const hint = $('.wechat');
-  hint.hidden = false;
-  for (const a of document.querySelectorAll('[data-apk]')) {
-    a.addEventListener('click', (e) => {
-      e.preventDefault();
-      hint.scrollIntoView({ block: 'center' });
-    });
-  }
-}

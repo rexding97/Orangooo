@@ -1,0 +1,58 @@
+<!doctype html>
+<html lang="zh-CN" data-page="{{page}}">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>下载 - 橙团记账</title>
+<meta name="description" content="下载橙团记账 v{{version}} 安卓安装包，附安装步骤、从 v0.6.x 换版的步骤和文件校验。">
+<meta name="theme-color" content="#FFF9F2">
+<link rel="canonical" href="{{url}}/{{page}}">
+<link rel="icon" href="icon.svg" type="image/svg+xml">
+<link rel="stylesheet" href="style.css?v={{asset}}">
+<script src="page.js?v={{asset}}"></script>
+</head>
+<body>
+<a class="skip" href="#main">跳到正文</a>
+{{header}}
+<main id="main" class="doc">
+<div class="get">
+  <div>
+    <h1>下载安卓版</h1>
+    <p class="meta">v{{version}}，{{size}} MB，需要 Android 7.0 及以上的 64 位手机</p>
+    <p class="cta"><a class="btn" href="{{apk}}" data-apk>下载安装包</a></p>
+    <p class="wechat" hidden>微信里不能直接下载安装包。点右上角的“…”，选“在浏览器打开”，再点下载。</p>
+    <p class="note">下载慢或打不开？<a href="{{github}}" data-apk>从 GitHub 下载</a>，是同一个安装包。</p>
+  </div>
+  <div class="qr">{{qr}}<p>在电脑上看？用手机扫码下载</p></div>
+</div>
+
+<p class="warn"><b>手机上已经有 v0.6.x？</b>不要卸载旧版，先看<a href="#upgrade">换版步骤</a>。</p>
+
+<h2 id="install">第一次安装</h2>
+<ol>
+  <li>下载完成后点开安装包。系统会问是否允许浏览器安装应用，选允许。</li>
+  <li>手机可能提示“来源未知”，因为它不是从应用商店下载的。继续安装即可。</li>
+  <li>装好就能用，不用注册。AI 功能每部手机可以免费体验 200&nbsp;次，也不用填密钥。</li>
+</ol>
+<p>从 v0.7.0 起，以后升级直接下载新版覆盖安装，账单会保留。</p>
+
+<h2 id="upgrade">从 v0.6.x 换到新版</h2>
+<p>新版换了安装包，会和旧版同时装在手机上，不会自动带走旧账本。请按顺序来：</p>
+<ol>
+  <li>先<a href="{{legacy_apk}}" data-apk>下载过渡版 v{{legacy_version}}</a>，直接覆盖安装旧版。在旧版里点更新，装的也是它。</li>
+  <li>再<a href="{{apk}}" data-apk>下载新版 v{{version}}</a>并安装。</li>
+  <li>打开旧版，点“暂停旧版并准备本机交接”，再到新版“我的 › 从旧版导入”接管账本，逐本核对。</li>
+  <li>服务器账本接管后要登录原账号，直连账本要另一台手机协助重新配对。全部核对完再考虑卸载旧版。</li>
+</ol>
+<p>过渡版也可以<a href="{{legacy_github}}" data-apk>从 GitHub 下载</a>。</p>
+
+<h2 id="verify">核对文件</h2>
+<p>想确认安装包没被改过，可以比对 SHA-256：</p>
+<dl class="sums">
+  <dt>新版 v{{version}}</dt><dd><code>{{sha256}}</code></dd>
+  <dt>过渡版 v{{legacy_version}}</dt><dd><code>{{legacy_sha256}}</code></dd>
+</dl>
+</main>
+{{footer}}
+</body>
+</html>

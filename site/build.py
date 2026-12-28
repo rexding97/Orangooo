@@ -26,8 +26,9 @@ from PIL import Image
 SITE = Path(__file__).resolve().parent
 ROOT = SITE.parent
 OUT = ROOT / 'dist/site'
-REPO = 'https://github.com/rexding97/orangooo/blob/main/'
-RELEASES = 'https://github.com/rexding97/orangooo/releases'
+REPO = 'https://github.com/rexding97/orangooo'
+BLOB = f'{REPO}/blob/main/'
+RELEASES = f'{REPO}/releases'
 SHOTS = ['review', 'devices', 'assistant']
 FIRST_LISTED = (0, 4, 0)  # 更早的版本不在现在的仓库里
 APP_CHANGELOG = 12  # App 里最多列这么多个版本
@@ -62,9 +63,39 @@ def to_html(text):
     out = markdown.markdown(text, extensions=['tables', 'sane_lists'], tab_length=2)
     # 标题编号和 GitHub 一样，文内「见第几节」才跳得过去。
     out = re.sub(r'<h([2-4])>(.*?)</h\1>', lambda m: f'<h{m[1]} id="{anchor(m[2])}">{m[2]}</h{m[1]}>', out)
-    # 文档之间的相对链接指到仓库里。
+    # 官网上有的文档留在站内，其余相对链接指到仓库里。
     # 隐私说明里的相对 docs/，更新记录里的已经带着 docs/。
-    return re.sub(r'href="(?!https?:|#)(?:docs/)?([^"]+)"', lambda m: f'href="{REPO}docs/{m[1]}"', out)
+    out = re.sub(r'href="(?:docs/)?privacy\.md(#[^"]+)?"', lambda m: f'href="privacy.html{m[1] or ""}"', out)
+    return re.sub(r'href="(?!https?:|#|privacy\.html)(?:docs/)?([^"]+)"', lambda m: f'href="{BLOB}docs/{m[1]}"', out)
+
+
+def toc(body):
+    items = re.findall(r'<h2 id="([^"]+)">(.*?)</h2>', body)
+    links = ''.join(f'<li><a href="#{i}">{re.sub(r"^[0-9]+[.] ", "", t)}</a></li>' for i, t in items)
+    return body.replace('</h1>', f'</h1>\n<nav class="toc" aria-label="本页目录"><ol>{links}</ol></nav>', 1)
+
+
+def outside(page):
+    """去别的网站的链接开新标签，样式里会带上 ↗；下载安装包的除外。"""
+    return re.sub(r'<a (?![^>]*data-apk)([^>]*href="https?://[^>]*)>', r'<a \1 target="_blank" rel="noopener">', page)
+
+
+def check_links(pages):
+    """站内链接、锚点和指向仓库文件的链接都要真的存在。"""
+    ids = {name: re.findall(r'\bid="([^"]+)"', page) for name, page in pages.items()}
+    for name, page in pages.items():
+        for href in map(html.unescape, re.findall(r'<a [^>]*href="([^"]+)"', page)):
+            if href.startswith(f'{REPO}/blob/main/') or href.startswith(f'{REPO}/tree/main/'):
+                path = href.removeprefix(REPO).split('/', 3)[3].split('#')[0]
+                ok = (ROOT / path).exists()
+            elif re.match(r'https?:', href):
+                continue
+            else:
+                file, _, mark = href.partition('#')
+                file = name if not file else 'index.html' if file == './' else file
+                ok = (ids[file].count(mark) == 1 if mark else True) if file in ids else (OUT / file).is_file()
+            if not ok:
+                raise SystemExit(f'{name} 里的链接打不开：{href}')
 
 
 def releases():
@@ -127,12 +158,13 @@ def main():
     shutil.copy2(old_apk, OUT / 'download')
     shutil.copytree(SITE / 'shots', OUT / 'shots')
     shutil.copy2(ROOT / 'design/app_icon.svg', OUT / 'icon.svg')
-    for f in ('style.css', 'app.js', 'og.png'):
+    for f in ('style.css', 'app.js', 'page.js', 'og.png'):
         shutil.copy2(SITE / f, OUT)
 
     url = args.url.rstrip('/')
     values = {
         'url': url,
+        'repo': REPO,
         'version': version,
         'size': f"{latest['size'] / 1e6:.0f}",
         'sha256': latest['sha256'],
@@ -142,30 +174,32 @@ def main():
         'legacy_sha256': legacy['sha256'],
         'legacy_github': f'{RELEASES}/download/v{version}/{old_apk.name}',
         'github': f'{RELEASES}/download/v{version}/{apk.name}',
-        'asset': hashlib.sha256((SITE / 'style.css').read_bytes() + (SITE / 'app.js').read_bytes()).hexdigest()[:8],
-        'qr': segno.make(f'{url}/#download', error='m').svg_inline(border=0, dark='#4A3F3A', omitsize=True),
+        'asset': hashlib.sha256(b''.join((SITE / f).read_bytes() for f in ('style.css', 'app.js', 'page.js'))).hexdigest()[:8],
+        'qr': segno.make(f'{url}/download.html', error='m').svg_inline(border=0, dark='#4A3F3A', omitsize=True),
         'icp': f' <a href="https://beian.miit.gov.cn/">{html.escape(args.icp)}</a>' if args.icp else '',
     }
-    values['footer'] = (SITE / 'footer.html').read_text().replace('{{icp}}', values['icp'])
 
-    def render(template, **extra):
-        page = (SITE / template).read_text()
-        page = re.sub(r'\{\{icon:([\w-]+)\}\}', lambda m: icon(m[1]), page)
-        page = re.sub(r'\{\{(\w+)\}\}', lambda m: {**values, **extra}[m[1]], page)
-        return page
+    def render(template, page, **extra):
+        own = {**values, **extra, 'page': page}
+        text = (SITE / template).read_text()
+        for part in ('header', 'footer'):
+            text = text.replace('{{%s}}' % part, (SITE / f'{part}.html').read_text().strip())
+        text = text.replace(f'href="{page}"', f'href="{page}" aria-current="page"')
+        text = re.sub(r'\{\{icon:([\w-]+)\}\}', lambda m: icon(m[1]), text)
+        return outside(re.sub(r'\{\{(\w+)\}\}', lambda m: own[m[1]], text))
 
-    index = render('index.html')
     privacy = to_html((ROOT / 'docs/privacy.md').read_text())
-    targets = re.findall(r'<h[2-4] id="([^"]+)"', privacy)
-    references = re.findall(r'href="#([^"]+)"', privacy) + re.findall(r'href="privacy\.html#([^"]+)"', index)
-    for ref in set(references):
-        if targets.count(ref) != 1:
-            raise SystemExit(f'隐私说明章节链接缺失或重复：#{ref}')
-    (OUT / 'index.html').write_text(index)
-    (OUT / 'privacy.html').write_text(render('doc.html', title='隐私与数据边界', page='privacy.html', body=privacy))
     log = '# 更新记录\n\n' + '\n\n'.join(f'## v{v}（{d}）\n\n{body}' for v, d, body in listed)
-    log += f'\n\n更早的版本见 [GitHub 上的更新记录]({REPO}CHANGELOG.md)。'
-    (OUT / 'changelog.html').write_text(render('doc.html', title='更新记录', page='changelog.html', body=to_html(log)))
+    log += f'\n\n更早的版本见 [GitHub 上的更新记录]({BLOB}CHANGELOG.md)。'
+    pages = {
+        'index.html': render('index.html', 'index.html'),
+        'download.html': render('download.html', 'download.html'),
+        'privacy.html': render('doc.html', 'privacy.html', title='隐私与数据边界', body=toc(privacy)),
+        'changelog.html': render('doc.html', 'changelog.html', title='更新记录', body=to_html(log)),
+    }
+    check_links(pages)
+    for name, page in pages.items():
+        (OUT / name).write_text(page)
     # App 每天来取一次：最新版本、更新内容和公告。
     # orangooo.json 给新版读，app.json 给换包名以前的旧版读。
     # App 里的更新说明不显示链接，只留文字。

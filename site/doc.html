@@ -1,5 +1,5 @@
 <!doctype html>
-<html lang="zh-CN">
+<html lang="zh-CN" data-page="{{page}}">
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
@@ -8,13 +8,12 @@
 <link rel="canonical" href="{{url}}/{{page}}">
 <link rel="icon" href="icon.svg" type="image/svg+xml">
 <link rel="stylesheet" href="style.css?v={{asset}}">
+<script src="page.js?v={{asset}}"></script>
 </head>
 <body>
-<header class="top">
-  <a class="brand" href="./"><img src="icon.svg" alt="" width="36" height="36">橙团记账</a>
-  <nav aria-label="主要"><a class="btn small" href="./#download">下载</a></nav>
-</header>
-<main class="doc">
+<a class="skip" href="#main">跳到正文</a>
+{{header}}
+<main id="main" class="doc">
 {{body}}
 </main>
 {{footer}}

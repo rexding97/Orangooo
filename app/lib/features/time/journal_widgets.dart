@@ -63,9 +63,8 @@ class _GridPainter extends CustomPainter {
 
   @override
   void paint(Canvas canvas, Size size) {
-    final clip = RRect.fromRectAndRadius(Offset.zero & size, const Radius.circular(20));
-    canvas.save();
-    canvas.clipRRect(clip);
+    // 画布在这次绘制结束后由框架还原，裁剪不会漏到外面。
+    canvas.clipRRect(RRect.fromRectAndRadius(Offset.zero & size, const Radius.circular(20)));
     final paint = Paint()
       ..color = color
       ..strokeWidth = 0.6;
@@ -75,7 +74,6 @@ class _GridPainter extends CustomPainter {
     for (var y = _cell; y < size.height; y += _cell) {
       canvas.drawLine(Offset(0, y), Offset(size.width, y), paint);
     }
-    canvas.restore();
   }
 
   @override
@@ -111,7 +109,6 @@ class _TapePainter extends CustomPainter {
   @override
   void paint(Canvas canvas, Size size) {
     final rect = Offset.zero & size;
-    canvas.save();
     canvas.clipRect(rect);
     canvas.drawRect(rect, Paint()..color = color.withValues(alpha: 0.78));
     final stripe = Paint()
@@ -120,7 +117,6 @@ class _TapePainter extends CustomPainter {
     for (var x = -size.height; x < size.width + size.height; x += 11) {
       canvas.drawLine(Offset(x, size.height), Offset(x + size.height, 0), stripe);
     }
-    canvas.restore();
   }
 
   @override

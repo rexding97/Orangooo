@@ -135,8 +135,6 @@ void main() {
     await tester.tap(key('nav-time'));
     await settle(tester);
     expect(tester.widget<GestureDetector>(key('home-ai-button')).onTap, isNull);
-    expect(find.text('写一篇'), findsNothing);
-    expect(find.text('写两句'), findsNothing);
     await tester.tap(key('nav-bills'));
     await settle(tester);
 

@@ -8,7 +8,6 @@
 Android App（Flutter）
   ├─ 本地 SQLite（Drift）：ledgers / members / accounts / categories / tags / bills / ...
   ├─ 本地图片目录 + 内容寻址缩略图
-  ├─ 本机手账：每本账私有目录下的 time_journal/，按账本 UUID 隔离，每月一个 JSON，选中的照片另存副本
   ├─ 多账本：一本账一个数据库和图片目录，登记在 app_registry；各自选同步方式
   ├─ 备份：本地 ZIP 导出与恢复，或加密后上传 WebDAV（可选）
   ├─ 服务器同步：outbox / sync_meta / tombstones → HTTP /v1/sync/*

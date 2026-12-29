@@ -1,10 +1,8 @@
 // 主页 UX 回归：窄屏 + 大字号不溢出；多选不跳动、返回键先退出多选。
 import 'dart:async';
-import 'dart:convert';
 import 'dart:io';
 import 'package:chengtuan_ledger/core/theme/home_layout.dart';
 
-import 'package:archive/archive_io.dart';
 import 'package:drift/native.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_test/flutter_test.dart';
@@ -16,7 +14,6 @@ import 'package:chengtuan_ledger/ai/assistant_controller.dart';
 import 'package:chengtuan_ledger/core/router/app_router.dart';
 import 'package:chengtuan_ledger/core/theme/theme_controller.dart';
 import 'package:chengtuan_ledger/core/widgets/svg_asset_cache.dart';
-import 'package:chengtuan_ledger/data/backup/ledger_backup.dart';
 import 'package:chengtuan_ledger/data/database/app_database.dart';
 import 'package:chengtuan_ledger/data/database/tables.dart';
 import 'package:chengtuan_ledger/data/demo_seed.dart';
@@ -183,22 +180,6 @@ Future<void> _settle(WidgetTester tester) async {
   }
 }
 
-// 文件读写用真实时钟，等待对应内容出现，不用固定延时猜测磁盘速度。
-Future<void> _waitJournal(WidgetTester tester, String text, {String? removed}) async {
-  await _settle(tester);
-  for (var i = 0; i < 100; i++) {
-    if (find.text(text).evaluate().isNotEmpty &&
-        (removed == null || find.text(removed).evaluate().isEmpty) &&
-        find.byKey(const ValueKey('journal-text')).evaluate().isEmpty) {
-      break;
-    }
-    await tester.runAsync(() => Future<void>.delayed(const Duration(milliseconds: 10)));
-    await tester.pump(const Duration(milliseconds: 100));
-  }
-  await _settle(tester);
-  expect(find.text(text), findsWidgets);
-}
-
 void main() {
   TestWidgetsFlutterBinding.ensureInitialized();
   setUpAll(() async {
@@ -258,79 +239,6 @@ void main() {
   final now = DateTime.now();
   final demoTime = DateTime(now.year, now.month, 15, 18);
 
-  testWidgets('没有消费也能写多篇独立手账，重开可见，删除一篇不影响另一篇', (tester) async {
-    await _pump(tester, width: 390, empty: true);
-    await tester.tap(find.byKey(const ValueKey('nav-time')));
-    await _waitJournal(tester, '这个月还没有记录');
-    for (final text in ['早晨看日出', '夜里看星星']) {
-      await tester.tap(find.text('写一篇'));
-      await _settle(tester);
-      await tester.enterText(find.byKey(const ValueKey('journal-text')), text);
-      await tester.tap(find.text('保存到本机'));
-      await _waitJournal(tester, text);
-    }
-    expect(find.text('当天小票'), findsNothing);
-    await tester.tap(find.byTooltip('上个月'));
-    await _waitJournal(tester, '这个月还没有记录');
-    await tester.tap(find.byTooltip('下个月'));
-    await _waitJournal(tester, '早晨看日出');
-    expect(find.text('夜里看星星'), findsOneWidget);
-    await tester.tap(find.text('早晨看日出'));
-    await _settle(tester);
-    await tester.tap(find.byTooltip('删除手账'));
-    await _settle(tester);
-    await tester.tap(find.text('确认删除'));
-    await _waitJournal(tester, '夜里看星星', removed: '早晨看日出');
-    expect(find.text('早晨看日出'), findsNothing);
-    expect(find.text('当天小票'), findsNothing);
-  });
-
-  testWidgets('换成另一账本后，同一目录的本机手账不会跟过去', (tester) async {
-    final container = await _pump(tester, width: 390, empty: true);
-    await tester.tap(find.byKey(const ValueKey('nav-time')));
-    await _waitJournal(tester, '这个月还没有记录');
-    await tester.tap(find.text('写一篇'));
-    await _settle(tester);
-    await tester.enterText(find.byKey(const ValueKey('journal-text')), '给团子准备的惊喜');
-    await tester.tap(find.text('保存到本机'));
-    await _waitJournal(tester, '给团子准备的惊喜');
-    await tester.runAsync(() async {
-      final media = container.read(mediaStoreProvider);
-      final backup = LedgerBackupService(db: container.read(appDatabaseProvider), mediaStore: media);
-      final file = File('${media.rootDir.path}/test.zip');
-      await backup.exportTo(file);
-      final zip = ZipDecoder().decodeBytes(await file.readAsBytes());
-      expect(zip.files.map((f) => f.name), ['backup.json']);
-      expect(utf8.decode(zip.files.single.readBytes()!), isNot(contains('给团子准备的惊喜')));
-      await backup.importFile(file, asNew: const RestoreAsNew(ledgerUuid: 'other-book', name: '另一本'));
-    });
-    await _waitJournal(tester, '这个月还没有记录');
-    expect(find.text('给团子准备的惊喜'), findsNothing);
-  });
-
-  testWidgets('每日手账补写心情和文字，编辑后仍只有一份当天小票', (tester) async {
-    await _pump(tester, width: 390, demoTime: demoTime);
-    await tester.tap(find.byKey(const ValueKey('nav-time')));
-    await _waitJournal(tester, '写两句');
-    await tester.tap(find.text('写两句').first);
-    await _settle(tester);
-    expect(find.text('每日手账'), findsOneWidget);
-    await tester.enterText(find.byKey(const ValueKey('journal-text')), '下班后一起散步');
-    await tester.tap(find.text('开心'));
-    await tester.tap(find.text('保存到本机'));
-    await _waitJournal(tester, '下班后一起散步');
-    expect(find.text('下班后一起散步'), findsOneWidget);
-    await tester.tap(find.text('下班后一起散步'));
-    await _settle(tester);
-    await tester.enterText(find.byKey(const ValueKey('journal-text')), '沿河散步，看到了晚霞');
-    await tester.tap(find.text('保存到本机'));
-    await _waitJournal(tester, '沿河散步，看到了晚霞');
-    expect(find.text('沿河散步，看到了晚霞'), findsOneWidget);
-    expect(find.text('下班后一起散步'), findsNothing);
-    expect(find.text('开心'), findsOneWidget);
-    expect(find.text('3 笔 · 支出 ¥37.00'), findsOneWidget);
-  });
-
   testWidgets('时光按日展示账单原图入口和备注，小票显示退款后净额并能回原账单', (tester) async {
     await _pump(tester, width: 390, demoTime: demoTime);
     await tester.tap(find.byKey(const ValueKey('nav-time')));
@@ -369,14 +277,14 @@ void main() {
     expect(find.text('这个月还没有记录'), findsNothing);
     broken = false;
     await tester.tap(find.text('重试'));
-    await _waitJournal(tester, '这个月还没有记录');
+    await _settle(tester);
     expect(find.text('这个月还没有记录'), findsOneWidget);
   });
 
   testWidgets('时光在窄屏大字号下翻月、切页、返回本月', (tester) async {
     await _pump(tester, width: 320, scale: 2.0, empty: true);
     await tester.tap(find.byKey(const ValueKey('nav-time')));
-    await _waitJournal(tester, '这个月还没有记录');
+    await _settle(tester);
     expect(find.text('这个月还没有记录'), findsOneWidget);
     await tester.tap(find.byTooltip('上个月'));
     await _settle(tester);

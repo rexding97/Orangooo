@@ -1,5 +1,3 @@
-import 'dart:io';
-
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:go_router/go_router.dart';
 import 'package:material_ui/material_ui.dart';
@@ -13,14 +11,10 @@ import '../../core/utils/money.dart';
 import '../../core/widgets/candy_widgets.dart';
 import '../../core/widgets/load_failure.dart';
 import '../../data/database/tables.dart';
-import '../../data/providers.dart';
 import '../../data/repositories/models.dart';
-import '../../data/repositories/journal_store.dart';
 import '../attachments/attachment_images.dart';
 import '../home/month_bills.dart';
-import '../image_viewer/fullscreen_image_viewer.dart';
 import '../ledgers/ledger_writable.dart';
-import 'journal_editor.dart';
 
 /// 每日手账从本账本实时汇总，独立于账单页筛选，不重复保存账单图片或生成新账单。
 class TimePage extends ConsumerStatefulWidget {
@@ -33,15 +27,6 @@ class TimePage extends ConsumerStatefulWidget {
 class _TimePageState extends ConsumerState<TimePage> {
   DateTime? _month;
 
-  Future<void> _edit(DateTime day, JournalNote? note, {bool daily = true}) async {
-    final saved = await Navigator.of(context).push<DateTime>(
-      MaterialPageRoute(builder: (_) => JournalEditor(day: day, note: note, daily: note?.daily ?? daily)),
-    );
-    if (saved == null || !mounted) return;
-    final month = monthRange(saved).$1;
-    setState(() => _month = month == monthRange(DateTime.now()).$1 ? null : month);
-  }
-
   @override
   Widget build(BuildContext context) {
     final c = context.colors;
@@ -52,9 +37,7 @@ class _TimePageState extends ConsumerState<TimePage> {
       start: start, end: end, memberId: null, tagId: null,
     ));
     final bills = ref.watch(request);
-    final journal = ref.watch(journalMonthProvider(start));
-    final writable = ref.watch(ledgerReadOnlyReasonProvider) == null &&
-        ref.watch(journalStoreProvider) != null;
+    final writable = ref.watch(ledgerReadOnlyReasonProvider) == null;
     final images = ref.watch(homeLayoutProvider.select((layout) => layout.images));
     return SafeArea(
       bottom: false,
@@ -62,24 +45,11 @@ class _TimePageState extends ConsumerState<TimePage> {
         children: [
           Padding(
             padding: const EdgeInsets.fromLTRB(16, 4, 12, 8),
-            child: Row(
-              children: [
-                Expanded(
-                  child: Text('时光', style: TextStyle(
-                    fontSize: 20, fontWeight: FontWeight.w800, color: c.text,
-                  )),
-                ),
-                if (writable && !journal.hasError)
-                  TextButton.icon(
-                    style: TextButton.styleFrom(foregroundColor: c.pInk),
-                    onPressed: () {
-                      final day = start == current ? DateUtils.dateOnly(DateTime.now()) : start;
-                      _edit(day, null, daily: false);
-                    },
-                    icon: const Icon(Icons.edit_note_rounded),
-                    label: const Text('写一篇'),
-                  ),
-              ],
+            child: Align(
+              alignment: Alignment.centerLeft,
+              child: Text('时光', style: TextStyle(
+                fontSize: 20, fontWeight: FontWeight.w800, color: c.text,
+              )),
             ),
           ),
           Row(
@@ -105,11 +75,6 @@ class _TimePageState extends ConsumerState<TimePage> {
               ),
             ],
           ),
-          if (journal.hasError)
-            LoadFailure(
-              message: '本机手账加载失败',
-              onRetry: () => ref.invalidate(journalMonthProvider(start)),
-            ),
           Expanded(
             child: bills.when(
               loading: () => const Center(child: CircularProgressIndicator()),
@@ -124,16 +89,7 @@ class _TimePageState extends ConsumerState<TimePage> {
                   final day = DateUtils.dateOnly(item.bill.occurredAt);
                   (byDay[day] ??= []).add(item);
                 }
-                final byDate = <DateTime, List<JournalNote>>{};
-                for (final note in journal.asData?.value ?? const <JournalNote>[]) {
-                  (byDate[note.day] ??= []).add(note);
-                }
-                final days = {...byDay.keys, ...byDate.keys}.toList()
-                  ..sort((a, b) => b.compareTo(a));
-                if (days.isEmpty && journal.isLoading) {
-                  return const Center(child: CircularProgressIndicator());
-                }
-                if (days.isEmpty && journal.hasError) return const SizedBox.shrink();
+                final days = byDay.keys.toList();
                 if (days.isEmpty) {
                   return Center(
                     child: SingleChildScrollView(
@@ -146,7 +102,7 @@ class _TimePageState extends ConsumerState<TimePage> {
                             fontSize: 16, fontWeight: FontWeight.w800, color: c.text,
                           )),
                           const SizedBox(height: 6),
-                          Text(writable ? '记过账的日子会自动出现在这里。没花钱的日子，也可以点「写一篇」。' : '这本账暂时只能查看。',
+                          Text(writable ? '记过账的日子会自动出现在这里。' : '这本账暂时只能查看。',
                             textAlign: TextAlign.center, style: TextStyle(color: c.text2)),
                         ],
                       ),
@@ -159,10 +115,7 @@ class _TimePageState extends ConsumerState<TimePage> {
                   itemCount: days.length,
                   itemBuilder: (context, i) => _DayCard(
                     key: ValueKey(days[i]),
-                    day: days[i], items: byDay[days[i]] ?? const [], images: images,
-                    journal: byDate[days[i]] ?? const [],
-                    writable: writable && journal.asData != null,
-                    onEdit: (note) => _edit(days[i], note),
+                    day: days[i], items: byDay[days[i]]!, images: images,
                   ),
                 );
               },
@@ -177,12 +130,7 @@ class _TimePageState extends ConsumerState<TimePage> {
 class _DayCard extends StatelessWidget {
   const _DayCard({
     super.key, required this.day, required this.items, required this.images,
-    required this.journal, required this.writable, required this.onEdit,
   });
-
-  final List<JournalNote> journal;
-  final bool writable;
-  final ValueChanged<JournalNote?> onEdit;
 
   final DateTime day;
   final List<BillListItem> items;
@@ -235,7 +183,6 @@ class _DayCard extends StatelessWidget {
   Widget build(BuildContext context) {
     final c = context.colors;
     final summary = summarizeBillItems(items);
-    final daily = journal.where((note) => note.daily).firstOrNull;
     final attachments = items.expand((item) => item.attachments).toList();
     final notes = items.where((item) => item.bill.note.trim().isNotEmpty).take(3);
     return Container(
@@ -250,63 +197,9 @@ class _DayCard extends StatelessWidget {
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.stretch,
         children: [
-          Wrap(
-            alignment: WrapAlignment.spaceBetween,
-            crossAxisAlignment: WrapCrossAlignment.center,
-            children: [
-              Text(dayLabel(day), style: TextStyle(
-                fontSize: 17, color: c.text, fontWeight: FontWeight.w800,
-              )),
-              if (daily == null && writable)
-                TextButton.icon(
-                  style: TextButton.styleFrom(foregroundColor: c.pInk),
-                  onPressed: () => onEdit(null),
-                  icon: const Icon(Icons.edit_outlined, size: 17),
-                  label: const Text('写两句'),
-                ),
-            ],
-          ),
-          for (final note in journal)
-            Padding(
-              padding: const EdgeInsets.only(top: 8),
-              child: Material(
-                color: note.daily ? c.c1Tint : c.c2Tint,
-                borderRadius: BorderRadius.circular(16),
-                child: InkWell(
-                  borderRadius: BorderRadius.circular(16),
-                  onTap: () => onEdit(note),
-                  child: Padding(
-                    padding: const EdgeInsets.all(14),
-                    child: Column(
-                      crossAxisAlignment: CrossAxisAlignment.stretch,
-                      children: [
-                        Wrap(
-                          spacing: 8, crossAxisAlignment: WrapCrossAlignment.center,
-                          children: [
-                            Text(note.daily ? '每日手账' : '独立手账',
-                                style: TextStyle(color: c.text2, fontSize: 12)),
-                            if (note.mood.isNotEmpty)
-                              Text(note.mood, style: TextStyle(color: c.pInk, fontWeight: FontWeight.w700)),
-                            if (images == HomeImages.none && note.photos.isNotEmpty)
-                              Text('${note.photos.length} 张照片', style: TextStyle(color: c.text2, fontSize: 12)),
-                            Icon(Icons.lock_outline_rounded, size: 14, color: c.text2),
-                            Text('仅本机', style: TextStyle(color: c.text2, fontSize: 12)),
-                          ],
-                        ),
-                        if (note.photos.isNotEmpty && images != HomeImages.none)
-                          _JournalPhotos(note.photos, large: images == HomeImages.large),
-                        if (note.text.isNotEmpty)
-                          Padding(
-                            padding: const EdgeInsets.only(top: 6),
-                            child: Text(note.text, maxLines: 5, overflow: TextOverflow.ellipsis,
-                              style: TextStyle(fontSize: 16, height: 1.5, color: c.text)),
-                          ),
-                      ],
-                    ),
-                  ),
-                ),
-              ),
-            ),
+          Text(dayLabel(day), style: TextStyle(
+            fontSize: 17, color: c.text, fontWeight: FontWeight.w800,
+          )),
           if (images != HomeImages.none && attachments.isNotEmpty)
             Padding(
               padding: const EdgeInsets.only(top: 12),
@@ -361,50 +254,6 @@ class _DayCard extends StatelessWidget {
             ),
           ],
         ],
-      ),
-    );
-  }
-}
-
-class _JournalPhotos extends ConsumerWidget {
-  const _JournalPhotos(this.paths, {required this.large});
-
-  final List<String> paths;
-  final bool large;
-
-  @override
-  Widget build(BuildContext context, WidgetRef ref) {
-    return Padding(
-      padding: const EdgeInsets.only(top: 10),
-      child: SizedBox(
-        height: large ? 136 : 68,
-        child: ListView.separated(
-          scrollDirection: Axis.horizontal,
-          itemCount: paths.length,
-          separatorBuilder: (_, _) => const SizedBox(width: 8),
-          itemBuilder: (context, index) => Semantics(
-            button: true, label: '查看第${index + 1}张照片',
-            child: GestureDetector(
-              key: ValueKey('journal-photo-$index'),
-              onTap: () => openViewerImages(
-                context,
-                images: [for (final path in paths) ViewerImage.file(path)],
-                mediaStore: ref.read(mediaStoreProvider),
-                initialIndex: index,
-              ),
-              child: ClipRRect(
-                borderRadius: BorderRadius.circular(12),
-                child: SizedBox(
-                  width: large ? 158 : 80,
-                  child: Image.file(
-                    File(paths[index]), fit: BoxFit.cover, cacheWidth: large ? 480 : 240,
-                    errorBuilder: (_, _, _) => const Icon(Icons.broken_image_outlined),
-                  ),
-                ),
-              ),
-            ),
-          ),
-        ),
       ),
     );
   }

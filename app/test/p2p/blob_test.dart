@@ -27,17 +27,19 @@ String sha(List<int> bytes) => sha256.convert(bytes).toString();
 
 /// 一台设备的图片目录和它引用的图片。
 class Photos {
-  Photos(String name) {
+  Photos(String name, {this.lookup}) {
     dir = Directory.systemTemp.createTempSync('p2p_blob_$name');
     addTearDown(() => dir.deleteSync(recursive: true));
   }
 
   late final Directory dir;
+  final Future<BlobReferences> Function(BlobKey)? lookup;
   final Map<String, String> attachments = {};
   final Set<String> icons = {};
 
   late final FileBlobStore store = FileBlobStore(
     MediaStore(dir),
+    lookup: lookup,
     references: () async => BlobReferences(attachments: {...attachments}, icons: {...icons}),
   );
 
@@ -109,10 +111,14 @@ void main() {
     expect(pa.original(fromB, '.png').readAsBytesSync(), pb.original(fromB).readAsBytesSync());
     expect(pb.file('media/icons/$iconSha.png').readAsBytesSync(), icon);
     expect(await pb.store.missing(originals: true), isEmpty);
-    // 重复执行：没有东西可传。
-    var bytes = 0;
-    await run(a, pa, b, pb, tweak: (la, _) => bytes = la.bytesSent);
-    expect(bytes, 0);
+    // 重复同步仍有握手消息，但两边都不应再发图片分片。
+    late MemoryLink left, right;
+    final (againA, againB) = await run(a, pa, b, pb, tweak: (la, lb) {
+      left = la;
+      right = lb;
+    });
+    expect((againA.synced, againB.synced), (true, true));
+    expect([...left.sent, ...right.sent].where((m) => m.first == FrameKind.blob.index), isEmpty);
   });
 
   test('不是 Wi-Fi 时只传缩略图；点开时再取原图', () async {
@@ -164,6 +170,25 @@ void main() {
         tweak: (_, lb) => lb.returnsLate = const Duration(milliseconds: 100));
     expect((rb.synced, rb.error), (true, null));
     expect(pb.original(id).readAsBytesSync(), pa.original(id).readAsBytesSync());
+  });
+
+  test('提供方慢读原图后仍留出完整空闲时间给对方校验和重试', () async {
+    final [a, b] = await family(2);
+    final afterLookup = Stopwatch();
+    final pa = Photos('a', lookup: (key) async {
+      await Future<void>.delayed(fastSession.idle ~/ 2);
+      afterLookup.start();
+      return BlobReferences(attachments: {key.sha256: '.jpg'});
+    });
+    final pb = Photos('b');
+    final id = pa.add(1);
+    pb.attachments.addAll(pa.attachments);
+    pb.put(pb.thumb(id), image(1001, 100));
+
+    await run(a, pa, b, pb);
+    afterLookup.stop();
+    expect(pb.original(id).readAsBytesSync(), pa.original(id).readAsBytesSync());
+    expect(afterLookup.elapsed, greaterThanOrEqualTo(fastSession.idle));
   });
 
   test('残片坏了：发现摘要不对，丢掉重来一次', () async {

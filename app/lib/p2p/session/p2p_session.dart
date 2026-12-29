@@ -371,6 +371,7 @@ class P2pSession {
         _channel,
         store,
         stallTimeout: _timings.blobStall,
+        onServeDone: _touch,
         onProgress: (done, total) => _report(blobsDone: done, blobsTotal: total),
       );
     }

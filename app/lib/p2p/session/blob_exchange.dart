@@ -14,7 +14,8 @@ const int _maxServeQueue = 16;
 
 /// 一次会话里的图片收发。双方都既是请求方也是提供方。
 class BlobExchange {
-  BlobExchange(this._channel, this._store, {required this.stallTimeout, this.onProgress});
+  BlobExchange(this._channel, this._store,
+      {required this.stallTimeout, this.onProgress, this.onServeDone});
 
   final MessageChannel _channel;
   final BlobStore _store;
@@ -22,6 +23,7 @@ class BlobExchange {
   /// 这么久没有任何进展就放弃这一张。
   final Duration stallTimeout;
   final void Function(int done, int total)? onProgress;
+  final void Function()? onServeDone;
 
   final Queue<BlobKey> _toServe = Queue();
   final Map<BlobKey, Map<String, dynamic>> _requests = {};
@@ -42,7 +44,11 @@ class BlobExchange {
     }
     if (!_requests.containsKey(key)) _toServe.add(key);
     _requests[key] = body;
-    _server ??= _serve().whenComplete(() => _server = null);
+    _server ??= _serve().whenComplete(() {
+      _server = null;
+      // 从发完这一批开始算空闲，给对方留出校验和重试的时间。
+      if (!_closed) onServeDone?.call();
+    });
   }
 
   static int readOffset(Map<String, dynamic> body) {

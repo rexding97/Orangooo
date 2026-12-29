@@ -13,7 +13,10 @@ import '../media/media_store.dart';
 /// 同机交接专用。调用方须先冻结源账本，验证会话和文件清单，并提供独立的空暂存目录。
 /// 不接受用户选择的文件。新库经调用方登记、核验身份后才允许打开同步。
 abstract final class HandoffSnapshot {
+  // 快照格式定在 v14：旧包只会写这一版，下面每张表的列也按它固定。
   static const _schema = 14;
+  // 之后才有的表不在快照里。接收时必须是空的，交出时有内容就拒绝，不能悄悄丢下。
+  static const _addedLater = {'moments'};
   static const _batchSize = 128;
   static const _sync = 'id uuid created_at updated_at device_id rev deleted_at';
   // 固定每一列的含义与顺序。升级时不能因新增表、列而默认带出新数据。
@@ -304,7 +307,7 @@ abstract final class HandoffSnapshot {
   static Future<void> _checkSchema(AppDatabase db) async {
     final version = (await db.customSelect('PRAGMA user_version').getSingle())
         .read<int>('user_version');
-    if (db.schemaVersion != _schema || version != _schema) {
+    if (db.schemaVersion < _schema || version != db.schemaVersion) {
       throw const FormatException('账本版本不兼容');
     }
     final tables = await db
@@ -312,10 +315,12 @@ abstract final class HandoffSnapshot {
         .get();
     for (final row in tables) {
       final name = row.read<String>('name');
-      if (!name.startsWith('sqlite_') &&
-          name != 'android_metadata' &&
-          !_columns.containsKey(name)) {
-        throw const FormatException('有未识别的账本表');
+      if (name.startsWith('sqlite_') || name == 'android_metadata' || _columns.containsKey(name)) {
+        continue;
+      }
+      if (!_addedLater.contains(name)) throw const FormatException('有未识别的账本表');
+      if ((await db.customSelect('SELECT 1 FROM "$name" LIMIT 1').get()).isNotEmpty) {
+        throw const FormatException('账本里有交接带不走的内容');
       }
     }
     for (final entry in _columns.entries) {

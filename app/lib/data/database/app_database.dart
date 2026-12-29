@@ -24,6 +24,7 @@ part 'app_database.g.dart';
     ItemTypes,
     Items,
     ItemLogs,
+    Moments,
     AiProfiles,
     AiRules,
     AiMemories,
@@ -64,11 +65,11 @@ class AppDatabase extends _$AppDatabase {
   }) => AppDatabase(driftDatabase(name: name), deviceId: deviceId, localId: localId);
 
   @override
-  int get schemaVersion => 14;
+  int get schemaVersion => 15;
 
   /// 需要同步的业务表（触发器覆盖）。v4 新增 recurring_rules，v5 新增 accounts，
   /// v7 新增 budgets / savings_goals / savings_entries / item_types / items / item_logs，
-  /// v10 新增 ai_profiles / ai_rules / ai_memories。
+  /// v10 新增 ai_profiles / ai_rules / ai_memories，v15 新增 moments。
   static const List<String> syncTables = [
     'ledgers',
     'members',
@@ -89,6 +90,7 @@ class AppDatabase extends _$AppDatabase {
     'ai_profiles',
     'ai_rules',
     'ai_memories',
+    'moments',
   ];
 
   Future<void> _createSyncTriggers() async {
@@ -360,6 +362,10 @@ END
     'CREATE INDEX IF NOT EXISTS idx_row_versions_seq ON row_versions (seq)',
   );
 
+  Future<void> _createV15Indexes() => customStatement(
+    'CREATE INDEX IF NOT EXISTS idx_moments_ledger_occurred ON moments (ledger_id, deleted_at, occurred_at)',
+  );
+
   @override
   MigrationStrategy get migration => MigrationStrategy(
     onCreate: (m) => _atomically(schemaVersion, () async {
@@ -400,6 +406,7 @@ END
       await _createV10Indexes();
       await _createV11Indexes();
       await _createV14Indexes();
+      await _createV15Indexes();
       await _createSyncTriggers();
       await _createP2pTriggers();
     }),
@@ -555,6 +562,15 @@ END
         }
         await _createV14Indexes();
         await _createP2pTriggers();
+      }
+      if (from < 15) {
+        // v14 → v15：时光记录。两套触发器都是 IF NOT EXISTS，只会补建新表的。
+        if (!(await _existingTables()).contains('moments')) await m.createTable(moments);
+        await _createV15Indexes();
+        await _createSyncTriggers();
+        await _createP2pTriggers();
+        // 升级前服务器上别人记的时光已被旧版当作不认识的表跳过，游标也走过去了，从头再拉一遍。
+        await customStatement("DELETE FROM sync_meta WHERE key = 'since_seq'");
       }
     }),
     beforeOpen: (details) async {

@@ -1791,12 +1791,12 @@ class AgentActionExecutor {
     for (final r in refunds) {
       byBill[r.billId]?.add('r${r.id}:${r.rev}');
     }
-    // 物品、存钱目标的图片编号可能和退款撞上，只认账单和退款的。
+    // 物品、存钱目标、时光的图片编号可能和退款撞上，只认账单和退款的。
     for (final a in images) {
       final owner = switch (a.ownerType) {
         AttachmentOwnerType.bill => a.ownerId,
         AttachmentOwnerType.refund => billOfRefund[a.ownerId],
-        AttachmentOwnerType.item || AttachmentOwnerType.savingsGoal => null,
+        AttachmentOwnerType.item || AttachmentOwnerType.savingsGoal || AttachmentOwnerType.moment => null,
       };
       byBill[owner]?.add('a${a.id}:${a.rev}');
     }

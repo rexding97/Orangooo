@@ -13445,6 +13445,880 @@ class ItemLogsCompanion extends UpdateCompanion<ItemLog> {
   }
 }
 
+class $MomentsTable extends Moments with TableInfo<$MomentsTable, Moment> {
+  @override
+  final GeneratedDatabase attachedDatabase;
+  final String? _alias;
+  $MomentsTable(this.attachedDatabase, [this._alias]);
+  static const VerificationMeta _idMeta = const VerificationMeta('id');
+  @override
+  late final GeneratedColumn<int> id = GeneratedColumn<int>(
+    'id',
+    aliasedName,
+    false,
+    hasAutoIncrement: true,
+    type: DriftSqlType.int,
+    requiredDuringInsert: false,
+    defaultConstraints: GeneratedColumn.constraintIsAlways(
+      'PRIMARY KEY AUTOINCREMENT',
+    ),
+  );
+  static const VerificationMeta _uuidMeta = const VerificationMeta('uuid');
+  @override
+  late final GeneratedColumn<String> uuid = GeneratedColumn<String>(
+    'uuid',
+    aliasedName,
+    false,
+    type: DriftSqlType.string,
+    requiredDuringInsert: true,
+    defaultConstraints: GeneratedColumn.constraintIsAlways('UNIQUE'),
+  );
+  static const VerificationMeta _createdAtMeta = const VerificationMeta(
+    'createdAt',
+  );
+  @override
+  late final GeneratedColumn<DateTime> createdAt = GeneratedColumn<DateTime>(
+    'created_at',
+    aliasedName,
+    false,
+    type: DriftSqlType.dateTime,
+    requiredDuringInsert: true,
+  );
+  static const VerificationMeta _updatedAtMeta = const VerificationMeta(
+    'updatedAt',
+  );
+  @override
+  late final GeneratedColumn<DateTime> updatedAt = GeneratedColumn<DateTime>(
+    'updated_at',
+    aliasedName,
+    false,
+    type: DriftSqlType.dateTime,
+    requiredDuringInsert: true,
+  );
+  static const VerificationMeta _deviceIdMeta = const VerificationMeta(
+    'deviceId',
+  );
+  @override
+  late final GeneratedColumn<String> deviceId = GeneratedColumn<String>(
+    'device_id',
+    aliasedName,
+    false,
+    type: DriftSqlType.string,
+    requiredDuringInsert: false,
+    defaultValue: const Constant(''),
+  );
+  static const VerificationMeta _revMeta = const VerificationMeta('rev');
+  @override
+  late final GeneratedColumn<int> rev = GeneratedColumn<int>(
+    'rev',
+    aliasedName,
+    false,
+    type: DriftSqlType.int,
+    requiredDuringInsert: false,
+    defaultValue: const Constant(1),
+  );
+  static const VerificationMeta _deletedAtMeta = const VerificationMeta(
+    'deletedAt',
+  );
+  @override
+  late final GeneratedColumn<DateTime> deletedAt = GeneratedColumn<DateTime>(
+    'deleted_at',
+    aliasedName,
+    true,
+    type: DriftSqlType.dateTime,
+    requiredDuringInsert: false,
+  );
+  static const VerificationMeta _ledgerIdMeta = const VerificationMeta(
+    'ledgerId',
+  );
+  @override
+  late final GeneratedColumn<int> ledgerId = GeneratedColumn<int>(
+    'ledger_id',
+    aliasedName,
+    false,
+    type: DriftSqlType.int,
+    requiredDuringInsert: true,
+    defaultConstraints: GeneratedColumn.constraintIsAlways(
+      'REFERENCES ledgers (id)',
+    ),
+  );
+  static const VerificationMeta _memberIdMeta = const VerificationMeta(
+    'memberId',
+  );
+  @override
+  late final GeneratedColumn<int> memberId = GeneratedColumn<int>(
+    'member_id',
+    aliasedName,
+    true,
+    type: DriftSqlType.int,
+    requiredDuringInsert: false,
+    defaultConstraints: GeneratedColumn.constraintIsAlways(
+      'REFERENCES members (id)',
+    ),
+  );
+  static const VerificationMeta _occurredAtMeta = const VerificationMeta(
+    'occurredAt',
+  );
+  @override
+  late final GeneratedColumn<DateTime> occurredAt = GeneratedColumn<DateTime>(
+    'occurred_at',
+    aliasedName,
+    false,
+    type: DriftSqlType.dateTime,
+    requiredDuringInsert: true,
+  );
+  static const VerificationMeta _kindMeta = const VerificationMeta('kind');
+  @override
+  late final GeneratedColumn<String> kind = GeneratedColumn<String>(
+    'kind',
+    aliasedName,
+    false,
+    type: DriftSqlType.string,
+    requiredDuringInsert: false,
+    defaultValue: const Constant('note'),
+  );
+  static const VerificationMeta _titleMeta = const VerificationMeta('title');
+  @override
+  late final GeneratedColumn<String> title = GeneratedColumn<String>(
+    'title',
+    aliasedName,
+    false,
+    type: DriftSqlType.string,
+    requiredDuringInsert: false,
+    defaultValue: const Constant(''),
+  );
+  static const VerificationMeta _bodyMeta = const VerificationMeta('body');
+  @override
+  late final GeneratedColumn<String> body = GeneratedColumn<String>(
+    'body',
+    aliasedName,
+    false,
+    type: DriftSqlType.string,
+    requiredDuringInsert: false,
+    defaultValue: const Constant(''),
+  );
+  static const VerificationMeta _moodMeta = const VerificationMeta('mood');
+  @override
+  late final GeneratedColumn<String> mood = GeneratedColumn<String>(
+    'mood',
+    aliasedName,
+    false,
+    type: DriftSqlType.string,
+    requiredDuringInsert: false,
+    defaultValue: const Constant(''),
+  );
+  static const VerificationMeta _sourceMeta = const VerificationMeta('source');
+  @override
+  late final GeneratedColumn<String> source = GeneratedColumn<String>(
+    'source',
+    aliasedName,
+    false,
+    type: DriftSqlType.string,
+    requiredDuringInsert: false,
+    defaultValue: const Constant(''),
+  );
+  static const VerificationMeta _extraJsonMeta = const VerificationMeta(
+    'extraJson',
+  );
+  @override
+  late final GeneratedColumn<String> extraJson = GeneratedColumn<String>(
+    'extra_json',
+    aliasedName,
+    false,
+    type: DriftSqlType.string,
+    requiredDuringInsert: false,
+    defaultValue: const Constant('{}'),
+  );
+  @override
+  List<GeneratedColumn> get $columns => [
+    id,
+    uuid,
+    createdAt,
+    updatedAt,
+    deviceId,
+    rev,
+    deletedAt,
+    ledgerId,
+    memberId,
+    occurredAt,
+    kind,
+    title,
+    body,
+    mood,
+    source,
+    extraJson,
+  ];
+  @override
+  String get aliasedName => _alias ?? actualTableName;
+  @override
+  String get actualTableName => $name;
+  static const String $name = 'moments';
+  @override
+  VerificationContext validateIntegrity(
+    Insertable<Moment> instance, {
+    bool isInserting = false,
+  }) {
+    final context = VerificationContext();
+    final data = instance.toColumns(true);
+    if (data.containsKey('id')) {
+      context.handle(_idMeta, id.isAcceptableOrUnknown(data['id']!, _idMeta));
+    }
+    if (data.containsKey('uuid')) {
+      context.handle(
+        _uuidMeta,
+        uuid.isAcceptableOrUnknown(data['uuid']!, _uuidMeta),
+      );
+    } else if (isInserting) {
+      context.missing(_uuidMeta);
+    }
+    if (data.containsKey('created_at')) {
+      context.handle(
+        _createdAtMeta,
+        createdAt.isAcceptableOrUnknown(data['created_at']!, _createdAtMeta),
+      );
+    } else if (isInserting) {
+      context.missing(_createdAtMeta);
+    }
+    if (data.containsKey('updated_at')) {
+      context.handle(
+        _updatedAtMeta,
+        updatedAt.isAcceptableOrUnknown(data['updated_at']!, _updatedAtMeta),
+      );
+    } else if (isInserting) {
+      context.missing(_updatedAtMeta);
+    }
+    if (data.containsKey('device_id')) {
+      context.handle(
+        _deviceIdMeta,
+        deviceId.isAcceptableOrUnknown(data['device_id']!, _deviceIdMeta),
+      );
+    }
+    if (data.containsKey('rev')) {
+      context.handle(
+        _revMeta,
+        rev.isAcceptableOrUnknown(data['rev']!, _revMeta),
+      );
+    }
+    if (data.containsKey('deleted_at')) {
+      context.handle(
+        _deletedAtMeta,
+        deletedAt.isAcceptableOrUnknown(data['deleted_at']!, _deletedAtMeta),
+      );
+    }
+    if (data.containsKey('ledger_id')) {
+      context.handle(
+        _ledgerIdMeta,
+        ledgerId.isAcceptableOrUnknown(data['ledger_id']!, _ledgerIdMeta),
+      );
+    } else if (isInserting) {
+      context.missing(_ledgerIdMeta);
+    }
+    if (data.containsKey('member_id')) {
+      context.handle(
+        _memberIdMeta,
+        memberId.isAcceptableOrUnknown(data['member_id']!, _memberIdMeta),
+      );
+    }
+    if (data.containsKey('occurred_at')) {
+      context.handle(
+        _occurredAtMeta,
+        occurredAt.isAcceptableOrUnknown(data['occurred_at']!, _occurredAtMeta),
+      );
+    } else if (isInserting) {
+      context.missing(_occurredAtMeta);
+    }
+    if (data.containsKey('kind')) {
+      context.handle(
+        _kindMeta,
+        kind.isAcceptableOrUnknown(data['kind']!, _kindMeta),
+      );
+    }
+    if (data.containsKey('title')) {
+      context.handle(
+        _titleMeta,
+        title.isAcceptableOrUnknown(data['title']!, _titleMeta),
+      );
+    }
+    if (data.containsKey('body')) {
+      context.handle(
+        _bodyMeta,
+        body.isAcceptableOrUnknown(data['body']!, _bodyMeta),
+      );
+    }
+    if (data.containsKey('mood')) {
+      context.handle(
+        _moodMeta,
+        mood.isAcceptableOrUnknown(data['mood']!, _moodMeta),
+      );
+    }
+    if (data.containsKey('source')) {
+      context.handle(
+        _sourceMeta,
+        source.isAcceptableOrUnknown(data['source']!, _sourceMeta),
+      );
+    }
+    if (data.containsKey('extra_json')) {
+      context.handle(
+        _extraJsonMeta,
+        extraJson.isAcceptableOrUnknown(data['extra_json']!, _extraJsonMeta),
+      );
+    }
+    return context;
+  }
+
+  @override
+  Set<GeneratedColumn> get $primaryKey => {id};
+  @override
+  Moment map(Map<String, dynamic> data, {String? tablePrefix}) {
+    final effectivePrefix = tablePrefix != null ? '$tablePrefix.' : '';
+    return Moment(
+      id: attachedDatabase.typeMapping.read(
+        DriftSqlType.int,
+        data['${effectivePrefix}id'],
+      )!,
+      uuid: attachedDatabase.typeMapping.read(
+        DriftSqlType.string,
+        data['${effectivePrefix}uuid'],
+      )!,
+      createdAt: attachedDatabase.typeMapping.read(
+        DriftSqlType.dateTime,
+        data['${effectivePrefix}created_at'],
+      )!,
+      updatedAt: attachedDatabase.typeMapping.read(
+        DriftSqlType.dateTime,
+        data['${effectivePrefix}updated_at'],
+      )!,
+      deviceId: attachedDatabase.typeMapping.read(
+        DriftSqlType.string,
+        data['${effectivePrefix}device_id'],
+      )!,
+      rev: attachedDatabase.typeMapping.read(
+        DriftSqlType.int,
+        data['${effectivePrefix}rev'],
+      )!,
+      deletedAt: attachedDatabase.typeMapping.read(
+        DriftSqlType.dateTime,
+        data['${effectivePrefix}deleted_at'],
+      ),
+      ledgerId: attachedDatabase.typeMapping.read(
+        DriftSqlType.int,
+        data['${effectivePrefix}ledger_id'],
+      )!,
+      memberId: attachedDatabase.typeMapping.read(
+        DriftSqlType.int,
+        data['${effectivePrefix}member_id'],
+      ),
+      occurredAt: attachedDatabase.typeMapping.read(
+        DriftSqlType.dateTime,
+        data['${effectivePrefix}occurred_at'],
+      )!,
+      kind: attachedDatabase.typeMapping.read(
+        DriftSqlType.string,
+        data['${effectivePrefix}kind'],
+      )!,
+      title: attachedDatabase.typeMapping.read(
+        DriftSqlType.string,
+        data['${effectivePrefix}title'],
+      )!,
+      body: attachedDatabase.typeMapping.read(
+        DriftSqlType.string,
+        data['${effectivePrefix}body'],
+      )!,
+      mood: attachedDatabase.typeMapping.read(
+        DriftSqlType.string,
+        data['${effectivePrefix}mood'],
+      )!,
+      source: attachedDatabase.typeMapping.read(
+        DriftSqlType.string,
+        data['${effectivePrefix}source'],
+      )!,
+      extraJson: attachedDatabase.typeMapping.read(
+        DriftSqlType.string,
+        data['${effectivePrefix}extra_json'],
+      )!,
+    );
+  }
+
+  @override
+  $MomentsTable createAlias(String alias) {
+    return $MomentsTable(attachedDatabase, alias);
+  }
+}
+
+class Moment extends DataClass implements Insertable<Moment> {
+  final int id;
+  final String uuid;
+  final DateTime createdAt;
+  final DateTime updatedAt;
+  final String deviceId;
+  final int rev;
+  final DateTime? deletedAt;
+  final int ledgerId;
+
+  /// 谁记的。成员被删掉以后留空。
+  final int? memberId;
+  final DateTime occurredAt;
+
+  /// note（手写的）。以后的收藏等类型也用这一列区分，不认识的类型按 note 显示。
+  final String kind;
+  final String title;
+  final String body;
+  final String mood;
+
+  /// 从哪来的（应用包名等），手写的为空。
+  final String source;
+
+  /// 以后要加的内容先放这里，不必每次都改同步格式。
+  final String extraJson;
+  const Moment({
+    required this.id,
+    required this.uuid,
+    required this.createdAt,
+    required this.updatedAt,
+    required this.deviceId,
+    required this.rev,
+    this.deletedAt,
+    required this.ledgerId,
+    this.memberId,
+    required this.occurredAt,
+    required this.kind,
+    required this.title,
+    required this.body,
+    required this.mood,
+    required this.source,
+    required this.extraJson,
+  });
+  @override
+  Map<String, Expression> toColumns(bool nullToAbsent) {
+    final map = <String, Expression>{};
+    map['id'] = Variable<int>(id);
+    map['uuid'] = Variable<String>(uuid);
+    map['created_at'] = Variable<DateTime>(createdAt);
+    map['updated_at'] = Variable<DateTime>(updatedAt);
+    map['device_id'] = Variable<String>(deviceId);
+    map['rev'] = Variable<int>(rev);
+    if (!nullToAbsent || deletedAt != null) {
+      map['deleted_at'] = Variable<DateTime>(deletedAt);
+    }
+    map['ledger_id'] = Variable<int>(ledgerId);
+    if (!nullToAbsent || memberId != null) {
+      map['member_id'] = Variable<int>(memberId);
+    }
+    map['occurred_at'] = Variable<DateTime>(occurredAt);
+    map['kind'] = Variable<String>(kind);
+    map['title'] = Variable<String>(title);
+    map['body'] = Variable<String>(body);
+    map['mood'] = Variable<String>(mood);
+    map['source'] = Variable<String>(source);
+    map['extra_json'] = Variable<String>(extraJson);
+    return map;
+  }
+
+  MomentsCompanion toCompanion(bool nullToAbsent) {
+    return MomentsCompanion(
+      id: Value(id),
+      uuid: Value(uuid),
+      createdAt: Value(createdAt),
+      updatedAt: Value(updatedAt),
+      deviceId: Value(deviceId),
+      rev: Value(rev),
+      deletedAt: deletedAt == null && nullToAbsent
+          ? const Value.absent()
+          : Value(deletedAt),
+      ledgerId: Value(ledgerId),
+      memberId: memberId == null && nullToAbsent
+          ? const Value.absent()
+          : Value(memberId),
+      occurredAt: Value(occurredAt),
+      kind: Value(kind),
+      title: Value(title),
+      body: Value(body),
+      mood: Value(mood),
+      source: Value(source),
+      extraJson: Value(extraJson),
+    );
+  }
+
+  factory Moment.fromJson(
+    Map<String, dynamic> json, {
+    ValueSerializer? serializer,
+  }) {
+    serializer ??= driftRuntimeOptions.defaultSerializer;
+    return Moment(
+      id: serializer.fromJson<int>(json['id']),
+      uuid: serializer.fromJson<String>(json['uuid']),
+      createdAt: serializer.fromJson<DateTime>(json['createdAt']),
+      updatedAt: serializer.fromJson<DateTime>(json['updatedAt']),
+      deviceId: serializer.fromJson<String>(json['deviceId']),
+      rev: serializer.fromJson<int>(json['rev']),
+      deletedAt: serializer.fromJson<DateTime?>(json['deletedAt']),
+      ledgerId: serializer.fromJson<int>(json['ledgerId']),
+      memberId: serializer.fromJson<int?>(json['memberId']),
+      occurredAt: serializer.fromJson<DateTime>(json['occurredAt']),
+      kind: serializer.fromJson<String>(json['kind']),
+      title: serializer.fromJson<String>(json['title']),
+      body: serializer.fromJson<String>(json['body']),
+      mood: serializer.fromJson<String>(json['mood']),
+      source: serializer.fromJson<String>(json['source']),
+      extraJson: serializer.fromJson<String>(json['extraJson']),
+    );
+  }
+  @override
+  Map<String, dynamic> toJson({ValueSerializer? serializer}) {
+    serializer ??= driftRuntimeOptions.defaultSerializer;
+    return <String, dynamic>{
+      'id': serializer.toJson<int>(id),
+      'uuid': serializer.toJson<String>(uuid),
+      'createdAt': serializer.toJson<DateTime>(createdAt),
+      'updatedAt': serializer.toJson<DateTime>(updatedAt),
+      'deviceId': serializer.toJson<String>(deviceId),
+      'rev': serializer.toJson<int>(rev),
+      'deletedAt': serializer.toJson<DateTime?>(deletedAt),
+      'ledgerId': serializer.toJson<int>(ledgerId),
+      'memberId': serializer.toJson<int?>(memberId),
+      'occurredAt': serializer.toJson<DateTime>(occurredAt),
+      'kind': serializer.toJson<String>(kind),
+      'title': serializer.toJson<String>(title),
+      'body': serializer.toJson<String>(body),
+      'mood': serializer.toJson<String>(mood),
+      'source': serializer.toJson<String>(source),
+      'extraJson': serializer.toJson<String>(extraJson),
+    };
+  }
+
+  Moment copyWith({
+    int? id,
+    String? uuid,
+    DateTime? createdAt,
+    DateTime? updatedAt,
+    String? deviceId,
+    int? rev,
+    Value<DateTime?> deletedAt = const Value.absent(),
+    int? ledgerId,
+    Value<int?> memberId = const Value.absent(),
+    DateTime? occurredAt,
+    String? kind,
+    String? title,
+    String? body,
+    String? mood,
+    String? source,
+    String? extraJson,
+  }) => Moment(
+    id: id ?? this.id,
+    uuid: uuid ?? this.uuid,
+    createdAt: createdAt ?? this.createdAt,
+    updatedAt: updatedAt ?? this.updatedAt,
+    deviceId: deviceId ?? this.deviceId,
+    rev: rev ?? this.rev,
+    deletedAt: deletedAt.present ? deletedAt.value : this.deletedAt,
+    ledgerId: ledgerId ?? this.ledgerId,
+    memberId: memberId.present ? memberId.value : this.memberId,
+    occurredAt: occurredAt ?? this.occurredAt,
+    kind: kind ?? this.kind,
+    title: title ?? this.title,
+    body: body ?? this.body,
+    mood: mood ?? this.mood,
+    source: source ?? this.source,
+    extraJson: extraJson ?? this.extraJson,
+  );
+  Moment copyWithCompanion(MomentsCompanion data) {
+    return Moment(
+      id: data.id.present ? data.id.value : this.id,
+      uuid: data.uuid.present ? data.uuid.value : this.uuid,
+      createdAt: data.createdAt.present ? data.createdAt.value : this.createdAt,
+      updatedAt: data.updatedAt.present ? data.updatedAt.value : this.updatedAt,
+      deviceId: data.deviceId.present ? data.deviceId.value : this.deviceId,
+      rev: data.rev.present ? data.rev.value : this.rev,
+      deletedAt: data.deletedAt.present ? data.deletedAt.value : this.deletedAt,
+      ledgerId: data.ledgerId.present ? data.ledgerId.value : this.ledgerId,
+      memberId: data.memberId.present ? data.memberId.value : this.memberId,
+      occurredAt: data.occurredAt.present
+          ? data.occurredAt.value
+          : this.occurredAt,
+      kind: data.kind.present ? data.kind.value : this.kind,
+      title: data.title.present ? data.title.value : this.title,
+      body: data.body.present ? data.body.value : this.body,
+      mood: data.mood.present ? data.mood.value : this.mood,
+      source: data.source.present ? data.source.value : this.source,
+      extraJson: data.extraJson.present ? data.extraJson.value : this.extraJson,
+    );
+  }
+
+  @override
+  String toString() {
+    return (StringBuffer('Moment(')
+          ..write('id: $id, ')
+          ..write('uuid: $uuid, ')
+          ..write('createdAt: $createdAt, ')
+          ..write('updatedAt: $updatedAt, ')
+          ..write('deviceId: $deviceId, ')
+          ..write('rev: $rev, ')
+          ..write('deletedAt: $deletedAt, ')
+          ..write('ledgerId: $ledgerId, ')
+          ..write('memberId: $memberId, ')
+          ..write('occurredAt: $occurredAt, ')
+          ..write('kind: $kind, ')
+          ..write('title: $title, ')
+          ..write('body: $body, ')
+          ..write('mood: $mood, ')
+          ..write('source: $source, ')
+          ..write('extraJson: $extraJson')
+          ..write(')'))
+        .toString();
+  }
+
+  @override
+  int get hashCode => Object.hash(
+    id,
+    uuid,
+    createdAt,
+    updatedAt,
+    deviceId,
+    rev,
+    deletedAt,
+    ledgerId,
+    memberId,
+    occurredAt,
+    kind,
+    title,
+    body,
+    mood,
+    source,
+    extraJson,
+  );
+  @override
+  bool operator ==(Object other) =>
+      identical(this, other) ||
+      (other is Moment &&
+          other.id == this.id &&
+          other.uuid == this.uuid &&
+          other.createdAt == this.createdAt &&
+          other.updatedAt == this.updatedAt &&
+          other.deviceId == this.deviceId &&
+          other.rev == this.rev &&
+          other.deletedAt == this.deletedAt &&
+          other.ledgerId == this.ledgerId &&
+          other.memberId == this.memberId &&
+          other.occurredAt == this.occurredAt &&
+          other.kind == this.kind &&
+          other.title == this.title &&
+          other.body == this.body &&
+          other.mood == this.mood &&
+          other.source == this.source &&
+          other.extraJson == this.extraJson);
+}
+
+class MomentsCompanion extends UpdateCompanion<Moment> {
+  final Value<int> id;
+  final Value<String> uuid;
+  final Value<DateTime> createdAt;
+  final Value<DateTime> updatedAt;
+  final Value<String> deviceId;
+  final Value<int> rev;
+  final Value<DateTime?> deletedAt;
+  final Value<int> ledgerId;
+  final Value<int?> memberId;
+  final Value<DateTime> occurredAt;
+  final Value<String> kind;
+  final Value<String> title;
+  final Value<String> body;
+  final Value<String> mood;
+  final Value<String> source;
+  final Value<String> extraJson;
+  const MomentsCompanion({
+    this.id = const Value.absent(),
+    this.uuid = const Value.absent(),
+    this.createdAt = const Value.absent(),
+    this.updatedAt = const Value.absent(),
+    this.deviceId = const Value.absent(),
+    this.rev = const Value.absent(),
+    this.deletedAt = const Value.absent(),
+    this.ledgerId = const Value.absent(),
+    this.memberId = const Value.absent(),
+    this.occurredAt = const Value.absent(),
+    this.kind = const Value.absent(),
+    this.title = const Value.absent(),
+    this.body = const Value.absent(),
+    this.mood = const Value.absent(),
+    this.source = const Value.absent(),
+    this.extraJson = const Value.absent(),
+  });
+  MomentsCompanion.insert({
+    this.id = const Value.absent(),
+    required String uuid,
+    required DateTime createdAt,
+    required DateTime updatedAt,
+    this.deviceId = const Value.absent(),
+    this.rev = const Value.absent(),
+    this.deletedAt = const Value.absent(),
+    required int ledgerId,
+    this.memberId = const Value.absent(),
+    required DateTime occurredAt,
+    this.kind = const Value.absent(),
+    this.title = const Value.absent(),
+    this.body = const Value.absent(),
+    this.mood = const Value.absent(),
+    this.source = const Value.absent(),
+    this.extraJson = const Value.absent(),
+  }) : uuid = Value(uuid),
+       createdAt = Value(createdAt),
+       updatedAt = Value(updatedAt),
+       ledgerId = Value(ledgerId),
+       occurredAt = Value(occurredAt);
+  static Insertable<Moment> custom({
+    Expression<int>? id,
+    Expression<String>? uuid,
+    Expression<DateTime>? createdAt,
+    Expression<DateTime>? updatedAt,
+    Expression<String>? deviceId,
+    Expression<int>? rev,
+    Expression<DateTime>? deletedAt,
+    Expression<int>? ledgerId,
+    Expression<int>? memberId,
+    Expression<DateTime>? occurredAt,
+    Expression<String>? kind,
+    Expression<String>? title,
+    Expression<String>? body,
+    Expression<String>? mood,
+    Expression<String>? source,
+    Expression<String>? extraJson,
+  }) {
+    return RawValuesInsertable({
+      if (id != null) 'id': id,
+      if (uuid != null) 'uuid': uuid,
+      if (createdAt != null) 'created_at': createdAt,
+      if (updatedAt != null) 'updated_at': updatedAt,
+      if (deviceId != null) 'device_id': deviceId,
+      if (rev != null) 'rev': rev,
+      if (deletedAt != null) 'deleted_at': deletedAt,
+      if (ledgerId != null) 'ledger_id': ledgerId,
+      if (memberId != null) 'member_id': memberId,
+      if (occurredAt != null) 'occurred_at': occurredAt,
+      if (kind != null) 'kind': kind,
+      if (title != null) 'title': title,
+      if (body != null) 'body': body,
+      if (mood != null) 'mood': mood,
+      if (source != null) 'source': source,
+      if (extraJson != null) 'extra_json': extraJson,
+    });
+  }
+
+  MomentsCompanion copyWith({
+    Value<int>? id,
+    Value<String>? uuid,
+    Value<DateTime>? createdAt,
+    Value<DateTime>? updatedAt,
+    Value<String>? deviceId,
+    Value<int>? rev,
+    Value<DateTime?>? deletedAt,
+    Value<int>? ledgerId,
+    Value<int?>? memberId,
+    Value<DateTime>? occurredAt,
+    Value<String>? kind,
+    Value<String>? title,
+    Value<String>? body,
+    Value<String>? mood,
+    Value<String>? source,
+    Value<String>? extraJson,
+  }) {
+    return MomentsCompanion(
+      id: id ?? this.id,
+      uuid: uuid ?? this.uuid,
+      createdAt: createdAt ?? this.createdAt,
+      updatedAt: updatedAt ?? this.updatedAt,
+      deviceId: deviceId ?? this.deviceId,
+      rev: rev ?? this.rev,
+      deletedAt: deletedAt ?? this.deletedAt,
+      ledgerId: ledgerId ?? this.ledgerId,
+      memberId: memberId ?? this.memberId,
+      occurredAt: occurredAt ?? this.occurredAt,
+      kind: kind ?? this.kind,
+      title: title ?? this.title,
+      body: body ?? this.body,
+      mood: mood ?? this.mood,
+      source: source ?? this.source,
+      extraJson: extraJson ?? this.extraJson,
+    );
+  }
+
+  @override
+  Map<String, Expression> toColumns(bool nullToAbsent) {
+    final map = <String, Expression>{};
+    if (id.present) {
+      map['id'] = Variable<int>(id.value);
+    }
+    if (uuid.present) {
+      map['uuid'] = Variable<String>(uuid.value);
+    }
+    if (createdAt.present) {
+      map['created_at'] = Variable<DateTime>(createdAt.value);
+    }
+    if (updatedAt.present) {
+      map['updated_at'] = Variable<DateTime>(updatedAt.value);
+    }
+    if (deviceId.present) {
+      map['device_id'] = Variable<String>(deviceId.value);
+    }
+    if (rev.present) {
+      map['rev'] = Variable<int>(rev.value);
+    }
+    if (deletedAt.present) {
+      map['deleted_at'] = Variable<DateTime>(deletedAt.value);
+    }
+    if (ledgerId.present) {
+      map['ledger_id'] = Variable<int>(ledgerId.value);
+    }
+    if (memberId.present) {
+      map['member_id'] = Variable<int>(memberId.value);
+    }
+    if (occurredAt.present) {
+      map['occurred_at'] = Variable<DateTime>(occurredAt.value);
+    }
+    if (kind.present) {
+      map['kind'] = Variable<String>(kind.value);
+    }
+    if (title.present) {
+      map['title'] = Variable<String>(title.value);
+    }
+    if (body.present) {
+      map['body'] = Variable<String>(body.value);
+    }
+    if (mood.present) {
+      map['mood'] = Variable<String>(mood.value);
+    }
+    if (source.present) {
+      map['source'] = Variable<String>(source.value);
+    }
+    if (extraJson.present) {
+      map['extra_json'] = Variable<String>(extraJson.value);
+    }
+    return map;
+  }
+
+  @override
+  String toString() {
+    return (StringBuffer('MomentsCompanion(')
+          ..write('id: $id, ')
+          ..write('uuid: $uuid, ')
+          ..write('createdAt: $createdAt, ')
+          ..write('updatedAt: $updatedAt, ')
+          ..write('deviceId: $deviceId, ')
+          ..write('rev: $rev, ')
+          ..write('deletedAt: $deletedAt, ')
+          ..write('ledgerId: $ledgerId, ')
+          ..write('memberId: $memberId, ')
+          ..write('occurredAt: $occurredAt, ')
+          ..write('kind: $kind, ')
+          ..write('title: $title, ')
+          ..write('body: $body, ')
+          ..write('mood: $mood, ')
+          ..write('source: $source, ')
+          ..write('extraJson: $extraJson')
+          ..write(')'))
+        .toString();
+  }
+}
+
 class $AiProfilesTable extends AiProfiles
     with TableInfo<$AiProfilesTable, AiProfile> {
   @override
@@ -21123,6 +21997,7 @@ abstract class _$AppDatabase extends GeneratedDatabase {
   late final $ItemTypesTable itemTypes = $ItemTypesTable(this);
   late final $ItemsTable items = $ItemsTable(this);
   late final $ItemLogsTable itemLogs = $ItemLogsTable(this);
+  late final $MomentsTable moments = $MomentsTable(this);
   late final $AiProfilesTable aiProfiles = $AiProfilesTable(this);
   late final $AiRulesTable aiRules = $AiRulesTable(this);
   late final $AiMemoriesTable aiMemories = $AiMemoriesTable(this);
@@ -21166,6 +22041,7 @@ abstract class _$AppDatabase extends GeneratedDatabase {
     itemTypes,
     items,
     itemLogs,
+    moments,
     aiProfiles,
     aiRules,
     aiMemories,
@@ -21394,6 +22270,25 @@ final class $$LedgersTableReferences
     ).filter((f) => f.ledgerId.id.sqlEquals($_itemColumn<int>('id')!));
 
     final cache = $_typedResult.readTableOrNull(_itemsRefsTable($_db));
+    return ProcessedTableManager(
+      manager.$state.copyWith(prefetchedData: cache),
+    );
+  }
+
+  static MultiTypedResultKey<$MomentsTable, List<Moment>> _momentsRefsTable(
+    _$AppDatabase db,
+  ) => MultiTypedResultKey.fromTable(
+    db.moments,
+    aliasName: 'ledgers__id__moments__ledger_id',
+  );
+
+  $$MomentsTableProcessedTableManager get momentsRefs {
+    final manager = $$MomentsTableTableManager(
+      $_db,
+      $_db.moments,
+    ).filter((f) => f.ledgerId.id.sqlEquals($_itemColumn<int>('id')!));
+
+    final cache = $_typedResult.readTableOrNull(_momentsRefsTable($_db));
     return ProcessedTableManager(
       manager.$state.copyWith(prefetchedData: cache),
     );
@@ -21750,6 +22645,31 @@ class $$LedgersTableFilterComposer
           }) => $$ItemsTableFilterComposer(
             $db: $db,
             $table: $db.items,
+            $addJoinBuilderToRootComposer: $addJoinBuilderToRootComposer,
+            joinBuilder: joinBuilder,
+            $removeJoinBuilderFromRootComposer:
+                $removeJoinBuilderFromRootComposer,
+          ),
+    );
+    return f(composer);
+  }
+
+  Expression<bool> momentsRefs(
+    Expression<bool> Function($$MomentsTableFilterComposer f) f,
+  ) {
+    final $$MomentsTableFilterComposer composer = $composerBuilder(
+      composer: this,
+      getCurrentColumn: (t) => t.id,
+      referencedTable: $db.moments,
+      getReferencedColumn: (t) => t.ledgerId,
+      builder:
+          (
+            joinBuilder, {
+            $addJoinBuilderToRootComposer,
+            $removeJoinBuilderFromRootComposer,
+          }) => $$MomentsTableFilterComposer(
+            $db: $db,
+            $table: $db.moments,
             $addJoinBuilderToRootComposer: $addJoinBuilderToRootComposer,
             joinBuilder: joinBuilder,
             $removeJoinBuilderFromRootComposer:
@@ -22176,6 +23096,31 @@ class $$LedgersTableAnnotationComposer
     return f(composer);
   }
 
+  Expression<T> momentsRefs<T extends Object>(
+    Expression<T> Function($$MomentsTableAnnotationComposer a) f,
+  ) {
+    final $$MomentsTableAnnotationComposer composer = $composerBuilder(
+      composer: this,
+      getCurrentColumn: (t) => t.id,
+      referencedTable: $db.moments,
+      getReferencedColumn: (t) => t.ledgerId,
+      builder:
+          (
+            joinBuilder, {
+            $addJoinBuilderToRootComposer,
+            $removeJoinBuilderFromRootComposer,
+          }) => $$MomentsTableAnnotationComposer(
+            $db: $db,
+            $table: $db.moments,
+            $addJoinBuilderToRootComposer: $addJoinBuilderToRootComposer,
+            joinBuilder: joinBuilder,
+            $removeJoinBuilderFromRootComposer:
+                $removeJoinBuilderFromRootComposer,
+          ),
+    );
+    return f(composer);
+  }
+
   Expression<T> aiProfilesRefs<T extends Object>(
     Expression<T> Function($$AiProfilesTableAnnotationComposer a) f,
   ) {
@@ -22276,6 +23221,7 @@ class $$LedgersTableTableManager
             bool savingsGoalsRefs,
             bool itemTypesRefs,
             bool itemsRefs,
+            bool momentsRefs,
             bool aiProfilesRefs,
             bool aiRulesRefs,
             bool aiMemoriesRefs,
@@ -22356,6 +23302,7 @@ class $$LedgersTableTableManager
                 savingsGoalsRefs = false,
                 itemTypesRefs = false,
                 itemsRefs = false,
+                momentsRefs = false,
                 aiProfilesRefs = false,
                 aiRulesRefs = false,
                 aiMemoriesRefs = false,
@@ -22373,6 +23320,7 @@ class $$LedgersTableTableManager
                     if (savingsGoalsRefs) db.savingsGoals,
                     if (itemTypesRefs) db.itemTypes,
                     if (itemsRefs) db.items,
+                    if (momentsRefs) db.moments,
                     if (aiProfilesRefs) db.aiProfiles,
                     if (aiRulesRefs) db.aiRules,
                     if (aiMemoriesRefs) db.aiMemories,
@@ -22568,6 +23516,26 @@ class $$LedgersTableTableManager
                           referencedColumn: 'ledger_id',
                           typedResults: items,
                         ),
+                      if (momentsRefs)
+                        await $_getPrefetchedDataByColumns<
+                          Ledger,
+                          $LedgersTable,
+                          Moment,
+                          $MomentsTable
+                        >(
+                          currentTable: table,
+                          referencedTable: $$LedgersTableReferences
+                              ._momentsRefsTable(db),
+                          managerFromTypedResult: (p0) =>
+                              $$LedgersTableReferences(
+                                db,
+                                table,
+                                p0,
+                              ).momentsRefs,
+                          currentColumn: 'id',
+                          referencedColumn: 'ledger_id',
+                          typedResults: items,
+                        ),
                       if (aiProfilesRefs)
                         await $_getPrefetchedDataByColumns<
                           Ledger,
@@ -22659,6 +23627,7 @@ typedef $$LedgersTableProcessedTableManager =
         bool savingsGoalsRefs,
         bool itemTypesRefs,
         bool itemsRefs,
+        bool momentsRefs,
         bool aiProfilesRefs,
         bool aiRulesRefs,
         bool aiMemoriesRefs,
@@ -22728,6 +23697,25 @@ final class $$MembersTableReferences
     ).filter((f) => f.memberId.id.sqlEquals($_itemColumn<int>('id')!));
 
     final cache = $_typedResult.readTableOrNull(_billsRefsTable($_db));
+    return ProcessedTableManager(
+      manager.$state.copyWith(prefetchedData: cache),
+    );
+  }
+
+  static MultiTypedResultKey<$MomentsTable, List<Moment>> _momentsRefsTable(
+    _$AppDatabase db,
+  ) => MultiTypedResultKey.fromTable(
+    db.moments,
+    aliasName: 'members__id__moments__member_id',
+  );
+
+  $$MomentsTableProcessedTableManager get momentsRefs {
+    final manager = $$MomentsTableTableManager(
+      $_db,
+      $_db.moments,
+    ).filter((f) => f.memberId.id.sqlEquals($_itemColumn<int>('id')!));
+
+    final cache = $_typedResult.readTableOrNull(_momentsRefsTable($_db));
     return ProcessedTableManager(
       manager.$state.copyWith(prefetchedData: cache),
     );
@@ -22837,6 +23825,31 @@ class $$MembersTableFilterComposer
           }) => $$BillsTableFilterComposer(
             $db: $db,
             $table: $db.bills,
+            $addJoinBuilderToRootComposer: $addJoinBuilderToRootComposer,
+            joinBuilder: joinBuilder,
+            $removeJoinBuilderFromRootComposer:
+                $removeJoinBuilderFromRootComposer,
+          ),
+    );
+    return f(composer);
+  }
+
+  Expression<bool> momentsRefs(
+    Expression<bool> Function($$MomentsTableFilterComposer f) f,
+  ) {
+    final $$MomentsTableFilterComposer composer = $composerBuilder(
+      composer: this,
+      getCurrentColumn: (t) => t.id,
+      referencedTable: $db.moments,
+      getReferencedColumn: (t) => t.memberId,
+      builder:
+          (
+            joinBuilder, {
+            $addJoinBuilderToRootComposer,
+            $removeJoinBuilderFromRootComposer,
+          }) => $$MomentsTableFilterComposer(
+            $db: $db,
+            $table: $db.moments,
             $addJoinBuilderToRootComposer: $addJoinBuilderToRootComposer,
             joinBuilder: joinBuilder,
             $removeJoinBuilderFromRootComposer:
@@ -23024,6 +24037,31 @@ class $$MembersTableAnnotationComposer
     );
     return f(composer);
   }
+
+  Expression<T> momentsRefs<T extends Object>(
+    Expression<T> Function($$MomentsTableAnnotationComposer a) f,
+  ) {
+    final $$MomentsTableAnnotationComposer composer = $composerBuilder(
+      composer: this,
+      getCurrentColumn: (t) => t.id,
+      referencedTable: $db.moments,
+      getReferencedColumn: (t) => t.memberId,
+      builder:
+          (
+            joinBuilder, {
+            $addJoinBuilderToRootComposer,
+            $removeJoinBuilderFromRootComposer,
+          }) => $$MomentsTableAnnotationComposer(
+            $db: $db,
+            $table: $db.moments,
+            $addJoinBuilderToRootComposer: $addJoinBuilderToRootComposer,
+            joinBuilder: joinBuilder,
+            $removeJoinBuilderFromRootComposer:
+                $removeJoinBuilderFromRootComposer,
+          ),
+    );
+    return f(composer);
+  }
 }
 
 class $$MembersTableTableManager
@@ -23039,7 +24077,11 @@ class $$MembersTableTableManager
           $$MembersTableUpdateCompanionBuilder,
           (Member, $$MembersTableReferences),
           Member,
-          PrefetchHooks Function({bool ledgerId, bool billsRefs})
+          PrefetchHooks Function({
+            bool ledgerId,
+            bool billsRefs,
+            bool momentsRefs,
+          })
         > {
   $$MembersTableTableManager(_$AppDatabase db, $MembersTable table)
     : super(
@@ -23116,63 +24158,86 @@ class $$MembersTableTableManager
                 ),
               )
               .toList(),
-          prefetchHooksCallback: ({ledgerId = false, billsRefs = false}) {
-            return PrefetchHooks(
-              db: db,
-              explicitlyWatchedTables: [if (billsRefs) db.bills],
-              addJoins:
-                  <
-                    T extends TableManagerState<
-                      dynamic,
-                      dynamic,
-                      dynamic,
-                      dynamic,
-                      dynamic,
-                      dynamic,
-                      dynamic,
-                      dynamic,
-                      dynamic,
-                      dynamic,
-                      dynamic
-                    >
-                  >(state) {
-                    if (ledgerId) {
-                      state = state.withJoin(
-                        currentTable: table,
-                        currentColumn: table.ledgerId,
-                        referencedTable: $$MembersTableReferences
-                            ._ledgerIdTable(db),
-                        referencedColumn: $$MembersTableReferences
-                            ._ledgerIdTable(db)
-                            .id,
-                      ) as T;
-                    }
+          prefetchHooksCallback:
+              ({ledgerId = false, billsRefs = false, momentsRefs = false}) {
+                return PrefetchHooks(
+                  db: db,
+                  explicitlyWatchedTables: [
+                    if (billsRefs) db.bills,
+                    if (momentsRefs) db.moments,
+                  ],
+                  addJoins:
+                      <
+                        T extends TableManagerState<
+                          dynamic,
+                          dynamic,
+                          dynamic,
+                          dynamic,
+                          dynamic,
+                          dynamic,
+                          dynamic,
+                          dynamic,
+                          dynamic,
+                          dynamic,
+                          dynamic
+                        >
+                      >(state) {
+                        if (ledgerId) {
+                          state = state.withJoin(
+                            currentTable: table,
+                            currentColumn: table.ledgerId,
+                            referencedTable: $$MembersTableReferences
+                                ._ledgerIdTable(db),
+                            referencedColumn: $$MembersTableReferences
+                                ._ledgerIdTable(db)
+                                .id,
+                          ) as T;
+                        }
 
-                    return state;
+                        return state;
+                      },
+                  getPrefetchedDataCallback: (items) async {
+                    return [
+                      if (billsRefs)
+                        await $_getPrefetchedDataByColumns<
+                          Member,
+                          $MembersTable,
+                          Bill,
+                          $BillsTable
+                        >(
+                          currentTable: table,
+                          referencedTable: $$MembersTableReferences
+                              ._billsRefsTable(db),
+                          managerFromTypedResult: (p0) =>
+                              $$MembersTableReferences(db, table, p0).billsRefs,
+                          currentColumn: 'id',
+                          referencedColumn: 'member_id',
+                          typedResults: items,
+                        ),
+                      if (momentsRefs)
+                        await $_getPrefetchedDataByColumns<
+                          Member,
+                          $MembersTable,
+                          Moment,
+                          $MomentsTable
+                        >(
+                          currentTable: table,
+                          referencedTable: $$MembersTableReferences
+                              ._momentsRefsTable(db),
+                          managerFromTypedResult: (p0) =>
+                              $$MembersTableReferences(
+                                db,
+                                table,
+                                p0,
+                              ).momentsRefs,
+                          currentColumn: 'id',
+                          referencedColumn: 'member_id',
+                          typedResults: items,
+                        ),
+                    ];
                   },
-              getPrefetchedDataCallback: (items) async {
-                return [
-                  if (billsRefs)
-                    await $_getPrefetchedDataByColumns<
-                      Member,
-                      $MembersTable,
-                      Bill,
-                      $BillsTable
-                    >(
-                      currentTable: table,
-                      referencedTable: $$MembersTableReferences._billsRefsTable(
-                        db,
-                      ),
-                      managerFromTypedResult: (p0) =>
-                          $$MembersTableReferences(db, table, p0).billsRefs,
-                      currentColumn: 'id',
-                      referencedColumn: 'member_id',
-                      typedResults: items,
-                    ),
-                ];
+                );
               },
-            );
-          },
         ),
       );
 }
@@ -23189,7 +24254,7 @@ typedef $$MembersTableProcessedTableManager =
       $$MembersTableUpdateCompanionBuilder,
       (Member, $$MembersTableReferences),
       Member,
-      PrefetchHooks Function({bool ledgerId, bool billsRefs})
+      PrefetchHooks Function({bool ledgerId, bool billsRefs, bool momentsRefs})
     >;
 typedef $$AccountsTableCreateCompanionBuilder = AccountsCompanion Function({
   Value<int> id,
@@ -30959,6 +32024,608 @@ typedef $$ItemLogsTableProcessedTableManager =
       ItemLog,
       PrefetchHooks Function({bool itemId})
     >;
+typedef $$MomentsTableCreateCompanionBuilder = MomentsCompanion Function({
+  Value<int> id,
+  required String uuid,
+  required DateTime createdAt,
+  required DateTime updatedAt,
+  Value<String> deviceId,
+  Value<int> rev,
+  Value<DateTime?> deletedAt,
+  required int ledgerId,
+  Value<int?> memberId,
+  required DateTime occurredAt,
+  Value<String> kind,
+  Value<String> title,
+  Value<String> body,
+  Value<String> mood,
+  Value<String> source,
+  Value<String> extraJson,
+});
+typedef $$MomentsTableUpdateCompanionBuilder = MomentsCompanion Function({
+  Value<int> id,
+  Value<String> uuid,
+  Value<DateTime> createdAt,
+  Value<DateTime> updatedAt,
+  Value<String> deviceId,
+  Value<int> rev,
+  Value<DateTime?> deletedAt,
+  Value<int> ledgerId,
+  Value<int?> memberId,
+  Value<DateTime> occurredAt,
+  Value<String> kind,
+  Value<String> title,
+  Value<String> body,
+  Value<String> mood,
+  Value<String> source,
+  Value<String> extraJson,
+});
+
+final class $$MomentsTableReferences
+    extends BaseReferences<_$AppDatabase, $MomentsTable, Moment> {
+  $$MomentsTableReferences(super.$_db, super.$_table, super.$_typedResult);
+
+  static $LedgersTable _ledgerIdTable(_$AppDatabase db) =>
+      db.ledgers.createAlias('moments__ledger_id__ledgers__id');
+
+  $$LedgersTableProcessedTableManager get ledgerId {
+    final $_column = $_itemColumn<int>('ledger_id')!;
+
+    final manager = $$LedgersTableTableManager(
+      $_db,
+      $_db.ledgers,
+    ).filter((f) => f.id.sqlEquals($_column));
+    final item = $_typedResult.readTableOrNull(_ledgerIdTable($_db));
+    if (item == null) return manager;
+    return ProcessedTableManager(
+      manager.$state.copyWith(prefetchedData: [item]),
+    );
+  }
+
+  static $MembersTable _memberIdTable(_$AppDatabase db) =>
+      db.members.createAlias('moments__member_id__members__id');
+
+  $$MembersTableProcessedTableManager? get memberId {
+    final $_column = $_itemColumn<int>('member_id');
+    if ($_column == null) return null;
+    final manager = $$MembersTableTableManager(
+      $_db,
+      $_db.members,
+    ).filter((f) => f.id.sqlEquals($_column));
+    final item = $_typedResult.readTableOrNull(_memberIdTable($_db));
+    if (item == null) return manager;
+    return ProcessedTableManager(
+      manager.$state.copyWith(prefetchedData: [item]),
+    );
+  }
+}
+
+class $$MomentsTableFilterComposer
+    extends Composer<_$AppDatabase, $MomentsTable> {
+  $$MomentsTableFilterComposer({
+    required super.$db,
+    required super.$table,
+    super.joinBuilder,
+    super.$addJoinBuilderToRootComposer,
+    super.$removeJoinBuilderFromRootComposer,
+  });
+  ColumnFilters<int> get id => $composableBuilder(
+    column: $table.id,
+    builder: (column) => ColumnFilters(column),
+  );
+
+  ColumnFilters<String> get uuid => $composableBuilder(
+    column: $table.uuid,
+    builder: (column) => ColumnFilters(column),
+  );
+
+  ColumnFilters<DateTime> get createdAt => $composableBuilder(
+    column: $table.createdAt,
+    builder: (column) => ColumnFilters(column),
+  );
+
+  ColumnFilters<DateTime> get updatedAt => $composableBuilder(
+    column: $table.updatedAt,
+    builder: (column) => ColumnFilters(column),
+  );
+
+  ColumnFilters<String> get deviceId => $composableBuilder(
+    column: $table.deviceId,
+    builder: (column) => ColumnFilters(column),
+  );
+
+  ColumnFilters<int> get rev => $composableBuilder(
+    column: $table.rev,
+    builder: (column) => ColumnFilters(column),
+  );
+
+  ColumnFilters<DateTime> get deletedAt => $composableBuilder(
+    column: $table.deletedAt,
+    builder: (column) => ColumnFilters(column),
+  );
+
+  ColumnFilters<DateTime> get occurredAt => $composableBuilder(
+    column: $table.occurredAt,
+    builder: (column) => ColumnFilters(column),
+  );
+
+  ColumnFilters<String> get kind => $composableBuilder(
+    column: $table.kind,
+    builder: (column) => ColumnFilters(column),
+  );
+
+  ColumnFilters<String> get title => $composableBuilder(
+    column: $table.title,
+    builder: (column) => ColumnFilters(column),
+  );
+
+  ColumnFilters<String> get body => $composableBuilder(
+    column: $table.body,
+    builder: (column) => ColumnFilters(column),
+  );
+
+  ColumnFilters<String> get mood => $composableBuilder(
+    column: $table.mood,
+    builder: (column) => ColumnFilters(column),
+  );
+
+  ColumnFilters<String> get source => $composableBuilder(
+    column: $table.source,
+    builder: (column) => ColumnFilters(column),
+  );
+
+  ColumnFilters<String> get extraJson => $composableBuilder(
+    column: $table.extraJson,
+    builder: (column) => ColumnFilters(column),
+  );
+
+  $$LedgersTableFilterComposer get ledgerId {
+    final $$LedgersTableFilterComposer composer = $composerBuilder(
+      composer: this,
+      getCurrentColumn: (t) => t.ledgerId,
+      referencedTable: $db.ledgers,
+      getReferencedColumn: (t) => t.id,
+      builder:
+          (
+            joinBuilder, {
+            $addJoinBuilderToRootComposer,
+            $removeJoinBuilderFromRootComposer,
+          }) => $$LedgersTableFilterComposer(
+            $db: $db,
+            $table: $db.ledgers,
+            $addJoinBuilderToRootComposer: $addJoinBuilderToRootComposer,
+            joinBuilder: joinBuilder,
+            $removeJoinBuilderFromRootComposer:
+                $removeJoinBuilderFromRootComposer,
+          ),
+    );
+    return composer;
+  }
+
+  $$MembersTableFilterComposer get memberId {
+    final $$MembersTableFilterComposer composer = $composerBuilder(
+      composer: this,
+      getCurrentColumn: (t) => t.memberId,
+      referencedTable: $db.members,
+      getReferencedColumn: (t) => t.id,
+      builder:
+          (
+            joinBuilder, {
+            $addJoinBuilderToRootComposer,
+            $removeJoinBuilderFromRootComposer,
+          }) => $$MembersTableFilterComposer(
+            $db: $db,
+            $table: $db.members,
+            $addJoinBuilderToRootComposer: $addJoinBuilderToRootComposer,
+            joinBuilder: joinBuilder,
+            $removeJoinBuilderFromRootComposer:
+                $removeJoinBuilderFromRootComposer,
+          ),
+    );
+    return composer;
+  }
+}
+
+class $$MomentsTableOrderingComposer
+    extends Composer<_$AppDatabase, $MomentsTable> {
+  $$MomentsTableOrderingComposer({
+    required super.$db,
+    required super.$table,
+    super.joinBuilder,
+    super.$addJoinBuilderToRootComposer,
+    super.$removeJoinBuilderFromRootComposer,
+  });
+  ColumnOrderings<int> get id => $composableBuilder(
+    column: $table.id,
+    builder: (column) => ColumnOrderings(column),
+  );
+
+  ColumnOrderings<String> get uuid => $composableBuilder(
+    column: $table.uuid,
+    builder: (column) => ColumnOrderings(column),
+  );
+
+  ColumnOrderings<DateTime> get createdAt => $composableBuilder(
+    column: $table.createdAt,
+    builder: (column) => ColumnOrderings(column),
+  );
+
+  ColumnOrderings<DateTime> get updatedAt => $composableBuilder(
+    column: $table.updatedAt,
+    builder: (column) => ColumnOrderings(column),
+  );
+
+  ColumnOrderings<String> get deviceId => $composableBuilder(
+    column: $table.deviceId,
+    builder: (column) => ColumnOrderings(column),
+  );
+
+  ColumnOrderings<int> get rev => $composableBuilder(
+    column: $table.rev,
+    builder: (column) => ColumnOrderings(column),
+  );
+
+  ColumnOrderings<DateTime> get deletedAt => $composableBuilder(
+    column: $table.deletedAt,
+    builder: (column) => ColumnOrderings(column),
+  );
+
+  ColumnOrderings<DateTime> get occurredAt => $composableBuilder(
+    column: $table.occurredAt,
+    builder: (column) => ColumnOrderings(column),
+  );
+
+  ColumnOrderings<String> get kind => $composableBuilder(
+    column: $table.kind,
+    builder: (column) => ColumnOrderings(column),
+  );
+
+  ColumnOrderings<String> get title => $composableBuilder(
+    column: $table.title,
+    builder: (column) => ColumnOrderings(column),
+  );
+
+  ColumnOrderings<String> get body => $composableBuilder(
+    column: $table.body,
+    builder: (column) => ColumnOrderings(column),
+  );
+
+  ColumnOrderings<String> get mood => $composableBuilder(
+    column: $table.mood,
+    builder: (column) => ColumnOrderings(column),
+  );
+
+  ColumnOrderings<String> get source => $composableBuilder(
+    column: $table.source,
+    builder: (column) => ColumnOrderings(column),
+  );
+
+  ColumnOrderings<String> get extraJson => $composableBuilder(
+    column: $table.extraJson,
+    builder: (column) => ColumnOrderings(column),
+  );
+
+  $$LedgersTableOrderingComposer get ledgerId {
+    final $$LedgersTableOrderingComposer composer = $composerBuilder(
+      composer: this,
+      getCurrentColumn: (t) => t.ledgerId,
+      referencedTable: $db.ledgers,
+      getReferencedColumn: (t) => t.id,
+      builder:
+          (
+            joinBuilder, {
+            $addJoinBuilderToRootComposer,
+            $removeJoinBuilderFromRootComposer,
+          }) => $$LedgersTableOrderingComposer(
+            $db: $db,
+            $table: $db.ledgers,
+            $addJoinBuilderToRootComposer: $addJoinBuilderToRootComposer,
+            joinBuilder: joinBuilder,
+            $removeJoinBuilderFromRootComposer:
+                $removeJoinBuilderFromRootComposer,
+          ),
+    );
+    return composer;
+  }
+
+  $$MembersTableOrderingComposer get memberId {
+    final $$MembersTableOrderingComposer composer = $composerBuilder(
+      composer: this,
+      getCurrentColumn: (t) => t.memberId,
+      referencedTable: $db.members,
+      getReferencedColumn: (t) => t.id,
+      builder:
+          (
+            joinBuilder, {
+            $addJoinBuilderToRootComposer,
+            $removeJoinBuilderFromRootComposer,
+          }) => $$MembersTableOrderingComposer(
+            $db: $db,
+            $table: $db.members,
+            $addJoinBuilderToRootComposer: $addJoinBuilderToRootComposer,
+            joinBuilder: joinBuilder,
+            $removeJoinBuilderFromRootComposer:
+                $removeJoinBuilderFromRootComposer,
+          ),
+    );
+    return composer;
+  }
+}
+
+class $$MomentsTableAnnotationComposer
+    extends Composer<_$AppDatabase, $MomentsTable> {
+  $$MomentsTableAnnotationComposer({
+    required super.$db,
+    required super.$table,
+    super.joinBuilder,
+    super.$addJoinBuilderToRootComposer,
+    super.$removeJoinBuilderFromRootComposer,
+  });
+  GeneratedColumn<int> get id =>
+      $composableBuilder(column: $table.id, builder: (column) => column);
+
+  GeneratedColumn<String> get uuid =>
+      $composableBuilder(column: $table.uuid, builder: (column) => column);
+
+  GeneratedColumn<DateTime> get createdAt =>
+      $composableBuilder(column: $table.createdAt, builder: (column) => column);
+
+  GeneratedColumn<DateTime> get updatedAt =>
+      $composableBuilder(column: $table.updatedAt, builder: (column) => column);
+
+  GeneratedColumn<String> get deviceId =>
+      $composableBuilder(column: $table.deviceId, builder: (column) => column);
+
+  GeneratedColumn<int> get rev =>
+      $composableBuilder(column: $table.rev, builder: (column) => column);
+
+  GeneratedColumn<DateTime> get deletedAt =>
+      $composableBuilder(column: $table.deletedAt, builder: (column) => column);
+
+  GeneratedColumn<DateTime> get occurredAt => $composableBuilder(
+    column: $table.occurredAt,
+    builder: (column) => column,
+  );
+
+  GeneratedColumn<String> get kind =>
+      $composableBuilder(column: $table.kind, builder: (column) => column);
+
+  GeneratedColumn<String> get title =>
+      $composableBuilder(column: $table.title, builder: (column) => column);
+
+  GeneratedColumn<String> get body =>
+      $composableBuilder(column: $table.body, builder: (column) => column);
+
+  GeneratedColumn<String> get mood =>
+      $composableBuilder(column: $table.mood, builder: (column) => column);
+
+  GeneratedColumn<String> get source =>
+      $composableBuilder(column: $table.source, builder: (column) => column);
+
+  GeneratedColumn<String> get extraJson =>
+      $composableBuilder(column: $table.extraJson, builder: (column) => column);
+
+  $$LedgersTableAnnotationComposer get ledgerId {
+    final $$LedgersTableAnnotationComposer composer = $composerBuilder(
+      composer: this,
+      getCurrentColumn: (t) => t.ledgerId,
+      referencedTable: $db.ledgers,
+      getReferencedColumn: (t) => t.id,
+      builder:
+          (
+            joinBuilder, {
+            $addJoinBuilderToRootComposer,
+            $removeJoinBuilderFromRootComposer,
+          }) => $$LedgersTableAnnotationComposer(
+            $db: $db,
+            $table: $db.ledgers,
+            $addJoinBuilderToRootComposer: $addJoinBuilderToRootComposer,
+            joinBuilder: joinBuilder,
+            $removeJoinBuilderFromRootComposer:
+                $removeJoinBuilderFromRootComposer,
+          ),
+    );
+    return composer;
+  }
+
+  $$MembersTableAnnotationComposer get memberId {
+    final $$MembersTableAnnotationComposer composer = $composerBuilder(
+      composer: this,
+      getCurrentColumn: (t) => t.memberId,
+      referencedTable: $db.members,
+      getReferencedColumn: (t) => t.id,
+      builder:
+          (
+            joinBuilder, {
+            $addJoinBuilderToRootComposer,
+            $removeJoinBuilderFromRootComposer,
+          }) => $$MembersTableAnnotationComposer(
+            $db: $db,
+            $table: $db.members,
+            $addJoinBuilderToRootComposer: $addJoinBuilderToRootComposer,
+            joinBuilder: joinBuilder,
+            $removeJoinBuilderFromRootComposer:
+                $removeJoinBuilderFromRootComposer,
+          ),
+    );
+    return composer;
+  }
+}
+
+class $$MomentsTableTableManager
+    extends
+        RootTableManager<
+          _$AppDatabase,
+          $MomentsTable,
+          Moment,
+          $$MomentsTableFilterComposer,
+          $$MomentsTableOrderingComposer,
+          $$MomentsTableAnnotationComposer,
+          $$MomentsTableCreateCompanionBuilder,
+          $$MomentsTableUpdateCompanionBuilder,
+          (Moment, $$MomentsTableReferences),
+          Moment,
+          PrefetchHooks Function({bool ledgerId, bool memberId})
+        > {
+  $$MomentsTableTableManager(_$AppDatabase db, $MomentsTable table)
+    : super(
+        TableManagerState(
+          db: db,
+          table: table,
+          createFilteringComposer: () =>
+              $$MomentsTableFilterComposer($db: db, $table: table),
+          createOrderingComposer: () =>
+              $$MomentsTableOrderingComposer($db: db, $table: table),
+          createComputedFieldComposer: () =>
+              $$MomentsTableAnnotationComposer($db: db, $table: table),
+          updateCompanionCallback:
+              ({
+                Value<int> id = const Value.absent(),
+                Value<String> uuid = const Value.absent(),
+                Value<DateTime> createdAt = const Value.absent(),
+                Value<DateTime> updatedAt = const Value.absent(),
+                Value<String> deviceId = const Value.absent(),
+                Value<int> rev = const Value.absent(),
+                Value<DateTime?> deletedAt = const Value.absent(),
+                Value<int> ledgerId = const Value.absent(),
+                Value<int?> memberId = const Value.absent(),
+                Value<DateTime> occurredAt = const Value.absent(),
+                Value<String> kind = const Value.absent(),
+                Value<String> title = const Value.absent(),
+                Value<String> body = const Value.absent(),
+                Value<String> mood = const Value.absent(),
+                Value<String> source = const Value.absent(),
+                Value<String> extraJson = const Value.absent(),
+              }) => MomentsCompanion(
+                id: id,
+                uuid: uuid,
+                createdAt: createdAt,
+                updatedAt: updatedAt,
+                deviceId: deviceId,
+                rev: rev,
+                deletedAt: deletedAt,
+                ledgerId: ledgerId,
+                memberId: memberId,
+                occurredAt: occurredAt,
+                kind: kind,
+                title: title,
+                body: body,
+                mood: mood,
+                source: source,
+                extraJson: extraJson,
+              ),
+          createCompanionCallback:
+              ({
+                Value<int> id = const Value.absent(),
+                required String uuid,
+                required DateTime createdAt,
+                required DateTime updatedAt,
+                Value<String> deviceId = const Value.absent(),
+                Value<int> rev = const Value.absent(),
+                Value<DateTime?> deletedAt = const Value.absent(),
+                required int ledgerId,
+                Value<int?> memberId = const Value.absent(),
+                required DateTime occurredAt,
+                Value<String> kind = const Value.absent(),
+                Value<String> title = const Value.absent(),
+                Value<String> body = const Value.absent(),
+                Value<String> mood = const Value.absent(),
+                Value<String> source = const Value.absent(),
+                Value<String> extraJson = const Value.absent(),
+              }) => MomentsCompanion.insert(
+                id: id,
+                uuid: uuid,
+                createdAt: createdAt,
+                updatedAt: updatedAt,
+                deviceId: deviceId,
+                rev: rev,
+                deletedAt: deletedAt,
+                ledgerId: ledgerId,
+                memberId: memberId,
+                occurredAt: occurredAt,
+                kind: kind,
+                title: title,
+                body: body,
+                mood: mood,
+                source: source,
+                extraJson: extraJson,
+              ),
+          withReferenceMapper: (p0) => p0
+              .map(
+                (e) => (
+                  e.readTable<$MomentsTable, Moment>(table),
+                  $$MomentsTableReferences(db, table, e),
+                ),
+              )
+              .toList(),
+          prefetchHooksCallback: ({ledgerId = false, memberId = false}) {
+            return PrefetchHooks(
+              db: db,
+              explicitlyWatchedTables: [],
+              addJoins:
+                  <
+                    T extends TableManagerState<
+                      dynamic,
+                      dynamic,
+                      dynamic,
+                      dynamic,
+                      dynamic,
+                      dynamic,
+                      dynamic,
+                      dynamic,
+                      dynamic,
+                      dynamic,
+                      dynamic
+                    >
+                  >(state) {
+                    if (ledgerId) {
+                      state = state.withJoin(
+                        currentTable: table,
+                        currentColumn: table.ledgerId,
+                        referencedTable: $$MomentsTableReferences
+                            ._ledgerIdTable(db),
+                        referencedColumn: $$MomentsTableReferences
+                            ._ledgerIdTable(db)
+                            .id,
+                      ) as T;
+                    }
+                    if (memberId) {
+                      state = state.withJoin(
+                        currentTable: table,
+                        currentColumn: table.memberId,
+                        referencedTable: $$MomentsTableReferences
+                            ._memberIdTable(db),
+                        referencedColumn: $$MomentsTableReferences
+                            ._memberIdTable(db)
+                            .id,
+                      ) as T;
+                    }
+
+                    return state;
+                  },
+              getPrefetchedDataCallback: (items) async {
+                return [];
+              },
+            );
+          },
+        ),
+      );
+}
+
+typedef $$MomentsTableProcessedTableManager =
+    ProcessedTableManager<
+      _$AppDatabase,
+      $MomentsTable,
+      Moment,
+      $$MomentsTableFilterComposer,
+      $$MomentsTableOrderingComposer,
+      $$MomentsTableAnnotationComposer,
+      $$MomentsTableCreateCompanionBuilder,
+      $$MomentsTableUpdateCompanionBuilder,
+      (Moment, $$MomentsTableReferences),
+      Moment,
+      PrefetchHooks Function({bool ledgerId, bool memberId})
+    >;
 typedef $$AiProfilesTableCreateCompanionBuilder = AiProfilesCompanion Function({
   Value<int> id,
   required String uuid,
@@ -35464,6 +37131,8 @@ class $AppDatabaseManager {
       $$ItemsTableTableManager(_db, _db.items);
   $$ItemLogsTableTableManager get itemLogs =>
       $$ItemLogsTableTableManager(_db, _db.itemLogs);
+  $$MomentsTableTableManager get moments =>
+      $$MomentsTableTableManager(_db, _db.moments);
   $$AiProfilesTableTableManager get aiProfiles =>
       $$AiProfilesTableTableManager(_db, _db.aiProfiles);
   $$AiRulesTableTableManager get aiRules =>

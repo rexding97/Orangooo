@@ -665,14 +665,29 @@ class SyncService extends ChangeNotifier {
       // 以前没传上去的接着记着：这一轮中途断了也不能丢。
       await _loadSkippedBlobs();
       // 1) 推送 outbox（每批 ≤ 500）
-      final pending = await engine.pendingRecords();
+      var pending = await engine.pendingRecords();
+      var heldMoments = 0;
       final checkedBlobs = <String>{};
       final rejectedDeferred = <SyncRecord>[];
-      for (var offset = 0; offset < pending.length; offset += 500) {
+      for (var offset = 0; offset < pending.length;) {
         final end = (offset + 500).clamp(0, pending.length);
         final batch = pending.sublist(offset, end);
         await _uploadBlobs(batch, client, checkedBlobs);
-        final result = await client.push(deviceId: db.deviceId, records: batch);
+        final PushResult result;
+        try {
+          result = await client.push(deviceId: db.deviceId, records: batch);
+        } on SyncException catch (e) {
+          // 旧版服务器不认识时光表，一批里有一条就整批退回，账单也跟着传不上去。
+          // 时光和挂在它上面的图片先留在本机队列里，其余照常同步；服务器更新后下一轮自己补上。
+          final rest = pending.sublist(offset);
+          final others = [for (final r in rest) if (!_isMoment(r)) r];
+          if (e.statusCode != 400 || others.length == rest.length) rethrow;
+          heldMoments += rest.where((r) => r.table == 'moments').length;
+          pending = others;
+          offset = 0;
+          continue;
+        }
+        offset = end;
         // 先让「推送之后没再改过」的出队，再应用服务器退回来的版本：
         // 还留在队列里的都是刚又改过的，不能被退回来的旧版本盖掉。
         final answered = {...result.accepted, for (final r in result.rejected) r.uuid};
@@ -763,6 +778,8 @@ class SyncService extends ChangeNotifier {
       final full = _skippedBlobs.length - damaged;
       _lastError = deferred.isNotEmpty
           ? '${deferred.length} 条远端记录缺少依赖，下次同步重试'
+          : heldMoments > 0
+          ? '同步服务器的版本还不支持时光，有 $heldMoments 条时光记录先留在这台手机上。账单照常同步，服务器更新后会自动补传。'
           : full > 0
           ? '服务器上的图片空间用完了，有 $full 张图片只留在这台手机上。账单照常同步，腾出空间后会自动补传。'
           : damaged > 0
@@ -775,11 +792,15 @@ class SyncService extends ChangeNotifier {
       _retryTimer = null;
       _pendingCount = await engine.pendingCount();
       _notify();
-      if (_pendingCount > 0) _queued = true;
+      // 被旧服务器退回的时光还在队列里，马上再试只会再被退一次。
+      if (_pendingCount > 0 && heldMoments == 0) _queued = true;
     } finally {
       client.close();
     }
   }
+
+  static bool _isMoment(SyncRecord r) =>
+      r.table == 'moments' || (r.table == 'attachments' && r.data['owner_type'] == 'moment');
 
   /// 子记录没有独立业务含义：全量拉取并重试后仍找不到父记录，
   /// 说明父记录已被删除或是历史遗留的孤立关联，丢弃而不是永久阻塞同步。

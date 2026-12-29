@@ -32,6 +32,7 @@ String conflictTableLabel(String table) => switch (table) {
   'item_types' => '物品类型',
   'item_logs' => '物品记录',
   'ai_profiles' || 'ai_rules' || 'ai_memories' => 'AI 偏好',
+  'moments' => '时光',
   _ => '其他内容',
 };
 

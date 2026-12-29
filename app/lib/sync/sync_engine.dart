@@ -59,6 +59,7 @@ class _IdMaps {
     required this.savingsGoals,
     required this.items,
     required this.itemTypes,
+    required this.moments,
   });
 
   final Map<int, String> ledgers;
@@ -72,6 +73,7 @@ class _IdMaps {
   final Map<int, String> savingsGoals;
   final Map<int, String> items;
   final Map<int, String> itemTypes;
+  final Map<int, String> moments;
 }
 
 /// 同步的数据层核心：直接用 SQL 读写 8 张业务表，保证与 Drift 的存储类型一致。
@@ -105,6 +107,7 @@ class SyncEngine {
     'bills',
     'bill_tags',
     'refunds',
+    'moments',
     'attachments',
   ];
 
@@ -127,7 +130,8 @@ class SyncEngine {
     'bills': 15,
     'bill_tags': 16,
     'refunds': 17,
-    'attachments': 18,
+    'moments': 18,
+    'attachments': 19,
   };
 
   int _nowSec() => DateTime.now().millisecondsSinceEpoch ~/ 1000;
@@ -195,6 +199,8 @@ class SyncEngine {
         return db.aiRules;
       case 'ai_memories':
         return db.aiMemories;
+      case 'moments':
+        return db.moments;
       default:
         throw ArgumentError.value(table, 'table');
     }
@@ -286,6 +292,7 @@ class SyncEngine {
       savingsGoals: await load('savings_goals'),
       items: await load('items'),
       itemTypes: await load('item_types'),
+      moments: await load('moments'),
     );
   }
 
@@ -540,6 +547,17 @@ class SyncEngine {
         data['confidence'] = (row['confidence'] as num?)?.toDouble() ?? 0.5;
         data['hit_count'] = row['hit_count'] ?? 0;
         data['state'] = row['state'] ?? 'active';
+      case 'moments':
+        data['ledger_uuid'] = maps.ledgers[row['ledger_id']] ?? '';
+        data['member_uuid'] =
+            row['member_id'] == null ? null : maps.members[row['member_id']];
+        data['occurred_at'] = _isoFromSec(row['occurred_at']);
+        data['kind'] = row['kind'] ?? 'note';
+        data['title'] = row['title'] ?? '';
+        data['body'] = row['body'] ?? '';
+        data['mood'] = row['mood'] ?? '';
+        data['source'] = row['source'] ?? '';
+        data['extra_json'] = row['extra_json'] ?? '{}';
       case 'bill_tags':
         data['bill_uuid'] = maps.bills[row['bill_id']] ?? '';
         data['tag_uuid'] = maps.tags[row['tag_id']] ?? '';
@@ -555,6 +573,7 @@ class SyncEngine {
           'refund' => maps.refunds[row['owner_id']] ?? '',
           'item' => maps.items[row['owner_id']] ?? '',
           'savingsGoal' => maps.savingsGoals[row['owner_id']] ?? '',
+          'moment' => maps.moments[row['owner_id']] ?? '',
           _ => maps.bills[row['owner_id']] ?? '',
         };
         data['sha256'] = row['sha256'];
@@ -686,6 +705,7 @@ class SyncEngine {
     'refund' => 'refunds',
     'item' => 'items',
     'savingsGoal' => 'savings_goals',
+    'moment' => 'moments',
     _ => 'bills',
   };
 
@@ -833,6 +853,7 @@ class SyncEngine {
       'ai_rules',
       'ai_profiles',
       'attachments',
+      'moments',
       'item_logs',
       'savings_entries',
       'bill_tags',
@@ -879,6 +900,7 @@ class SyncEngine {
       db.aiProfiles,
       db.aiRules,
       db.aiMemories,
+      db.moments,
     ]);
   }
 
@@ -1688,6 +1710,35 @@ class SyncEngine {
         );
         touched.add(table);
         return true;
+      case 'moments':
+        final ledgerId = await _localLedgerId(_str(data, 'ledger_uuid'));
+        if (ledgerId == null) return false;
+        final memberUuid = _str(data, 'member_uuid');
+        final memberId = (memberUuid != null && memberUuid.isNotEmpty)
+            ? await _idForUuid('members', memberUuid)
+            : null;
+        await _writeRow(
+          table: table,
+          uuid: record.uuid,
+          fields: {
+            'ledger_id': ledgerId,
+            'member_id': memberId,
+            'occurred_at': _dateSec(data, 'occurred_at', fallback: updatedAt),
+            'kind': _str(data, 'kind') ?? 'note',
+            'title': _str(data, 'title') ?? '',
+            'body': _str(data, 'body') ?? '',
+            'mood': _str(data, 'mood') ?? '',
+            'source': _str(data, 'source') ?? '',
+            'extra_json': _str(data, 'extra_json') ?? '{}',
+          },
+          createdAt: createdAt,
+          updatedAt: updatedAt,
+          deviceId: record.deviceId,
+          rev: record.rev,
+          deletedAt: deletedAt,
+        );
+        touched.add(table);
+        return true;
       case 'bill_tags':
         final billId = await _idForUuid('bills', _str(data, 'bill_uuid'));
         final tagId = await _idForUuid('tags', _str(data, 'tag_uuid'));
@@ -1730,14 +1781,10 @@ class SyncEngine {
           'refund' => 'refund',
           'item' => 'item',
           'savingsGoal' || 'savings_goal' => 'savingsGoal',
+          'moment' => 'moment',
           _ => 'bill',
         };
-        final ownerTable = switch (ownerType) {
-          'refund' => 'refunds',
-          'item' => 'items',
-          'savingsGoal' => 'savings_goals',
-          _ => 'bills',
-        };
+        final ownerTable = attachmentOwnerTable(ownerType);
         final ownerId = await _idForUuid(ownerTable, _str(data, 'owner_uuid'));
         if (ownerId == null) return false;
         final sha = _str(data, 'sha256') ?? '';
@@ -2166,6 +2213,7 @@ class SyncEngine {
         'ai_profiles',
         'ai_rules',
         'ai_memories',
+        'moments',
       ]) {
         final remoteUuids = remote(table);
         final localRows =
@@ -2196,6 +2244,7 @@ class SyncEngine {
       'ai_profiles',
       'ai_rules',
       'ai_memories',
+      'moments',
     });
     return MergeOutcome(
       matchedCategories: matchedCategories,

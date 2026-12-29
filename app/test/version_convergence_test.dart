@@ -162,6 +162,17 @@ final _tables = <String, _Table>{
       'value_json': ['{}', '{"a":1}'],
     },
   ),
+  'moments': const _Table(
+    values: {'occurred_at': _times},
+    edits: {
+      'body': _names,
+      'title': _names,
+      'mood': ['', '开心'],
+      'kind': ['note', 'collect'],
+      'extra_json': ['{}', '{"a":1}'],
+    },
+    optional: {'member_id': 'members'},
+  ),
 };
 
 class _Fuzzer {
@@ -223,6 +234,7 @@ class _Fuzzer {
     'refunds': 'refund',
     'items': 'item',
     'savings_goals': 'savingsGoal',
+    'moments': 'moment',
   };
 
   Future<bool> _referenced(P2pDevice d, String table, Object id) async {
@@ -267,6 +279,7 @@ class _Fuzzer {
           ('refund', 'refunds'),
           ('item', 'items'),
           ('savingsGoal', 'savings_goals'),
+          ('moment', 'moments'),
         ]);
         row['owner_type'] = type;
         row[column] = await randomId(d, owner);
@@ -335,7 +348,7 @@ void main() {
   });
 
   test(
-    '三台设备、19 张表、随机增删改撤销和随机断线，最终逐行一致（$_seeds 组）',
+    '三台设备、20 张表、随机增删改撤销和随机断线，最终逐行一致（$_seeds 组）',
     () async {
       final watch = Stopwatch()..start();
       final done = <String, int>{};
@@ -400,7 +413,7 @@ void main() {
         }
       }
       if (_seeds >= 20) {
-        expect(done.keys.toSet(), AppDatabase.syncTables.toSet(), reason: '19 张表都要动到');
+        expect(done.keys.toSet(), AppDatabase.syncTables.toSet(), reason: '20 张表都要动到');
       }
       // ignore: avoid_print
       print('$_seeds 组，${watch.elapsed.inSeconds} 秒，各表操作次数：$done');

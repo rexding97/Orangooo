@@ -136,7 +136,7 @@ void main() {
     });
   }
 
-  test('19 张表的增、改、删都拦住；没锁过的账本里没有任何触发器', () async {
+  test('20 张表的增、改、删都拦住；没锁过的账本里没有任何触发器', () async {
     final m = await boot();
     final db = m.active.db;
     Future<int> locks() async => (await db
@@ -144,7 +144,7 @@ void main() {
         .getSingle()).read<int>('c');
     expect(await locks(), 0);
     await m.setState('main', LedgerState.converting);
-    expect(await locks(), 19 * 3);
+    expect(await locks(), 20 * 3);
     await m.setState('main', LedgerState.ready);
     expect(await locks(), 0);
     expect(

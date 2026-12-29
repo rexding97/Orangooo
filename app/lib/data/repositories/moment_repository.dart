@@ -1,0 +1,199 @@
+import 'package:drift/drift.dart';
+import 'package:uuid/uuid.dart';
+
+import '../database/app_database.dart';
+import '../database/tables.dart';
+import 'attachment_repository.dart';
+import 'edit_conflict.dart';
+import 'stream_utils.dart';
+
+/// 一条时光记录和它的图片（按 sortKey 升序）。
+class MomentWithImages {
+  const MomentWithImages({required this.moment, this.images = const []});
+
+  final Moment moment;
+  final List<Attachment> images;
+}
+
+/// 时光记录：属于账本，随账本同步和备份。当天的账单不存在这里，由页面按天拼在一起。
+class MomentRepository {
+  MomentRepository(this.db);
+
+  final AppDatabase db;
+  static const _uuid = Uuid();
+
+  /// 正文上限。同步格式允许更长，这里按手写的篇幅收紧。
+  static const maxBody = 5000;
+  static const maxImages = 9;
+
+  /// [start, end) 之间的记录，新的在前。
+  Future<List<MomentWithImages>> getMoments({required DateTime start, required DateTime end}) async {
+    final rows = await (db.select(db.moments)
+          ..where((m) =>
+              m.deletedAt.isNull() &
+              m.occurredAt.isBiggerOrEqualValue(start) &
+              m.occurredAt.isSmallerThanValue(end))
+          ..orderBy([
+            (m) => OrderingTerm.desc(m.occurredAt),
+            (m) => OrderingTerm.desc(m.id),
+          ]))
+        .get();
+    if (rows.isEmpty) return const [];
+    final images = await (db.select(db.attachments)
+          ..where((a) =>
+              a.ownerType.equalsValue(AttachmentOwnerType.moment) &
+              a.ownerId.isIn([for (final m in rows) m.id]) &
+              a.deletedAt.isNull())
+          ..orderBy([
+            (a) => OrderingTerm.asc(a.sortKey),
+            (a) => OrderingTerm.asc(a.id),
+          ]))
+        .get();
+    final byMoment = <int, List<Attachment>>{};
+    for (final a in images) {
+      byMoment.putIfAbsent(a.ownerId, () => []).add(a);
+    }
+    return [
+      for (final m in rows) MomentWithImages(moment: m, images: byMoment[m.id] ?? const []),
+    ];
+  }
+
+  Stream<List<MomentWithImages>> watchMoments({required DateTime start, required DateTime end}) =>
+      watchWithTableUpdates(db, () => getMoments(start: start, end: end));
+
+  Future<MomentWithImages?> getMoment(int id) async {
+    final row = await (db.select(db.moments)
+          ..where((m) => m.id.equals(id) & m.deletedAt.isNull()))
+        .getSingleOrNull();
+    if (row == null) return null;
+    return MomentWithImages(
+      moment: row,
+      images: await AttachmentRepository(db).getAttachments(AttachmentOwnerType.moment, id),
+    );
+  }
+
+  /// 文字、心情、图片至少要有一样。
+  Future<int> createMoment({
+    required int ledgerId,
+    int? memberId,
+    required DateTime occurredAt,
+    String title = '',
+    String body = '',
+    String mood = '',
+    String kind = 'note',
+    String source = '',
+    List<NewAttachment> images = const [],
+  }) async {
+    _check(title: title, body: body, mood: mood, imageCount: images.length);
+    final now = DateTime.now();
+    return db.transaction(() async {
+      final id = await db.into(db.moments).insert(
+            MomentsCompanion.insert(
+              uuid: _uuid.v4(),
+              ledgerId: ledgerId,
+              memberId: Value(memberId),
+              occurredAt: occurredAt,
+              kind: Value(kind),
+              title: Value(title.trim()),
+              body: Value(body.trim()),
+              mood: Value(mood.trim()),
+              source: Value(source),
+              createdAt: now,
+              updatedAt: now,
+              deviceId: Value(db.deviceId),
+            ),
+          );
+      await AttachmentRepository(db).addAttachments(
+        ownerType: AttachmentOwnerType.moment,
+        ownerId: id,
+        items: images,
+      );
+      return id;
+    });
+  }
+
+  /// 改文字、心情和日期。[expected] 是打开编辑时看到的那一版，期间被别处改过就不写。
+  ///
+  /// [imageCount] 是保存后会留下的图片数，由调用方另行增删图片。
+  Future<void> updateMoment({
+    required int id,
+    MomentWithImages? expected,
+    required DateTime occurredAt,
+    required String title,
+    required String body,
+    required String mood,
+    required int imageCount,
+  }) async {
+    _check(title: title, body: body, mood: mood, imageCount: imageCount);
+    final now = DateTime.now();
+    await db.transaction(() async {
+      final current = await _current(id, expected);
+      await (db.update(db.moments)..where((m) => m.id.equals(id))).write(
+        MomentsCompanion(
+          occurredAt: Value(occurredAt),
+          title: Value(title.trim()),
+          body: Value(body.trim()),
+          mood: Value(mood.trim()),
+          updatedAt: Value(now),
+          deviceId: Value(db.deviceId),
+          rev: Value(current.rev + 1),
+        ),
+      );
+    });
+  }
+
+  /// 软删除，图片一起删。账单和账单图片不受影响。
+  Future<void> deleteMoment(int id, {MomentWithImages? expected}) async {
+    final now = DateTime.now();
+    await db.transaction(() async {
+      final current = await _current(id, expected);
+      final images = await AttachmentRepository(db).getAttachments(AttachmentOwnerType.moment, id);
+      for (final a in images) {
+        await (db.update(db.attachments)..where((t) => t.id.equals(a.id))).write(
+          AttachmentsCompanion(
+            deletedAt: Value(now),
+            updatedAt: Value(now),
+            deviceId: Value(db.deviceId),
+            rev: Value(a.rev + 1),
+          ),
+        );
+      }
+      await (db.update(db.moments)..where((m) => m.id.equals(id))).write(
+        MomentsCompanion(
+          deletedAt: Value(now),
+          updatedAt: Value(now),
+          deviceId: Value(db.deviceId),
+          rev: Value(current.rev + 1),
+        ),
+      );
+    });
+  }
+
+  // 读当前值也在事务里，另一部手机的修改同步进来时才不会互相盖掉。
+  Future<Moment> _current(int id, MomentWithImages? expected) async {
+    final current = await (db.select(db.moments)
+          ..where((m) => m.id.equals(id) & m.deletedAt.isNull()))
+        .getSingleOrNull();
+    if (expected != null) {
+      final images = await AttachmentRepository(db).getAttachments(AttachmentOwnerType.moment, id);
+      if (!sameContent(current, expected.moment) || !sameContentList(images, expected.images)) {
+        throw const EditConflict('这条时光');
+      }
+    }
+    if (current == null) throw const EditConflict('这条时光');
+    return current;
+  }
+
+  static void _check({
+    required String title,
+    required String body,
+    required String mood,
+    required int imageCount,
+  }) {
+    if (body.trim().length > maxBody) throw ArgumentError.value(body.length, 'body', '正文太长');
+    if (imageCount > maxImages) throw ArgumentError.value(imageCount, 'images', '图片太多');
+    if (title.trim().isEmpty && body.trim().isEmpty && mood.trim().isEmpty && imageCount == 0) {
+      throw ArgumentError('时光记录不能为空');
+    }
+  }
+}

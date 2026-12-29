@@ -30,7 +30,7 @@ const _period = _Field(_T.oneOf, values: {'monthly', 'yearly'});
 const _tracking = _Field(_T.oneOf, values: {'count', 'days'});
 const _iconType = _Field(_T.oneOf, values: {'builtin', 'custom'});
 
-/// 对端数据不可信：19 张表每个字段的类型白名单。
+/// 对端数据不可信：20 张表每个字段的类型白名单。
 ///
 /// 本机导出和对端收到的都过一遍 [normalize]，同一份内容得到的结果逐字节相同，
 /// 才能直接比较；多余的字段丢掉，缺字段或类型不对抛 [FormatException]。
@@ -219,6 +219,18 @@ abstract final class RecordSchema {
       'confidence': _real,
       'hit_count': _int,
       'state': _text,
+    },
+    'moments': {
+      'ledger_uuid': _ref('ledgers'),
+      'member_uuid': _optRef('members'),
+      'occurred_at': _date,
+      // 类型不设白名单：以后加收藏等类型时，新旧版本之间不必再升一次格式。
+      'kind': _text,
+      'title': _text,
+      'body': _text,
+      'mood': _text,
+      'source': _text,
+      'extra_json': _text,
     },
   };
 

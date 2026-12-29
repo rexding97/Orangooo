@@ -80,6 +80,71 @@ class _GridPainter extends CustomPainter {
   bool shouldRepaint(_GridPainter old) => old.color != color;
 }
 
+/// 贴在页角的日期：一小段写了字的胶带，歪着压在纸边上。
+class DateTag extends StatelessWidget {
+  const DateTag({super.key, required this.main, required this.sub, required this.color, this.angle = -0.04});
+
+  final String main;
+  final String sub;
+  final Color color;
+  final double angle;
+
+  // 胶带总是浅色的，字用固定的深色，深色主题下也看得清。
+  static const _ink = Color(0xFF4A3B36);
+
+  @override
+  Widget build(BuildContext context) {
+    // 字调得很大时标签不能无限变高，否则会盖住纸上第一行字。
+    return MediaQuery.withClampedTextScaling(
+      maxScaleFactor: 1.3,
+      child: Transform.rotate(
+        angle: angle,
+        child: CustomPaint(
+          painter: _TapePainter(Color.lerp(Colors.white, color, 0.72)!, opacity: 0.94),
+          child: Padding(
+            padding: const EdgeInsets.fromLTRB(12, 4, 12, 5),
+            child: Row(
+              mainAxisSize: MainAxisSize.min,
+              crossAxisAlignment: CrossAxisAlignment.baseline,
+              textBaseline: TextBaseline.alphabetic,
+              children: [
+                Text(main, style: const TextStyle(fontSize: 16, fontWeight: FontWeight.w900, color: _ink, height: 1.25)),
+                const SizedBox(width: 6),
+                Text(sub, style: TextStyle(
+                  fontSize: 11.5, fontWeight: FontWeight.w700, color: _ink.withValues(alpha: 0.72), height: 1.25,
+                )),
+              ],
+            ),
+          ),
+        ),
+      ),
+    );
+  }
+}
+
+/// 一页里两条记录之间的停顿：三个小点，不画线。
+class SoftBreak extends StatelessWidget {
+  const SoftBreak({super.key, required this.color});
+
+  final Color color;
+
+  @override
+  Widget build(BuildContext context) => Padding(
+    padding: const EdgeInsets.symmetric(vertical: 16),
+    child: Row(
+      mainAxisAlignment: MainAxisAlignment.center,
+      children: [
+        for (var i = 0; i < 3; i++)
+          Container(
+            width: 4, height: 4,
+            margin: const EdgeInsets.symmetric(horizontal: 5),
+            decoration: BoxDecoration(color: color, shape: BoxShape.circle),
+          ),
+      ],
+    ),
+  );
+}
+
 /// 一小段和纸胶带：半透明、带斜纹。
 class WashiTape extends StatelessWidget {
   const WashiTape({super.key, required this.color, this.width = 74, this.angle = -0.07});
@@ -102,17 +167,18 @@ class WashiTape extends StatelessWidget {
 }
 
 class _TapePainter extends CustomPainter {
-  const _TapePainter(this.color);
+  const _TapePainter(this.color, {this.opacity = 0.78});
 
   final Color color;
+  final double opacity;
 
   @override
   void paint(Canvas canvas, Size size) {
     final rect = Offset.zero & size;
     canvas.clipRect(rect);
-    canvas.drawRect(rect, Paint()..color = color.withValues(alpha: 0.78));
+    canvas.drawRect(rect, Paint()..color = color.withValues(alpha: opacity));
     final stripe = Paint()
-      ..color = Colors.white.withValues(alpha: 0.42)
+      ..color = Colors.white.withValues(alpha: opacity > 0.9 ? 0.28 : 0.42)
       ..strokeWidth = 4;
     for (var x = -size.height; x < size.width + size.height; x += 11) {
       canvas.drawLine(Offset(x, size.height), Offset(x + size.height, 0), stripe);
@@ -120,7 +186,7 @@ class _TapePainter extends CustomPainter {
   }
 
   @override
-  bool shouldRepaint(_TapePainter old) => old.color != color;
+  bool shouldRepaint(_TapePainter old) => old.color != color || old.opacity != opacity;
 }
 
 /// 贴在纸角上的一小叠照片：白边、歪着，最上面压一段胶带。点开看大图。

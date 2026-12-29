@@ -1,4 +1,5 @@
 // 手账版式：文字绕着贴在角上的照片排。
+import 'package:chengtuan_ledger/features/time/journal_text.dart';
 import 'package:chengtuan_ledger/features/time/journal_widgets.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:material_ui/material_ui.dart';
@@ -35,6 +36,34 @@ Future<List<Text>> _pump(WidgetTester tester, {required String body, String titl
 void main() {
   TestWidgetsFlutterBinding.ensureInitialized();
   setUpAll(loadTestFonts);
+
+  test('时间照随手写的说法，分钟只说个大概', () {
+    String at(int h, int m) => casualTime(DateTime(2026, 12, 30, h, m));
+    expect(at(15, 3), '下午三点');
+    expect(at(15, 20), '下午三点多');
+    expect(at(15, 30), '下午三点半');
+    expect(at(15, 50), '下午快四点');
+    expect(at(23, 55), '晚上快十二点');
+    expect(at(0, 10), '凌晨十二点多');
+    expect(at(12, 30), '中午十二点半');
+    expect(at(2, 0), '凌晨两点');
+    expect(at(9, 30), '上午九点半');
+  });
+
+  test('日期用最顺口的叫法：今天、昨天、周几，再早才写几月几号，往年带年份', () {
+    final today = DateTime(2026, 12, 30);
+    (String, String) day(int y, int m, int d) => casualDay(DateTime(y, m, d), today);
+    expect(day(2026, 12, 30), ('今天', '12.30 周三'));
+    expect(day(2026, 12, 29), ('昨天', '12.29 周二'));
+    expect(day(2026, 12, 28), ('前天', '12.28 周一'));
+    expect(day(2026, 12, 26), ('周六', '12.26'));
+    expect(day(2026, 12, 24), ('周四', '12.24'));
+    // 满一周就不再叫周几，免得和这周的同一天弄混。
+    expect(day(2026, 12, 23), ('12月23日', '周三'));
+    expect(day(2025, 12, 30), ('2025.12.30', '周二'));
+    // 补记到以后的日子不会被叫成「今天」。
+    expect(day(2026, 12, 31).$1, '12月31日');
+  });
 
   testWidgets('短文字全部排在照片旁边，不拆开', (tester) async {
     final texts = await _pump(tester, body: '风刚刚好。');

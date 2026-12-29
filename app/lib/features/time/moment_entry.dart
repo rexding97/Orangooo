@@ -6,6 +6,7 @@ import '../../core/utils/format.dart';
 import '../../core/widgets/candy_widgets.dart';
 import '../../data/database/app_database.dart';
 import '../../data/repositories/moment_repository.dart';
+import 'journal_text.dart';
 import 'journal_widgets.dart';
 
 /// 一条时光在手账页上的样子。
@@ -108,7 +109,7 @@ class MomentEntryView extends StatelessWidget {
           Align(alignment: Alignment.centerLeft, child: sticker),
       ];
     }
-    final when = showDate ? '${fullDateLabel(m.occurredAt)} ${timeLabel(m.occurredAt)}' : timeLabel(m.occurredAt);
+    final when = showDate ? '${fullDateLabel(m.occurredAt)} ${casualTime(m.occurredAt)}' : casualTime(m.occurredAt);
     return GestureDetector(
       behavior: HitTestBehavior.opaque,
       onTap: onTap,

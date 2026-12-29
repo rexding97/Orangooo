@@ -18,6 +18,7 @@ import '../../data/repositories/moment_repository.dart';
 import '../attachments/attachment_images.dart';
 import '../home/month_bills.dart';
 import '../ledgers/ledger_writable.dart';
+import 'journal_text.dart';
 import 'journal_widgets.dart';
 import 'moment_editor.dart';
 import 'moment_entry.dart';
@@ -551,80 +552,65 @@ class _DaySection extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final c = context.colors;
-    final today = day == DateUtils.dateOnly(DateTime.now());
-    Widget chip(String text, Color bg, Color fg) => Container(
-      padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 2.5),
-      decoration: BoxDecoration(color: bg, borderRadius: BorderRadius.circular(999)),
-      child: Text(text, style: TextStyle(fontSize: 11.5, fontWeight: FontWeight.w700, color: fg, height: 1.2)),
-    );
+    final now = DateUtils.dateOnly(DateTime.now());
+    final (main, sub) = casualDay(day, now);
     final receipt = items.isEmpty
         ? null
         : _Receipt(
             items: items, images: images, onPage: moments.isNotEmpty,
             onOpen: () => _showReceipt(context),
           );
+    // 日期不单独占一行：写在一小段胶带上，歪着压在这一页的左上角。
     return Padding(
-      padding: const EdgeInsets.only(bottom: 22),
-      child: Column(
-        crossAxisAlignment: CrossAxisAlignment.stretch,
+      padding: const EdgeInsets.only(bottom: 20),
+      child: Stack(
+        clipBehavior: Clip.none,
         children: [
           Padding(
-            padding: const EdgeInsets.only(left: 4),
-            child: Wrap(
-              alignment: WrapAlignment.spaceBetween,
-              crossAxisAlignment: WrapCrossAlignment.center,
-              children: [
-                Wrap(
-                  spacing: 8,
-                  crossAxisAlignment: WrapCrossAlignment.center,
-                  children: [
-                    Text('${day.month}月${day.day}日', style: TextStyle(
-                      fontSize: 20, color: c.text, fontWeight: FontWeight.w900, letterSpacing: 0.5,
-                    )),
-                    chip(weekdaysZh[day.weekday - 1], c.pTint, c.pInk),
-                    if (today) chip('今天', c.c1Tint, c.text),
-                  ],
-                ),
-                if (onEdit != null)
-                  TextButton.icon(
-                    style: TextButton.styleFrom(
-                      foregroundColor: c.pInk,
-                      padding: const EdgeInsets.symmetric(horizontal: 8),
-                      minimumSize: const Size(0, 36),
-                      tapTargetSize: MaterialTapTargetSize.shrinkWrap,
+            padding: const EdgeInsets.only(top: 24),
+            child: moments.isEmpty
+                ? Padding(padding: const EdgeInsets.symmetric(horizontal: 6), child: receipt)
+                : PaperPage(
+                    padding: const EdgeInsets.fromLTRB(16, 26, 16, 16),
+                    child: Column(
+                      crossAxisAlignment: CrossAxisAlignment.stretch,
+                      children: [
+                        for (final (i, m) in moments.indexed) ...[
+                          if (i > 0) SoftBreak(color: c.pLine),
+                          MomentEntryView(
+                            entry: m,
+                            author: members[m.moment.memberId],
+                            images: images,
+                            onTap: onEdit == null ? null : () => onEdit!(m),
+                          ),
+                        ],
+                        if (receipt != null) ...[const SizedBox(height: 16), receipt],
+                      ],
                     ),
-                    onPressed: () => onEdit!(null),
-                    icon: const Icon(Icons.edit_outlined, size: 16),
-                    label: const Text('写两句'),
-                  )
-                else
-                  const SizedBox(height: 36),
-              ],
+                  ),
+          ),
+          Positioned(
+            top: 0, left: 12,
+            child: DateTag(
+              main: main, sub: sub,
+              color: day == now ? c.primary : [c.candy1, c.candy2, c.candy3, c.candy4][day.day % 4],
+              angle: day.day.isEven ? -0.045 : 0.035,
             ),
           ),
-          const SizedBox(height: 4),
-          if (moments.isEmpty)
-            Padding(padding: const EdgeInsets.symmetric(horizontal: 6), child: receipt)
-          else
-            PaperPage(
-              child: Column(
-                crossAxisAlignment: CrossAxisAlignment.stretch,
-                children: [
-                  for (final (i, m) in moments.indexed) ...[
-                    if (i > 0)
-                      Padding(
-                        padding: const EdgeInsets.symmetric(vertical: 16),
-                        child: DashedRule(color: c.pLine),
-                      ),
-                    MomentEntryView(
-                      entry: m,
-                      author: members[m.moment.memberId],
-                      images: images,
-                      onTap: onEdit == null ? null : () => onEdit!(m),
-                    ),
-                  ],
-                  if (receipt != null) ...[const SizedBox(height: 16), receipt],
-                ],
+          if (onEdit != null)
+            Positioned(
+              top: -8, right: 0,
+              child: TextButton.icon(
+                style: TextButton.styleFrom(
+                  foregroundColor: c.text2,
+                  padding: const EdgeInsets.symmetric(horizontal: 8),
+                  minimumSize: const Size(0, 32),
+                  tapTargetSize: MaterialTapTargetSize.shrinkWrap,
+                ),
+                onPressed: () => onEdit!(null),
+                icon: const Icon(Icons.edit_outlined, size: 14),
+                // 字号写在文字上，不整个替换按钮的字体样式，否则会丢掉主题里的字体。
+                label: const Text('写两句', style: TextStyle(fontSize: 12.5)),
               ),
             ),
         ],
@@ -691,7 +677,7 @@ class _Receipt extends StatelessWidget {
           ),
           Padding(
             padding: const EdgeInsets.only(top: 9, bottom: 3),
-            child: DashedRule(color: c.pLine),
+            child: DashedRule(color: c.pLine.withValues(alpha: 0.45)),
           ),
           for (final item in items.take(_shown)) _ReceiptLine(item),
           if (items.length > _shown)

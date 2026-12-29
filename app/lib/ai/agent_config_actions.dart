@@ -12,12 +12,14 @@ import '../data/database/app_database.dart';
 import '../data/database/tables.dart';
 import '../data/recurring/recurring_schedule.dart';
 import '../data/repositories/account_repository.dart';
+import '../data/repositories/attachment_repository.dart';
 import '../data/repositories/bill_repository.dart';
 import '../data/repositories/budget_repository.dart';
 import '../data/repositories/category_repository.dart';
 import '../data/repositories/item_repository.dart';
 import '../data/repositories/ledger_repository.dart';
 import '../data/repositories/models.dart';
+import '../data/repositories/moment_repository.dart';
 import '../data/repositories/recurring_repository.dart';
 import '../data/repositories/savings_repository.dart';
 import '../data/repositories/tag_repository.dart';
@@ -46,7 +48,7 @@ const Set<String> directConfigChanges = {
 /// 账户能选几种颜色，和 AccountKindIcon.colorCount 一致。
 const int _accountColors = 4;
 
-const List<String> _configSections = ['categories', 'tags', 'accounts', 'budgets', 'recurring', 'savings', 'items', 'private_words'];
+const List<String> _configSections = ['categories', 'tags', 'accounts', 'budgets', 'recurring', 'savings', 'items', 'private_words', 'moments'];
 
 /// 少用的几类怎么写，AI 查配置时才告诉它，免得每次提问都带着。
 const Map<String, String> configHow = {
@@ -68,6 +70,10 @@ const Map<String, String> configHow = {
       '{"do":"item.update","item":"…"} 只写要改的，字段同上；'
       '{"do":"item.buy","item":"…","quantity":1,"amount_cents":9900,"date":"","note":""} 又买了；{"do":"item.use","item":"…","quantity":1} 用掉了。日期不写就是今天',
   'accounts': '账户新建和修改还可以写 initial_balance_cents（期初余额，可以是负数）、note、member（归谁，空字符串是不指定）',
+  'moments': '时光记录（不是花钱的事：去了哪、做了什么、心情）。账本成员都能看到。'
+      '{"do":"moment.add","date":"2026-12-20","title":"","body":"带团子去公园","mood":""}，date 不写就是今天，title、body、mood 至少写一样，mood 只用 开心、平静、期待、疲惫、低落 或留空；'
+      '{"do":"moment.update","moment_id":1,"body":"…"} 只写要改的字段，可改 date、title、body、mood；'
+      '{"do":"moment.delete","moment_id":1}。照片要用户自己在时光里添加',
   'private_words': '遮挡词是用户不想让 AI 看到的人名、小区名，这里只告诉你有几个：{"do":"word.add","word":"…"}、{"do":"word.remove","word":"…"}。对话里的〔隐私1〕就是已经遮住的词，要去掉它就原样写进 word。要看有哪些，打开「AI 习惯」',
 };
 
@@ -283,7 +289,8 @@ extension AgentConfigActions on AgentActionExecutor {
 
     final raw = action.arguments['about'];
     final about = {for (final a in raw is List ? raw : [?raw]) '$a'.trim()};
-    if (about.isEmpty) about.addAll(_configSections);
+    // 时光是用户写的私人内容，点名要看才给，不跟着「全部配置」一起发出去。
+    if (about.isEmpty) about.addAll(_configSections.where((s) => s != 'moments'));
     for (final a in about) {
       if (!_configSections.contains(a)) {
         throw AgentActionException('没有「$a」这一类，about 只能是 ${_configSections.join('、')}');
@@ -309,6 +316,18 @@ extension AgentConfigActions on AgentActionExecutor {
         },
         if (about.contains('private_words'))
           'private_words': (await AiPreferencesRepository(db).privateWords(ledgerId)).length,
+        if (about.contains('moments'))
+          'moments': [
+            for (final m in await MomentRepository(db).getMoments(limit: 30))
+              {
+                'moment_id': m.moment.id,
+                'date': occurrenceDateKey(m.moment.occurredAt),
+                if (m.moment.title.isNotEmpty) 'title': m.moment.title,
+                if (m.moment.body.isNotEmpty) 'body': m.moment.body,
+                if (m.moment.mood.isNotEmpty) 'mood': m.moment.mood,
+                if (m.images.isNotEmpty) 'photos': m.images.length,
+              },
+          ],
         'how': [for (final a in about) ?configHow[a]],
       },
     );
@@ -350,6 +369,7 @@ extension AgentConfigActions on AgentActionExecutor {
       types.add('物品');
     }
     if (changes.any((c) => '${c['do']}'.startsWith('word.'))) types.add('遮挡词');
+    if (changes.any((c) => '${c['do']}'.startsWith('moment.'))) types.add('时光');
     final label = types.length == 1
         ? types.first
         : '${types.sublist(0, types.length - 1).join('、')}和${types.last}';

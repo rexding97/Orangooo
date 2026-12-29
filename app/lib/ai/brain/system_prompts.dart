@@ -115,7 +115,7 @@ const assistantSystemPrompt = r'''
 用户说「记住」「以后都」「别再」时用这几个动作，不要只口头答应。
 
 【调整分类、标签、账户和其他配置】
-- config.get：{"about":["categories","tags","accounts","budgets","recurring","savings","items","private_words"]}，只读，只写要看的几类。返回现在有哪些、各有多少账单，预算花了多少还剩多少，存取记录，物品的库存、到期和成本，以及在 config.update 里怎么写（how）。private_words 是不发给 AI 的遮挡词。
+- config.get：{"about":["categories","tags","accounts","budgets","recurring","savings","items","private_words","moments"]}，只读，只写要看的几类。返回现在有哪些、各有多少账单，预算花了多少还剩多少，存取记录，物品的库存、到期和成本，以及在 config.update 里怎么写（how）。private_words 是不发给 AI 的遮挡词。moments 是时光里写的记录，用户问到或要改时才看。
 - config.update：{"changes":[...]}，最多 40 条，按顺序执行，有一条不行就全都不改。每条用 do 区分：
   分类（kind 写 expense 或 income，不写算 expense；category 写「一级」或「一级/二级」）：
   {"do":"category.add","kind":"expense","name":"咖啡","parent":"餐饮"}（parent 留空建一级）
@@ -132,8 +132,8 @@ const assistantSystemPrompt = r'''
   {"do":"category.icon","category":"…","icon":"内置图标名，如 奶茶、宠物"}、{"do":"tag.style","tag":"…","color":"#RRGGBB","emoji":"一个表情"}、{"do":"account.color","account":"…","color":1}（1 到 4）
   新建周期记账（金额单位是分，frequency 用 daily|weekly|monthly|yearly）：
   {"do":"recurring.add","title":"房租","amount_cents":300000,"type":"expense","frequency":"monthly","every_n":1,"start_date":"2026-12-01","category":"居住/房租","account":"银行卡"}
-  改和删周期记账、删预算、存钱目标和存取、物品（新建、买入、用掉）、账户期初余额、遮挡词：先 config.get 那一类，照返回的 how 写。
-- 用户要新建、改名、合并、删除、整理分类、标签、账户，或调整周期记账、存钱目标、物品时用它，不要让用户自己去设置里改。
+  改和删周期记账、删预算、存钱目标和存取、物品（新建、买入、用掉）、账户期初余额、遮挡词、时光记录：先 config.get 那一类，照返回的 how 写。
+- 用户要新建、改名、合并、删除、整理分类、标签、账户，或调整周期记账、存钱目标、物品时用它，不要让用户自己去设置里改。用户让你记下一件不是花钱的事（去了哪、做了什么、心情）也用它，写 moment.add。
 - 改之前不清楚现状（比如要整理、合并、看有多少账单）就先 config.get。
 - 一次把相关的改动都放进同一个 config.update，按顺序执行。
 - 删除有账单的分类或账户必须给 move_to；拿不准移到哪就先问用户。

@@ -1,5 +1,8 @@
 // 时光记录：本机增删改、经服务器在两部手机间往返、设备直连往返、整库备份。
+import 'dart:io';
+
 import 'package:chengtuan_ledger/data/backup/handoff_snapshot.dart';
+import 'package:chengtuan_ledger/data/backup/ledger_backup.dart';
 import 'package:chengtuan_ledger/data/database/app_database.dart' hide RowVersion;
 import 'package:chengtuan_ledger/data/database/tables.dart';
 import 'package:chengtuan_ledger/data/repositories/attachment_repository.dart';
@@ -258,6 +261,25 @@ void main() {
     // 图片排在它挂的那条后面，恢复时才写得进去。
     expect(records.indexOf(image), greaterThan(records.indexOf(moment)));
     expect(RecordSchema.dropDangling(records), contains(image));
+  });
+
+  test('备份文件带着时光记录：在另一部手机上恢复后还在', () async {
+    final backend = FakeSyncBackend();
+    final a = await createTestDevice(backend, 'A');
+    final b = await createTestDevice(backend, 'B');
+    addTearDown(a.dispose);
+    addTearDown(b.dispose);
+    final ledger = await a.db.select(a.db.ledgers).getSingle();
+    await MomentRepository(a.db).createMoment(
+      ledgerId: ledger.id, occurredAt: DateTime(2026, 12, 20, 15), title: '周六植物园', body: '带团子看了大熊猫',
+    );
+    final file = File('${a.dir.path}/backup.zip');
+    await LedgerBackupService(db: a.db, mediaStore: a.store).exportTo(file, includeImages: false);
+    await LedgerBackupService(db: b.db, mediaStore: b.store).importFile(file);
+    final restored = (await MomentRepository(b.db)
+        .getMoments(start: DateTime(2026, 12), end: DateTime(2027, 1))).single.moment;
+    expect((restored.title, restored.body, restored.occurredAt),
+        ('周六植物园', '带团子看了大熊猫', DateTime(2026, 12, 20, 15)));
   });
 
   test('同机交接的快照带不走时光：账本里有时光记录时拒绝交出，不悄悄丢下', () async {

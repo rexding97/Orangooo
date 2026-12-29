@@ -47,7 +47,7 @@ m49 起，提示词、上下文拼装、脱敏和结果检查都在 App 的 `app
 |---|---|---|
 | `app.get`、`settings.update`、`app.run`、`page.open` | 看状态、改设置、立即执行、打开页面 | `assistant_app.dart`、`assistant_pages.dart`、`agent_app_actions.dart` |
 | `bill.get`、`refund.update`、`refund.delete`、`bill.images` | 看一笔、改退款、调整图片 | `agent_bill_actions.dart` |
-| `config.update` | 分类、标签、账户、预算、周期、存钱目标、物品、隐私词 | `agent_config_actions.dart`、`agent_config_more.dart` |
+| `config.update` | 分类、标签、账户、预算、周期、存钱目标、物品、隐私词、时光记录 | `agent_config_actions.dart`、`agent_config_more.dart` |
 | `app.run` 里的 `theme.*`、`home.update`、`bubble.update`、`app.icon`、`look.reset` | 配颜色、改首页、悬浮团子、桌面图标、恢复原样，写法在 `app.get` 的 `look` 里 | `agent_look_actions.dart` |
 | `app.run` 里的 `icon.draw` | 给分类画图标，写法在 `app.get` 的 `icons` 里 | `agent_icon_actions.dart` |
 | `app.run` 里的 `pending.*` | 改、合并、记下或去掉「待核对」的账，写法在 `app.get` 的 `pending` 里；有待核对的时候，用户消息里会带上一共几笔 | `agent_pending_actions.dart` |

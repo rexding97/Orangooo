@@ -61,6 +61,10 @@ const _byAssistant = {
   'updateGoal': 'config:savings.update',
   'deleteGoal': 'config:savings.delete',
   'addEntry': 'config:savings.deposit',
+  // 时光
+  'createMoment': 'config:moment.add',
+  'updateMoment': 'config:moment.update',
+  'deleteMoment': 'config:moment.delete',
   'deleteEntry': 'config:savings.entry_delete',
   'createItem': 'config:item.add',
   'updateItem': 'config:item.update',

@@ -26,18 +26,18 @@ class MomentRepository {
   static const maxBody = 5000;
   static const maxImages = 9;
 
-  /// [start, end) 之间的记录，新的在前。
-  Future<List<MomentWithImages>> getMoments({required DateTime start, required DateTime end}) async {
-    final rows = await (db.select(db.moments)
-          ..where((m) =>
-              m.deletedAt.isNull() &
-              m.occurredAt.isBiggerOrEqualValue(start) &
-              m.occurredAt.isSmallerThanValue(end))
-          ..orderBy([
-            (m) => OrderingTerm.desc(m.occurredAt),
-            (m) => OrderingTerm.desc(m.id),
-          ]))
-        .get();
+  /// [start, end) 之间的记录，新的在前。不给范围就是全部，[limit] 只取最近的几条。
+  Future<List<MomentWithImages>> getMoments({DateTime? start, DateTime? end, int? limit}) async {
+    final query = db.select(db.moments)
+      ..where((m) => m.deletedAt.isNull())
+      ..orderBy([
+        (m) => OrderingTerm.desc(m.occurredAt),
+        (m) => OrderingTerm.desc(m.id),
+      ]);
+    if (start != null) query.where((m) => m.occurredAt.isBiggerOrEqualValue(start));
+    if (end != null) query.where((m) => m.occurredAt.isSmallerThanValue(end));
+    if (limit != null) query.limit(limit);
+    final rows = await query.get();
     if (rows.isEmpty) return const [];
     final images = await (db.select(db.attachments)
           ..where((a) =>

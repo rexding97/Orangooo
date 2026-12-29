@@ -1,4 +1,5 @@
 import 'package:chengtuan_ledger/ai/agent_actions.dart';
+import 'package:chengtuan_ledger/ai/agent_config_actions.dart';
 import 'package:chengtuan_ledger/ai/ai_preferences.dart';
 import 'package:chengtuan_ledger/ai/assistant_api.dart';
 import 'package:chengtuan_ledger/data/database/app_database.dart';
@@ -10,6 +11,7 @@ import 'package:chengtuan_ledger/data/repositories/budget_repository.dart';
 import 'package:chengtuan_ledger/data/repositories/category_repository.dart';
 import 'package:chengtuan_ledger/data/repositories/item_repository.dart';
 import 'package:chengtuan_ledger/data/repositories/member_repository.dart';
+import 'package:chengtuan_ledger/data/repositories/moment_repository.dart';
 import 'package:chengtuan_ledger/data/repositories/refund_repository.dart';
 import 'package:chengtuan_ledger/data/repositories/savings_repository.dart';
 import 'package:chengtuan_ledger/data/seed/seed_data.dart';
@@ -143,6 +145,51 @@ void main() {
     expect(await now(), ids);
     await expectLater(executor.prepare(action('bill.images', {'bill_id': id, 'delete': [5]})), fails('一共 4 张'));
     await expectLater(executor.prepare(action('bill.images', {'bill_id': id})), fails('delete 或 first'));
+  });
+
+  test('写进时光、改、删都能撤销；点名要看时光才给，之后被人改过的不撤销', () async {
+    final repo = MomentRepository(db);
+    Future<List<MomentWithImages>> all() => repo.getMoments();
+    final added = await run(config([
+      {'do': 'moment.add', 'date': '2026-12-20', 'title': '', 'body': '带团子去公园', 'mood': '开心'},
+    ]));
+    final made = (await all()).single.moment;
+    expect((made.body, made.mood, made.occurredAt.day, made.memberId != null), ('带团子去公园', '开心', 20, true));
+
+    // 不点名时不把时光发给 AI；点名才给，并带着写法。
+    expect((await read('config.get', {})).keys, isNot(contains('moments')));
+    final data = await read('config.get', {'about': ['moments']});
+    final listed = ((data['moments'] as List).single as Map).cast<String, dynamic>();
+    expect((listed['moment_id'], listed['date'], listed['body']), (made.id, '2026-12-20', '带团子去公园'));
+    expect(data['how'], [configHow['moments']]);
+
+    final changed = await run(config([
+      {'do': 'moment.update', 'moment_id': made.id, 'body': '带团子去公园，喂了小鹿', 'date': '2026-12-21'},
+    ]));
+    final after = (await all()).single.moment;
+    expect((after.body, after.mood, after.occurredAt.day), ('带团子去公园，喂了小鹿', '开心', 21));
+    expect((after.occurredAt.hour, after.occurredAt.minute), (made.occurredAt.hour, made.occurredAt.minute));
+    await executor.undo(changed.undo);
+    expect(((await all()).single.moment.body, (await all()).single.moment.occurredAt.day), ('带团子去公园', 20));
+
+    final removed = await run(config([{'do': 'moment.delete', 'moment_id': made.id}]));
+    expect(await all(), isEmpty);
+    await executor.undo(removed.undo);
+    expect((await all()).single.moment.body, '带团子去公园');
+
+    await expectLater(executor.prepare(config([{'do': 'moment.add', 'title': '', 'body': ' ', 'mood': ''}])), fails('至少写一样'));
+    await expectLater(executor.prepare(config([{'do': 'moment.add', 'body': '野餐', 'mood': '狂喜'}])), fails('mood 只能是'));
+    await expectLater(executor.prepare(config([{'do': 'moment.update', 'moment_id': made.id}])), fails('没有要修改的内容'));
+    await expectLater(run(config([{'do': 'moment.delete', 'moment_id': 9999}])), fails('没有 9999 这条时光记录'));
+
+    // 助手写完以后用户自己又改了：撤销不能把用户的新内容删掉。
+    final current = (await repo.getMoment(made.id))!;
+    await repo.updateMoment(
+      id: made.id, expected: current, occurredAt: current.moment.occurredAt,
+      title: '', body: '用户自己改的', mood: '', imageCount: 0,
+    );
+    await expectLater(executor.undo(added.undo), fails('这条时光后来又改过'));
+    expect((await all()).single.moment.body, '用户自己改的');
   });
 
   test('存入、取出、删一条记录；取的不能比存的多；都能撤销', () async {

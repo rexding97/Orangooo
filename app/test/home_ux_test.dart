@@ -180,6 +180,30 @@ Future<void> _settle(WidgetTester tester) async {
   }
 }
 
+/// 写库和列表刷新走真实的异步，等内容出现再断言，不用固定延时去猜。
+Future<void> _waitFor(WidgetTester tester, Finder finder, {Finder? gone}) async {
+  for (var i = 0; i < 100; i++) {
+    await tester.pump(const Duration(milliseconds: 100));
+    if (finder.evaluate().isNotEmpty && (gone == null || gone.evaluate().isEmpty)) break;
+    await tester.runAsync(() => Future<void>.delayed(const Duration(milliseconds: 10)));
+  }
+  await _settle(tester);
+  expect(finder, findsWidgets);
+}
+
+Future<void> _writeMoment(WidgetTester tester, String body, {String? mood}) async {
+  await tester.enterText(find.byKey(const ValueKey('moment-body')), body);
+  if (mood != null) {
+    await tester.ensureVisible(find.text(mood));
+    await tester.tap(find.text(mood));
+  }
+  final save = find.byKey(const ValueKey('moment-save'));
+  await tester.ensureVisible(save);
+  await _settle(tester);
+  await tester.tap(save);
+  await _waitFor(tester, find.text(body), gone: save);
+}
+
 void main() {
   TestWidgetsFlutterBinding.ensureInitialized();
   setUpAll(() async {
@@ -238,6 +262,75 @@ void main() {
   // 固定在月中，避免每月 1 号运行时演示数据把前几天的账单都放进同一天。
   final now = DateTime.now();
   final demoTime = DateTime(now.year, now.month, 15, 18);
+
+  testWidgets('没花钱的日子也能写时光：一天写两条，翻月回来还在，删一条不影响另一条', (tester) async {
+    final container = await _pump(tester, width: 390, empty: true);
+    await tester.tap(find.byKey(const ValueKey('nav-time')));
+    await _settle(tester);
+    expect(find.text('这个月还没有记录'), findsOneWidget);
+    for (final text in ['早晨看日出', '夜里看星星']) {
+      await tester.tap(find.byKey(const ValueKey('time-write')));
+      await _settle(tester);
+      await _writeMoment(tester, text);
+    }
+    expect(find.text('当天小票'), findsNothing);
+    // 写进了账本数据库，并且排进了待同步队列，不是只留在这部手机的文件里。
+    final db = container.read(appDatabaseProvider);
+    final queued = await tester.runAsync(() => db
+        .customSelect("SELECT COUNT(*) AS c FROM sync_outbox WHERE table_name = 'moments'")
+        .getSingle());
+    expect(queued!.data['c'], 2);
+    await tester.tap(find.byTooltip('上个月'));
+    await _settle(tester);
+    expect(find.text('早晨看日出'), findsNothing);
+    await tester.tap(find.byTooltip('下个月'));
+    await _waitFor(tester, find.text('早晨看日出'));
+    expect(find.text('夜里看星星'), findsOneWidget);
+    await tester.tap(find.text('早晨看日出'));
+    await _settle(tester);
+    await tester.tap(find.byTooltip('删除这条时光'));
+    await _settle(tester);
+    await tester.tap(find.text('确认删除'));
+    await _waitFor(tester, find.text('夜里看星星'), gone: find.text('早晨看日出'));
+    expect(find.text('早晨看日出'), findsNothing);
+  });
+
+  testWidgets('有账单的日子写两句：时光和当天小票在同一天，改字后小票还是一份', (tester) async {
+    await _pump(tester, width: 390, demoTime: demoTime);
+    await tester.tap(find.byKey(const ValueKey('nav-time')));
+    await _waitFor(tester, find.text('写两句'));
+    await tester.tap(find.text('写两句').first);
+    await _settle(tester);
+    await _writeMoment(tester, '下班后一起散步', mood: '开心');
+    await tester.tap(find.text('下班后一起散步'));
+    await _settle(tester);
+    expect(find.text('修改时光'), findsOneWidget);
+    await _writeMoment(tester, '沿河散步，看到了晚霞');
+    expect(find.text('下班后一起散步'), findsNothing);
+    expect(find.text('开心'), findsOneWidget);
+    expect(find.text('3 笔 · 支出 ¥37.00'), findsOneWidget);
+  });
+
+  testWidgets('写到一半按返回要确认，放弃后什么都没留下', (tester) async {
+    await _pump(tester, width: 390, empty: true);
+    await tester.tap(find.byKey(const ValueKey('nav-time')));
+    await _settle(tester);
+    await tester.tap(find.byKey(const ValueKey('time-write')));
+    await _settle(tester);
+    await tester.enterText(find.byKey(const ValueKey('moment-body')), '还没写完');
+    await tester.binding.handlePopRoute();
+    await _settle(tester);
+    expect(find.text('放弃这次修改？'), findsOneWidget);
+    await tester.tap(find.text('继续写'));
+    await _settle(tester);
+    expect(find.text('还没写完'), findsOneWidget);
+    await tester.binding.handlePopRoute();
+    await _settle(tester);
+    await tester.tap(find.text('放弃修改'));
+    await _settle(tester);
+    expect(find.text('这个月还没有记录'), findsOneWidget);
+    expect(find.text('还没写完'), findsNothing);
+  });
 
   testWidgets('时光按日展示账单原图入口和备注，小票显示退款后净额并能回原账单', (tester) async {
     await _pump(tester, width: 390, demoTime: demoTime);

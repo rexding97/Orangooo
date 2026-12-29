@@ -1,6 +1,6 @@
 part of 'agent_config_actions.dart';
 
-/// 存取钱、物品全流程、遮挡词：校验、执行、撤销。
+/// 存取钱、物品全流程、遮挡词、时光记录：校验、执行、撤销。
 const Set<String> _moreChanges = {
   'savings.deposit',
   'savings.withdraw',
@@ -11,7 +11,12 @@ const Set<String> _moreChanges = {
   'item.use',
   'word.add',
   'word.remove',
+  'moment.add',
+  'moment.update',
+  'moment.delete',
 };
+
+const _moods = {'', '开心', '平静', '期待', '疲惫', '低落'};
 
 const _itemTexts = {'brand': '品牌', 'spec': '规格', 'unit': '单位', 'channel': '购买渠道', 'location': '存放位置'};
 
@@ -80,6 +85,29 @@ Map<String, dynamic> _normalizeMore(String doName, Map<String, dynamic> map) {
         'date': _optionalDateText(map['date'], '日期'),
         'note': '${map['note'] ?? ''}'.trim(),
       };
+    case 'moment.add':
+    case 'moment.update':
+      final add = doName == 'moment.add';
+      final out = <String, dynamic>{'do': doName};
+      if (!add) out['moment_id'] = _requirePositiveInt(map['moment_id'], 'moment_id');
+      if (map['date'] != null) out['date'] = _requireDateText(map['date'], '日期');
+      for (final k in const ['title', 'body', 'mood']) {
+        if (add || map.containsKey(k)) out[k] = '${map[k] ?? ''}'.trim();
+      }
+      if (out['mood'] != null && !_moods.contains(out['mood'])) {
+        throw const AgentActionException('mood 只能是 开心、平静、期待、疲惫、低落，或留空');
+      }
+      if ('${out['title'] ?? ''}'.characters.length > 40) throw const AgentActionException('标题最多 40 个字');
+      if ('${out['body'] ?? ''}'.length > MomentRepository.maxBody) {
+        throw const AgentActionException('正文最多 ${MomentRepository.maxBody} 个字');
+      }
+      if (add && [out['title'], out['body'], out['mood']].every((v) => v == '')) {
+        throw const AgentActionException('title、body、mood 至少写一样');
+      }
+      if (!add && out.length == 2) throw const AgentActionException('没有要修改的内容');
+      return out;
+    case 'moment.delete':
+      return {'do': doName, 'moment_id': _requirePositiveInt(map['moment_id'], 'moment_id')};
     default:
       final word = _requireText(map['word'], '遮挡词');
       if (AiPrivateWords.clean([word]).isEmpty) {
@@ -87,6 +115,13 @@ Map<String, dynamic> _normalizeMore(String doName, Map<String, dynamic> map) {
       }
       return {'do': doName, 'word': word};
   }
+}
+
+/// 确认卡片上的一行：有标题用标题，没有就用正文开头。
+String _momentLine(Moment m) {
+  final text = m.title.isNotEmpty ? m.title : m.body.replaceAll(RegExp(r'\s+'), ' ');
+  final short = text.characters.length > 24 ? '${text.characters.take(24)}…' : text;
+  return [if (short.isNotEmpty) short, if (m.mood.isNotEmpty) m.mood].join(' · ');
 }
 
 /// 只给了日期时用当天中午，没给用现在。
@@ -146,6 +181,64 @@ Future<void> _applyMore(
         '删除',
       ));
       undo({'id': id, 'uuid': entry.uuid, 'rev': entry.rev + 1, 'goal': entry.goalId});
+      return;
+
+    case 'moment.add':
+      final member = await (db.select(db.members)
+            ..where((m) => m.deletedAt.isNull())
+            ..orderBy([(m) => OrderingTerm.desc(m.isDefault), (m) => OrderingTerm.asc(m.id)])
+            ..limit(1))
+          .getSingleOrNull();
+      final at = _momentOf(change['date']);
+      final id = await MomentRepository(db).createMoment(
+        ledgerId: ledgerId,
+        memberId: member?.id,
+        occurredAt: at,
+        title: change['title'] as String,
+        body: change['body'] as String,
+        mood: change['mood'] as String,
+      );
+      final made = (await MomentRepository(db).getMoment(id))!.moment;
+      result.diff.add(AgentDiffLine('写进时光', '', '${occurrenceDateKey(at)} ${_momentLine(made)}'));
+      undo({'id': id, 'uuid': made.uuid, 'rev': made.rev});
+      return;
+
+    case 'moment.update':
+    case 'moment.delete':
+      final id = change['moment_id'] as int;
+      final repo = MomentRepository(db);
+      final current = await repo.getMoment(id);
+      if (current == null) throw AgentActionException('没有 $id 这条时光记录，先 config.get 看 moments');
+      final old = current.moment;
+      if (doName == 'moment.delete') {
+        await repo.deleteMoment(id, expected: current);
+        result.diff.add(AgentDiffLine('删除时光', '${occurrenceDateKey(old.occurredAt)} ${_momentLine(old)}', '删除'));
+        undo({'id': id, 'uuid': old.uuid, 'rev': old.rev + 1, 'images': [for (final a in current.images) a.id]});
+        return;
+      }
+      final day = change['date'] == null ? null : _parseStoredDate(change['date']);
+      await repo.updateMoment(
+        id: id,
+        expected: current,
+        // 只换日期，原来的时刻留着，同一天几条的先后才不变。
+        occurredAt: day == null
+            ? old.occurredAt
+            : DateTime(day.year, day.month, day.day, old.occurredAt.hour, old.occurredAt.minute, old.occurredAt.second),
+        title: change['title'] as String? ?? old.title,
+        body: change['body'] as String? ?? old.body,
+        mood: change['mood'] as String? ?? old.mood,
+        imageCount: current.images.length,
+      );
+      final now = (await repo.getMoment(id))!.moment;
+      result.diff.add(AgentDiffLine(
+        '修改时光',
+        '${occurrenceDateKey(old.occurredAt)} ${_momentLine(old)}',
+        '${occurrenceDateKey(now.occurredAt)} ${_momentLine(now)}',
+      ));
+      undo({
+        'id': id, 'uuid': old.uuid, 'rev': now.rev,
+        'old': {'at': old.occurredAt.millisecondsSinceEpoch, 'title': old.title, 'body': old.body, 'mood': old.mood},
+      });
       return;
 
     case 'item.add':
@@ -268,6 +361,40 @@ Future<bool> _undoMore(AppDatabase db, Map<String, dynamic> entry) async {
       if (goal == null) throw const _UndoBlocked('原来的存钱目标已删除');
       await (db.update(db.savingsEntries)..where((e) => e.id.equals(id))).write(
         SavingsEntriesCompanion(deletedAt: const Value(null), updatedAt: Value(now), rev: Value(row.rev + 1)),
+      );
+      return true;
+    case 'moment.add':
+    case 'moment.update':
+    case 'moment.delete':
+      final deleted = entry['do'] == 'moment.delete';
+      final row = await (db.select(db.moments)..where((m) => m.id.equals(id))).getSingleOrNull();
+      if (row == null || row.uuid != entry['uuid']) return false;
+      if ((row.deletedAt != null) != deleted) return false;
+      // 之后又被人或另一部手机改过，撤销会盖掉新内容。
+      if (row.rev != entry['rev']) throw const _UndoBlocked('这条时光后来又改过');
+      final repo = MomentRepository(db);
+      if (entry['do'] == 'moment.add') {
+        await repo.deleteMoment(id);
+        return true;
+      }
+      if (deleted) {
+        await (db.update(db.moments)..where((m) => m.id.equals(id))).write(
+          MomentsCompanion(deletedAt: const Value(null), updatedAt: Value(now), deviceId: Value(db.deviceId), rev: Value(row.rev + 1)),
+        );
+        for (final image in (entry['images'] as List? ?? const [])) {
+          await AttachmentRepository(db).restoreAttachment((image as num).toInt());
+        }
+        return true;
+      }
+      final old = entry['old'] as Map;
+      final images = await AttachmentRepository(db).getAttachments(AttachmentOwnerType.moment, id);
+      await repo.updateMoment(
+        id: id,
+        occurredAt: DateTime.fromMillisecondsSinceEpoch((old['at'] as num).toInt()),
+        title: old['title'] as String,
+        body: old['body'] as String,
+        mood: old['mood'] as String,
+        imageCount: images.length,
       );
       return true;
     case 'item.add':

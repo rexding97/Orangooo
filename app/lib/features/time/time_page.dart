@@ -12,11 +12,18 @@ import '../../core/widgets/candy_widgets.dart';
 import '../../core/widgets/load_failure.dart';
 import '../../data/database/tables.dart';
 import '../../data/repositories/models.dart';
+import '../../data/repositories/moment_repository.dart';
 import '../attachments/attachment_images.dart';
 import '../home/month_bills.dart';
 import '../ledgers/ledger_writable.dart';
+import 'moment_editor.dart';
 
-/// 每日手账从本账本实时汇总，独立于账单页筛选，不重复保存账单图片或生成新账单。
+final monthMomentsProvider = StreamProvider.autoDispose
+    .family<List<MomentWithImages>, ({DateTime start, DateTime end})>(
+      (ref, month) => ref.watch(momentRepositoryProvider).watchMoments(start: month.start, end: month.end),
+    );
+
+/// 按天把当月的账单和时光记录拼在一起，独立于账单页筛选。账单只是引用，不重复保存账单图片或生成新账单。
 class TimePage extends ConsumerStatefulWidget {
   const TimePage({super.key});
 
@@ -26,6 +33,15 @@ class TimePage extends ConsumerStatefulWidget {
 
 class _TimePageState extends ConsumerState<TimePage> {
   DateTime? _month;
+
+  Future<void> _edit(DateTime day, [MomentWithImages? moment]) async {
+    final saved = await Navigator.of(context).push<DateTime>(
+      MaterialPageRoute(builder: (_) => MomentEditor(day: day, moment: moment)),
+    );
+    if (saved == null || !mounted) return;
+    final month = monthRange(saved).$1;
+    setState(() => _month = month == monthRange(DateTime.now()).$1 ? null : month);
+  }
 
   @override
   Widget build(BuildContext context) {
@@ -37,6 +53,8 @@ class _TimePageState extends ConsumerState<TimePage> {
       start: start, end: end, memberId: null, tagId: null,
     ));
     final bills = ref.watch(request);
+    final momentsRequest = monthMomentsProvider((start: start, end: end));
+    final moments = ref.watch(momentsRequest);
     final writable = ref.watch(ledgerReadOnlyReasonProvider) == null;
     final images = ref.watch(homeLayoutProvider.select((layout) => layout.images));
     return SafeArea(
@@ -45,11 +63,23 @@ class _TimePageState extends ConsumerState<TimePage> {
         children: [
           Padding(
             padding: const EdgeInsets.fromLTRB(16, 4, 12, 8),
-            child: Align(
-              alignment: Alignment.centerLeft,
-              child: Text('时光', style: TextStyle(
-                fontSize: 20, fontWeight: FontWeight.w800, color: c.text,
-              )),
+            child: Row(
+              children: [
+                Expanded(
+                  child: Text('时光', style: TextStyle(
+                    fontSize: 20, fontWeight: FontWeight.w800, color: c.text,
+                  )),
+                ),
+                if (writable)
+                  TextButton.icon(
+                    key: const ValueKey('time-write'),
+                    style: TextButton.styleFrom(foregroundColor: c.pInk),
+                    // 翻到以前的月份时默认记在那个月，日期在编辑页还能改。
+                    onPressed: () => _edit(start == current ? DateUtils.dateOnly(DateTime.now()) : start),
+                    icon: const Icon(Icons.edit_note_rounded),
+                    label: const Text('写一篇'),
+                  ),
+              ],
             ),
           ),
           Row(
@@ -75,6 +105,11 @@ class _TimePageState extends ConsumerState<TimePage> {
               ),
             ],
           ),
+          if (moments.hasError)
+            LoadFailure(
+              message: '时光记录加载失败',
+              onRetry: () => ref.invalidate(momentsRequest),
+            ),
           Expanded(
             child: bills.when(
               loading: () => const Center(child: CircularProgressIndicator()),
@@ -89,7 +124,16 @@ class _TimePageState extends ConsumerState<TimePage> {
                   final day = DateUtils.dateOnly(item.bill.occurredAt);
                   (byDay[day] ??= []).add(item);
                 }
-                final days = byDay.keys.toList();
+                final byDate = <DateTime, List<MomentWithImages>>{};
+                for (final m in moments.asData?.value ?? const <MomentWithImages>[]) {
+                  (byDate[DateUtils.dateOnly(m.moment.occurredAt)] ??= []).add(m);
+                }
+                final days = {...byDay.keys, ...byDate.keys}.toList()..sort((a, b) => b.compareTo(a));
+                if (days.isEmpty && moments.isLoading) {
+                  return const Center(child: CircularProgressIndicator());
+                }
+                // 时光记录没读出来时不能说「这个月还没有记录」。
+                if (days.isEmpty && moments.hasError) return const SizedBox.shrink();
                 if (days.isEmpty) {
                   return Center(
                     child: SingleChildScrollView(
@@ -102,7 +146,7 @@ class _TimePageState extends ConsumerState<TimePage> {
                             fontSize: 16, fontWeight: FontWeight.w800, color: c.text,
                           )),
                           const SizedBox(height: 6),
-                          Text(writable ? '记过账的日子会自动出现在这里。' : '这本账暂时只能查看。',
+                          Text(writable ? '记过账的日子会自动出现在这里。没花钱的日子，也可以点「写一篇」。' : '这本账暂时只能查看。',
                             textAlign: TextAlign.center, style: TextStyle(color: c.text2)),
                         ],
                       ),
@@ -115,7 +159,9 @@ class _TimePageState extends ConsumerState<TimePage> {
                   itemCount: days.length,
                   itemBuilder: (context, i) => _DayCard(
                     key: ValueKey(days[i]),
-                    day: days[i], items: byDay[days[i]]!, images: images,
+                    day: days[i], items: byDay[days[i]] ?? const [], images: images,
+                    moments: byDate[days[i]] ?? const [],
+                    onEdit: writable && moments.asData != null ? (m) => _edit(days[i], m) : null,
                   ),
                 );
               },
@@ -130,7 +176,13 @@ class _TimePageState extends ConsumerState<TimePage> {
 class _DayCard extends StatelessWidget {
   const _DayCard({
     super.key, required this.day, required this.items, required this.images,
+    required this.moments, required this.onEdit,
   });
+
+  final List<MomentWithImages> moments;
+
+  /// 传 null 是新写一条；整个回调为 null 表示这本账现在不能写。
+  final ValueChanged<MomentWithImages?>? onEdit;
 
   final DateTime day;
   final List<BillListItem> items;
@@ -197,9 +249,71 @@ class _DayCard extends StatelessWidget {
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.stretch,
         children: [
-          Text(dayLabel(day), style: TextStyle(
-            fontSize: 17, color: c.text, fontWeight: FontWeight.w800,
-          )),
+          Wrap(
+            alignment: WrapAlignment.spaceBetween,
+            crossAxisAlignment: WrapCrossAlignment.center,
+            children: [
+              Text(dayLabel(day), style: TextStyle(
+                fontSize: 17, color: c.text, fontWeight: FontWeight.w800,
+              )),
+              if (onEdit != null)
+                TextButton.icon(
+                  style: TextButton.styleFrom(foregroundColor: c.pInk),
+                  onPressed: () => onEdit!(null),
+                  icon: const Icon(Icons.edit_outlined, size: 17),
+                  label: const Text('写两句'),
+                ),
+            ],
+          ),
+          for (final m in moments)
+            Padding(
+              padding: const EdgeInsets.only(top: 8),
+              child: Material(
+                color: c.c1Tint,
+                borderRadius: BorderRadius.circular(16),
+                child: InkWell(
+                  borderRadius: BorderRadius.circular(16),
+                  onTap: onEdit == null ? null : () => onEdit!(m),
+                  child: Padding(
+                    padding: const EdgeInsets.all(14),
+                    child: Column(
+                      crossAxisAlignment: CrossAxisAlignment.stretch,
+                      children: [
+                        if (m.moment.title.isNotEmpty || m.moment.mood.isNotEmpty)
+                          Wrap(
+                            spacing: 8, crossAxisAlignment: WrapCrossAlignment.center,
+                            children: [
+                              if (m.moment.title.isNotEmpty)
+                                Text(m.moment.title, style: TextStyle(
+                                  color: c.text, fontSize: 16, fontWeight: FontWeight.w800,
+                                )),
+                              if (m.moment.mood.isNotEmpty)
+                                Text(m.moment.mood, style: TextStyle(color: c.pInk, fontWeight: FontWeight.w700)),
+                            ],
+                          ),
+                        if (m.images.isNotEmpty && images != HomeImages.none)
+                          Padding(
+                            padding: const EdgeInsets.only(top: 8),
+                            child: AttachmentImageStrip(
+                              attachments: m.images,
+                              height: images == HomeImages.large ? 126 : 64,
+                              thumbWidth: images == HomeImages.large ? 154 : 76,
+                            ),
+                          )
+                        else if (m.images.isNotEmpty)
+                          Text('${m.images.length} 张照片', style: TextStyle(color: c.text2, fontSize: 12)),
+                        if (m.moment.body.isNotEmpty)
+                          Padding(
+                            padding: const EdgeInsets.only(top: 6),
+                            child: Text(m.moment.body, maxLines: 5, overflow: TextOverflow.ellipsis,
+                              style: TextStyle(fontSize: 16, height: 1.5, color: c.text)),
+                          ),
+                      ],
+                    ),
+                  ),
+                ),
+              ),
+            ),
           if (images != HomeImages.none && attachments.isNotEmpty)
             Padding(
               padding: const EdgeInsets.only(top: 12),

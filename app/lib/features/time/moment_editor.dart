@@ -13,6 +13,7 @@ import '../../data/repositories/moment_repository.dart';
 import '../add_bill/widgets/image_order_grid.dart';
 import '../attachments/attachment_images.dart';
 import '../ledgers/ledger_writable.dart';
+import 'journal_widgets.dart';
 
 final momentRepositoryProvider = Provider<MomentRepository>(
   (ref) => MomentRepository(ref.watch(appDatabaseProvider)),
@@ -22,11 +23,14 @@ final momentRepositoryProvider = Provider<MomentRepository>(
 ///
 /// 保存成功返回它落在哪一天，时光页据此跳到对应月份。
 class MomentEditor extends ConsumerStatefulWidget {
-  const MomentEditor({super.key, required this.day, this.moment});
+  const MomentEditor({super.key, required this.day, this.moment, this.initialImages = const []});
 
   /// 新写时默认记在这一天。
   final DateTime day;
   final MomentWithImages? moment;
+
+  /// 新写时先带上的照片（本机文件路径），比如图记里选的不是账单的图。超出上限的不带。
+  final List<String> initialImages;
 
   @override
   ConsumerState<MomentEditor> createState() => _MomentEditorState();
@@ -41,8 +45,10 @@ class _MomentEditorState extends ConsumerState<MomentEditor> {
   late String _mood = widget.moment?.moment.mood ?? '';
   late final _photos = [
     for (final image in widget.moment?.images ?? const []) DraftImage.existing(image),
+    for (final path in widget.initialImages.take(MomentRepository.maxImages)) DraftImage.picked(path),
   ];
-  bool _photosChanged = false;
+  // 带着照片进来的，什么都没写就返回也要问一句。
+  late bool _photosChanged = widget.initialImages.isNotEmpty;
   bool _picking = false;
   bool _saving = false;
   String? _error;
@@ -210,9 +216,6 @@ class _MomentEditorState extends ConsumerState<MomentEditor> {
         ? '账本已切换，请返回时光重新打开。'
         : ref.watch(ledgerReadOnlyReasonProvider);
     final enabled = !_saving && !_picking && reason == null;
-    OutlineInputBorder border() => OutlineInputBorder(
-      borderRadius: BorderRadius.circular(20), borderSide: BorderSide.none,
-    );
     return PopScope<DateTime>(
       canPop: false,
       onPopInvokedWithResult: (didPop, _) {
@@ -240,89 +243,145 @@ class _MomentEditorState extends ConsumerState<MomentEditor> {
         body: SafeArea(
           child: ListView(
             keyboardDismissBehavior: ScrollViewKeyboardDismissBehavior.onDrag,
-            padding: const EdgeInsets.fromLTRB(20, 8, 20, 24),
+            padding: const EdgeInsets.fromLTRB(16, 8, 16, 24),
             children: [
-              Align(
-                alignment: Alignment.centerLeft,
-                child: TextButton.icon(
-                  onPressed: enabled ? _pickDay : null,
-                  style: TextButton.styleFrom(foregroundColor: c.pInk),
-                  icon: const Icon(Icons.calendar_today_outlined, size: 18),
-                  label: Text(fullDateLabel(_day)),
-                ),
-              ),
-              const SizedBox(height: 8),
-              TextField(
-                key: const ValueKey('moment-title'),
-                controller: _title,
-                readOnly: !enabled,
-                maxLength: 40,
-                style: TextStyle(color: c.text, fontWeight: FontWeight.w700),
-                decoration: InputDecoration(
-                  hintText: '标题（可以不写）',
-                  counterText: '',
-                  filled: true, fillColor: c.surface,
-                  border: border(),
-                ),
-              ),
-              const SizedBox(height: 10),
-              TextField(
-                key: const ValueKey('moment-body'),
-                controller: _body,
-                readOnly: !enabled,
-                minLines: 5, maxLines: 14,
-                maxLength: MomentRepository.maxBody,
-                style: TextStyle(color: c.text, height: 1.6),
-                decoration: InputDecoration(
-                  hintText: '这一天，有什么想留下的？',
-                  filled: true, fillColor: c.surface,
-                  border: border(),
-                ),
-              ),
-              const SizedBox(height: 8),
-              if (_photos.isEmpty && reason == null)
-                Align(
-                  alignment: Alignment.centerLeft,
-                  child: TextButton.icon(
-                    onPressed: enabled ? _addPhotos : null,
-                    style: TextButton.styleFrom(foregroundColor: c.pInk),
-                    icon: const Icon(Icons.add_photo_alternate_outlined),
-                    label: const Text('添加照片'),
-                  ),
-                )
-              else if (_photos.isNotEmpty)
-                AbsorbPointer(
-                  absorbing: !enabled,
-                  child: ImageReorderGrid(
-                    images: _photos,
-                    mediaStore: ref.watch(mediaStoreProvider),
-                    maxImages: MomentRepository.maxImages,
-                    columns: 3,
-                    onReorder: (from, to) => setState(() {
-                      final photo = _photos.removeAt(from);
-                      _photos.insert(to.clamp(0, _photos.length), photo);
-                      _photosChanged = true;
-                    }),
-                    onRemove: (i) => setState(() {
-                      _photos.removeAt(i);
-                      _photosChanged = true;
-                    }),
-                    onAdd: _addPhotos,
-                  ),
-                ),
-              const SizedBox(height: 12),
-              Text('心情', style: TextStyle(color: c.text, fontWeight: FontWeight.w700)),
-              Wrap(
-                spacing: 8,
+              // 整页就是一张方格纸，标题和正文直接写在纸上。
+              Stack(
+                clipBehavior: Clip.none,
+                alignment: Alignment.topCenter,
                 children: [
-                  for (final mood in ['开心', '平静', '期待', '疲惫', '低落'])
-                    ChoiceChip(
-                      label: Text(mood),
-                      selected: _mood == mood,
-                      selectedColor: c.pTint,
-                      onSelected: !enabled ? null : (selected) =>
-                          setState(() => _mood = selected ? mood : ''),
+                  PaperPage(
+                    padding: const EdgeInsets.fromLTRB(16, 20, 16, 16),
+                    child: Column(
+                      crossAxisAlignment: CrossAxisAlignment.stretch,
+                      children: [
+                        Align(
+                          alignment: Alignment.centerLeft,
+                          child: Material(
+                            color: c.pTint,
+                            borderRadius: BorderRadius.circular(999),
+                            child: InkWell(
+                              borderRadius: BorderRadius.circular(999),
+                              onTap: enabled ? _pickDay : null,
+                              child: Padding(
+                                padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 7),
+                                child: Row(
+                                  mainAxisSize: MainAxisSize.min,
+                                  children: [
+                                    Icon(Icons.calendar_today_rounded, size: 15, color: c.pInk),
+                                    const SizedBox(width: 6),
+                                    Flexible(
+                                      child: Text(fullDateLabel(_day), style: TextStyle(
+                                        color: c.pInk, fontWeight: FontWeight.w800, fontSize: 13.5,
+                                      )),
+                                    ),
+                                  ],
+                                ),
+                              ),
+                            ),
+                          ),
+                        ),
+                        TextField(
+                          key: const ValueKey('moment-title'),
+                          controller: _title,
+                          readOnly: !enabled,
+                          maxLength: 40,
+                          style: TextStyle(color: c.text, fontSize: 19, fontWeight: FontWeight.w900),
+                          decoration: InputDecoration(
+                            hintText: '标题（可以不写）',
+                            hintStyle: TextStyle(color: c.text2.withValues(alpha: 0.55), fontWeight: FontWeight.w700),
+                            counterText: '',
+                            border: InputBorder.none,
+                            contentPadding: const EdgeInsets.only(top: 14, bottom: 8),
+                            isDense: true,
+                          ),
+                        ),
+                        DashedRule(color: c.pLine),
+                        TextField(
+                          key: const ValueKey('moment-body'),
+                          controller: _body,
+                          readOnly: !enabled,
+                          minLines: 6, maxLines: 16,
+                          maxLength: MomentRepository.maxBody,
+                          style: TextStyle(color: c.text, fontSize: 15.5, height: 1.7),
+                          decoration: InputDecoration(
+                            hintText: '这一天，有什么想留下的？',
+                            hintStyle: TextStyle(color: c.text2.withValues(alpha: 0.55)),
+                            border: InputBorder.none,
+                            contentPadding: const EdgeInsets.only(top: 10),
+                            isDense: true,
+                          ),
+                        ),
+                        const SizedBox(height: 4),
+                        if (_photos.isEmpty && reason == null)
+                          Align(
+                            alignment: Alignment.centerLeft,
+                            child: TextButton.icon(
+                              onPressed: enabled ? _addPhotos : null,
+                              style: TextButton.styleFrom(
+                                foregroundColor: c.pInk,
+                                padding: const EdgeInsets.symmetric(horizontal: 4),
+                              ),
+                              icon: const Icon(Icons.add_photo_alternate_outlined),
+                              label: const Text('添加照片'),
+                            ),
+                          )
+                        else if (_photos.isNotEmpty)
+                          AbsorbPointer(
+                            absorbing: !enabled,
+                            child: ImageReorderGrid(
+                              images: _photos,
+                              mediaStore: ref.watch(mediaStoreProvider),
+                              maxImages: MomentRepository.maxImages,
+                              columns: 3,
+                              onReorder: (from, to) => setState(() {
+                                final photo = _photos.removeAt(from);
+                                _photos.insert(to.clamp(0, _photos.length), photo);
+                                _photosChanged = true;
+                              }),
+                              onRemove: (i) => setState(() {
+                                _photos.removeAt(i);
+                                _photosChanged = true;
+                              }),
+                              onAdd: _addPhotos,
+                            ),
+                          ),
+                        if (_photos.length > 1)
+                          Padding(
+                            padding: const EdgeInsets.only(top: 6),
+                            child: Text('第一张会贴在最上面，长按可以调整顺序。',
+                                style: TextStyle(color: c.text2, fontSize: 12)),
+                          ),
+                        const SizedBox(height: 14),
+                        DashedRule(color: c.pLine),
+                        const SizedBox(height: 12),
+                        Text('贴一张心情', style: TextStyle(color: c.text2, fontSize: 12.5, fontWeight: FontWeight.w700)),
+                        const SizedBox(height: 10),
+                        Wrap(
+                          spacing: 10,
+                          runSpacing: 12,
+                          children: [
+                            for (final mood in const ['开心', '平静', '期待', '疲惫', '低落'])
+                              Semantics(
+                                button: true,
+                                selected: _mood == mood,
+                                child: GestureDetector(
+                                  behavior: HitTestBehavior.opaque,
+                                  onTap: !enabled ? null : () => setState(() => _mood = _mood == mood ? '' : mood),
+                                  // 没选中的淡一些，像还没撕下来的贴纸。
+                                  child: AnimatedOpacity(
+                                    duration: const Duration(milliseconds: 120),
+                                    opacity: _mood == mood ? 1 : 0.45,
+                                    child: MoodSticker(mood),
+                                  ),
+                                ),
+                              ),
+                          ],
+                        ),
+                      ],
                     ),
+                  ),
+                  Positioned(top: -8, child: IgnorePointer(child: WashiTape(color: c.candy1))),
                 ],
               ),
               const SizedBox(height: 20),

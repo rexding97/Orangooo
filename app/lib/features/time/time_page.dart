@@ -20,6 +20,8 @@ import '../home/month_bills.dart';
 import '../ledgers/ledger_writable.dart';
 import 'journal_widgets.dart';
 import 'moment_editor.dart';
+import 'moment_entry.dart';
+import 'moment_search_page.dart';
 
 final monthMomentsProvider = StreamProvider.autoDispose
     .family<List<MomentWithImages>, ({DateTime start, DateTime end})>(
@@ -37,23 +39,158 @@ class TimePage extends ConsumerStatefulWidget {
   ConsumerState<TimePage> createState() => _TimePageState();
 }
 
+enum _Tab {
+  timeline('时间线'),
+  events('一件事'),
+  saved('收藏');
+
+  const _Tab(this.label);
+  final String label;
+}
+
 class _TimePageState extends ConsumerState<TimePage> {
   DateTime? _month;
+  _Tab _tab = _Tab.timeline;
+
+  DateTime get _current => monthRange(DateTime.now()).$1;
+
+  void _showMonth(DateTime day) {
+    final month = monthRange(day).$1;
+    setState(() {
+      _month = month == _current ? null : month;
+      _tab = _Tab.timeline;
+    });
+  }
 
   Future<void> _edit(DateTime day, [MomentWithImages? moment]) async {
     final saved = await Navigator.of(context).push<DateTime>(
       MaterialPageRoute(builder: (_) => MomentEditor(day: day, moment: moment)),
     );
-    if (saved == null || !mounted) return;
-    final month = monthRange(saved).$1;
-    setState(() => _month = month == monthRange(DateTime.now()).$1 ? null : month);
+    if (saved != null && mounted) _showMonth(saved);
+  }
+
+  Future<void> _pickDay() async {
+    final picked = await showDatePicker(
+      context: context,
+      initialDate: _month ?? DateUtils.dateOnly(DateTime.now()),
+      firstDate: DateTime(1900),
+      lastDate: DateTime.now(),
+      helpText: '翻到哪一天',
+    );
+    if (picked != null && mounted) _showMonth(picked);
   }
 
   @override
   Widget build(BuildContext context) {
     final c = context.colors;
-    final current = monthRange(DateTime.now()).$1;
-    final start = _month ?? current;
+    final start = _month ?? _current;
+    final writable = ref.watch(ledgerReadOnlyReasonProvider) == null;
+    return SafeArea(
+      bottom: false,
+      child: Column(
+        children: [
+          // 标题栏一行放四样东西，字号调得很大时不跟着无限放大，否则窄屏放不下。
+          MediaQuery.withClampedTextScaling(
+            maxScaleFactor: 1.25,
+            child: Padding(
+              padding: const EdgeInsets.fromLTRB(20, 8, 16, 2),
+              child: Row(
+                children: [
+                  Expanded(
+                    child: Text('时光', maxLines: 1, style: TextStyle(
+                      fontSize: 24, fontWeight: FontWeight.w900, color: c.text, letterSpacing: 1,
+                    )),
+                  ),
+                  CandyIconButton(
+                    key: const ValueKey('time-search'),
+                    icon: Icons.search_rounded,
+                    tooltip: '搜索时光',
+                    size: 36,
+                    onTap: () => Navigator.of(context).push(
+                      MaterialPageRoute<void>(builder: (_) => const MomentSearchPage()),
+                    ),
+                  ),
+                  const SizedBox(width: 6),
+                  CandyIconButton(
+                    key: const ValueKey('time-calendar'),
+                    icon: Icons.calendar_month_rounded,
+                    tooltip: '翻到某一天',
+                    size: 36,
+                    onTap: _pickDay,
+                  ),
+                  if (writable) ...[
+                    const SizedBox(width: 10),
+                    DecoratedBox(
+                      decoration: BoxDecoration(
+                        borderRadius: BorderRadius.circular(18),
+                        boxShadow: c.shadowPrimary,
+                      ),
+                      child: FilledButton.icon(
+                        key: const ValueKey('time-write'),
+                        style: FilledButton.styleFrom(
+                          backgroundColor: c.primary,
+                          foregroundColor: c.onPrimary,
+                          padding: const EdgeInsets.symmetric(horizontal: 14),
+                          minimumSize: const Size(0, 40),
+                          shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(18)),
+                        ),
+                        // 翻到以前的月份时默认记在那个月，日期在编辑页还能改。
+                        onPressed: () => _edit(start == _current ? DateUtils.dateOnly(DateTime.now()) : start),
+                        icon: const Icon(Icons.edit_rounded, size: 17),
+                        label: const Text('写一篇', style: TextStyle(fontSize: 14.5, fontWeight: FontWeight.w800)),
+                      ),
+                    ),
+                  ],
+                ],
+              ),
+            ),
+          ),
+          MediaQuery.withClampedTextScaling(
+            maxScaleFactor: 1.25,
+            child: Padding(
+              padding: const EdgeInsets.fromLTRB(20, 0, 20, 4),
+              child: Row(
+                children: [
+                  for (final tab in _Tab.values)
+                    Padding(
+                      padding: const EdgeInsets.only(right: 22),
+                      child: _TabLabel(
+                        key: ValueKey('time-tab-${tab.name}'),
+                        label: tab.label,
+                        active: tab == _tab,
+                        onTap: () => setState(() => _tab = tab),
+                      ),
+                    ),
+                ],
+              ),
+            ),
+          ),
+          Expanded(
+            child: switch (_tab) {
+              _Tab.timeline => _timeline(context, start, writable),
+              _Tab.events => const _ComingSoon(
+                icon: Icons.category_rounded,
+                title: '一件事',
+                text: '把一次出游、一次装修的账单和时光圈在一起。明细各自保留，合起来看一共花了多少。',
+                sample: '周六植物园',
+                sampleDetail: '4 笔账单 · 2 条时光 · ¥301.00',
+              ),
+              _Tab.saved => const _ComingSoon(
+                icon: Icons.bookmark_rounded,
+                title: '收藏',
+                text: '在小红书、微信里截下的攻略、好物和活动会收在这里，以后去了、买了，和账单连在一起。',
+                sample: '成都三日攻略',
+                sampleDetail: '小红书 · 长图 6 屏 · 想去的地方 9 个',
+              ),
+            },
+          ),
+        ],
+      ),
+    );
+  }
+
+  Widget _timeline(BuildContext context, DateTime start, bool writable) {
+    final c = context.colors;
     final end = DateTime(start.year, start.month + 1);
     final request = monthBillsProvider((
       start: start, end: end, memberId: null, tagId: null,
@@ -61,54 +198,18 @@ class _TimePageState extends ConsumerState<TimePage> {
     final bills = ref.watch(request);
     final momentsRequest = monthMomentsProvider((start: start, end: end));
     final moments = ref.watch(momentsRequest);
-    final writable = ref.watch(ledgerReadOnlyReasonProvider) == null;
     final images = ref.watch(homeLayoutProvider.select((layout) => layout.images));
     final members = {
       for (final m in ref.watch(membersProvider).value ?? const <Member>[]) m.id: m,
     };
     final written = moments.asData?.value.length ?? 0;
-    return SafeArea(
-      bottom: false,
-      child: Column(
-        children: [
-          Padding(
-            padding: const EdgeInsets.fromLTRB(20, 8, 16, 6),
-            child: Row(
-              children: [
-                Expanded(
-                  child: Text('时光', style: TextStyle(
-                    fontSize: 24, fontWeight: FontWeight.w900, color: c.text, letterSpacing: 1,
-                  )),
-                ),
-                if (writable)
-                  DecoratedBox(
-                    decoration: BoxDecoration(
-                      borderRadius: BorderRadius.circular(18),
-                      boxShadow: c.shadowPrimary,
-                    ),
-                    child: FilledButton.icon(
-                      key: const ValueKey('time-write'),
-                      style: FilledButton.styleFrom(
-                        backgroundColor: c.primary,
-                        foregroundColor: c.onPrimary,
-                        padding: const EdgeInsets.symmetric(horizontal: 14),
-                        minimumSize: const Size(0, 40),
-                        shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(18)),
-                      ),
-                      // 翻到以前的月份时默认记在那个月，日期在编辑页还能改。
-                      onPressed: () => _edit(start == current ? DateUtils.dateOnly(DateTime.now()) : start),
-                      icon: const Icon(Icons.edit_rounded, size: 17),
-                      label: const Text('写一篇', style: TextStyle(fontSize: 14.5, fontWeight: FontWeight.w800)),
-                    ),
-                  ),
-              ],
-            ),
-          ),
-          Padding(
-            padding: const EdgeInsets.fromLTRB(16, 0, 20, 6),
-            child: SizedBox(
-              width: double.infinity,
-              child: Wrap(
+    return Column(
+      children: [
+        Padding(
+          padding: const EdgeInsets.fromLTRB(16, 2, 20, 6),
+          child: SizedBox(
+            width: double.infinity,
+            child: Wrap(
               alignment: WrapAlignment.spaceBetween,
               crossAxisAlignment: WrapCrossAlignment.center,
               runSpacing: 4,
@@ -145,8 +246,8 @@ class _TimePageState extends ConsumerState<TimePage> {
                         icon: Icons.chevron_right_rounded,
                         tooltip: '下个月',
                         size: 34,
-                        onTap: start.isBefore(current)
-                            ? () => setState(() => _month = end == current ? null : end)
+                        onTap: start.isBefore(_current)
+                            ? () => setState(() => _month = end == _current ? null : end)
                             : null,
                       ),
                     ],
@@ -155,55 +256,192 @@ class _TimePageState extends ConsumerState<TimePage> {
                 if (written > 0)
                   Text('这个月写了 $written 条', style: TextStyle(color: c.text2, fontSize: 12.5)),
               ],
-              ),
             ),
           ),
-          if (moments.hasError)
-            LoadFailure(
-              message: '时光记录加载失败',
-              onRetry: () => ref.invalidate(momentsRequest),
+        ),
+        if (moments.hasError)
+          LoadFailure(
+            message: '时光记录加载失败',
+            onRetry: () => ref.invalidate(momentsRequest),
+          ),
+        Expanded(
+          child: bills.when(
+            loading: () => const Center(child: CircularProgressIndicator()),
+            error: (_, _) => LoadFailure(
+              message: '时光加载失败',
+              onRetry: () => ref.invalidate(request),
             ),
-          Expanded(
-            child: bills.when(
-              loading: () => const Center(child: CircularProgressIndicator()),
-              error: (_, _) => LoadFailure(
-                message: '时光加载失败',
-                onRetry: () => ref.invalidate(request),
+            data: (items) {
+              // 月账单已按发生时间倒序排列，同一天的小票包含无图、无备注的账单。
+              final byDay = <DateTime, List<BillListItem>>{};
+              for (final item in items) {
+                final day = DateUtils.dateOnly(item.bill.occurredAt);
+                (byDay[day] ??= []).add(item);
+              }
+              final byDate = <DateTime, List<MomentWithImages>>{};
+              for (final m in moments.asData?.value ?? const <MomentWithImages>[]) {
+                (byDate[DateUtils.dateOnly(m.moment.occurredAt)] ??= []).add(m);
+              }
+              final days = {...byDay.keys, ...byDate.keys}.toList()..sort((a, b) => b.compareTo(a));
+              if (days.isEmpty && moments.isLoading) {
+                return const Center(child: CircularProgressIndicator());
+              }
+              // 时光记录没读出来时不能说「这个月还没有记录」。
+              if (days.isEmpty && moments.hasError) return const SizedBox.shrink();
+              if (days.isEmpty) return _EmptyMonth(writable: writable);
+              return ListView.builder(
+                key: ValueKey(start),
+                padding: const EdgeInsets.fromLTRB(16, 6, 16, 48),
+                itemCount: days.length,
+                itemBuilder: (context, i) => _DaySection(
+                  key: ValueKey(days[i]),
+                  day: days[i], items: byDay[days[i]] ?? const [], images: images,
+                  moments: byDate[days[i]] ?? const [],
+                  members: members,
+                  onEdit: writable && moments.asData != null ? (m) => _edit(days[i], m) : null,
+                ),
+              );
+            },
+          ),
+        ),
+      ],
+    );
+  }
+}
+
+/// 页签上的一个词：选中的加粗，下面一道粗线。
+class _TabLabel extends StatelessWidget {
+  const _TabLabel({super.key, required this.label, required this.active, required this.onTap});
+
+  final String label;
+  final bool active;
+  final VoidCallback onTap;
+
+  @override
+  Widget build(BuildContext context) {
+    final c = context.colors;
+    return Semantics(
+      button: true,
+      selected: active,
+      child: GestureDetector(
+        behavior: HitTestBehavior.opaque,
+        onTap: onTap,
+        child: ConstrainedBox(
+          constraints: const BoxConstraints(minHeight: 40),
+          child: Column(
+            mainAxisAlignment: MainAxisAlignment.center,
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              Text(label, style: TextStyle(
+                fontSize: 15.5,
+                fontWeight: active ? FontWeight.w900 : FontWeight.w600,
+                color: active ? c.pInk : c.text2,
+              )),
+              const SizedBox(height: 4),
+              AnimatedContainer(
+                duration: const Duration(milliseconds: 160),
+                width: active ? 22 : 0,
+                height: 3.5,
+                decoration: BoxDecoration(color: c.primary, borderRadius: BorderRadius.circular(2)),
               ),
-              data: (items) {
-                // 月账单已按发生时间倒序排列，同一天的小票包含无图、无备注的账单。
-                final byDay = <DateTime, List<BillListItem>>{};
-                for (final item in items) {
-                  final day = DateUtils.dateOnly(item.bill.occurredAt);
-                  (byDay[day] ??= []).add(item);
-                }
-                final byDate = <DateTime, List<MomentWithImages>>{};
-                for (final m in moments.asData?.value ?? const <MomentWithImages>[]) {
-                  (byDate[DateUtils.dateOnly(m.moment.occurredAt)] ??= []).add(m);
-                }
-                final days = {...byDay.keys, ...byDate.keys}.toList()..sort((a, b) => b.compareTo(a));
-                if (days.isEmpty && moments.isLoading) {
-                  return const Center(child: CircularProgressIndicator());
-                }
-                // 时光记录没读出来时不能说「这个月还没有记录」。
-                if (days.isEmpty && moments.hasError) return const SizedBox.shrink();
-                if (days.isEmpty) return _EmptyMonth(writable: writable);
-                return ListView.builder(
-                  key: ValueKey(start),
-                  padding: const EdgeInsets.fromLTRB(16, 6, 16, 48),
-                  itemCount: days.length,
-                  itemBuilder: (context, i) => _DaySection(
-                    key: ValueKey(days[i]),
-                    day: days[i], items: byDay[days[i]] ?? const [], images: images,
-                    moments: byDate[days[i]] ?? const [],
-                    members: members,
-                    onEdit: writable && moments.asData != null ? (m) => _edit(days[i], m) : null,
+            ],
+          ),
+        ),
+      ),
+    );
+  }
+}
+
+/// 还没做好的页签：说清楚以后这里是什么，给一张标明「示例」的样子。
+class _ComingSoon extends StatelessWidget {
+  const _ComingSoon({
+    required this.icon, required this.title, required this.text,
+    required this.sample, required this.sampleDetail,
+  });
+
+  final IconData icon;
+  final String title;
+  final String text;
+  final String sample;
+  final String sampleDetail;
+
+  @override
+  Widget build(BuildContext context) {
+    final c = context.colors;
+    return SingleChildScrollView(
+      padding: const EdgeInsets.fromLTRB(26, 30, 26, 48),
+      child: Transform.rotate(
+        angle: -0.012,
+        child: Stack(
+          clipBehavior: Clip.none,
+          alignment: Alignment.topCenter,
+          children: [
+            PaperPage(
+              padding: const EdgeInsets.fromLTRB(20, 30, 20, 22),
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.stretch,
+                children: [
+                  Row(
+                    children: [
+                      Icon(icon, size: 24, color: c.pLine),
+                      const SizedBox(width: 8),
+                      Expanded(child: Text(title, style: TextStyle(
+                        fontSize: 18, fontWeight: FontWeight.w900, color: c.text,
+                      ))),
+                      Container(
+                        padding: const EdgeInsets.symmetric(horizontal: 9, vertical: 3),
+                        decoration: BoxDecoration(color: c.c1Tint, borderRadius: BorderRadius.circular(999)),
+                        child: Text('还在做', style: TextStyle(
+                          fontSize: 12, fontWeight: FontWeight.w700, color: c.text, height: 1.2,
+                        )),
+                      ),
+                    ],
                   ),
-                );
-              },
+                  const SizedBox(height: 12),
+                  Text(text, style: TextStyle(color: c.text, fontSize: 15, height: 1.7)),
+                  const SizedBox(height: 18),
+                  DashedRule(color: c.pLine),
+                  const SizedBox(height: 14),
+                  Text('做好以后大概是这样', style: TextStyle(color: c.text2, fontSize: 12.5)),
+                  const SizedBox(height: 8),
+                  Opacity(
+                    opacity: 0.72,
+                    child: Container(
+                      padding: const EdgeInsets.fromLTRB(14, 12, 14, 12),
+                      decoration: BoxDecoration(color: c.pTint, borderRadius: BorderRadius.circular(14)),
+                      child: Row(
+                        children: [
+                          Expanded(
+                            child: Column(
+                              crossAxisAlignment: CrossAxisAlignment.start,
+                              children: [
+                                Text(sample, style: TextStyle(
+                                  color: c.text, fontSize: 15.5, fontWeight: FontWeight.w800,
+                                )),
+                                const SizedBox(height: 3),
+                                Text(sampleDetail, style: TextStyle(color: c.pInk, fontSize: 12.5)),
+                              ],
+                            ),
+                          ),
+                          Container(
+                            padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 2.5),
+                            decoration: BoxDecoration(
+                              color: c.surface, borderRadius: BorderRadius.circular(999),
+                            ),
+                            child: Text('示例', style: TextStyle(
+                              fontSize: 11.5, fontWeight: FontWeight.w700, color: c.text2, height: 1.2,
+                            )),
+                          ),
+                        ],
+                      ),
+                    ),
+                  ),
+                ],
+              ),
             ),
-          ),
-        ],
+            Positioned(top: -9, child: WashiTape(color: c.candy2)),
+          ],
+        ),
       ),
     );
   }
@@ -378,11 +616,10 @@ class _DaySection extends StatelessWidget {
                         padding: const EdgeInsets.symmetric(vertical: 16),
                         child: DashedRule(color: c.pLine),
                       ),
-                    _MomentEntry(
+                    MomentEntryView(
                       entry: m,
                       author: members[m.moment.memberId],
                       images: images,
-                      tape: [c.candy1, c.candy2, c.candy4, c.candy3][m.moment.id % 4],
                       onTap: onEdit == null ? null : () => onEdit!(m),
                     ),
                   ],
@@ -390,106 +627,6 @@ class _DaySection extends StatelessWidget {
                 ],
               ),
             ),
-        ],
-      ),
-    );
-  }
-}
-
-/// 一条时光：标题和心情贴纸、照片、正文、谁在几点记的。点一下修改。
-class _MomentEntry extends StatelessWidget {
-  const _MomentEntry({
-    required this.entry, required this.author, required this.images,
-    required this.tape, required this.onTap,
-  });
-
-  final MomentWithImages entry;
-  final Member? author;
-  final HomeImages images;
-  final Color tape;
-  final VoidCallback? onTap;
-
-  @override
-  Widget build(BuildContext context) {
-    final c = context.colors;
-    final m = entry.moment;
-    final showPhotos = entry.images.isNotEmpty && images != HomeImages.none;
-    final sticker = m.mood.isEmpty ? null : MoodSticker(m.mood);
-    final body = m.body.isEmpty
-        ? null
-        : Text(m.body, maxLines: 6, overflow: TextOverflow.ellipsis,
-            style: TextStyle(fontSize: 15.5, height: 1.7, color: c.text));
-    // 贴纸贴在哪：有标题就在标题右边；没标题有照片就压在照片角上；都没有就在正文右边。
-    final onTitle = m.title.isNotEmpty;
-    final onPhoto = !onTitle && showPhotos;
-    final parts = <Widget>[
-      if (onTitle)
-        Row(
-          crossAxisAlignment: CrossAxisAlignment.start,
-          children: [
-            Expanded(
-              child: Padding(
-                padding: const EdgeInsets.only(top: 2),
-                child: Text(m.title, style: TextStyle(
-                  color: c.text, fontSize: 18.5, fontWeight: FontWeight.w900, height: 1.3,
-                )),
-              ),
-            ),
-            if (sticker != null) Padding(padding: const EdgeInsets.only(left: 8), child: sticker),
-          ],
-        ),
-      if (showPhotos)
-        Stack(
-          clipBehavior: Clip.none,
-          children: [
-            TapedPhotos(images: entry.images, tapeColor: tape, compact: images != HomeImages.large),
-            if (onPhoto && sticker != null) Positioned(top: 0, right: -6, child: sticker),
-          ],
-        )
-      else if (entry.images.isNotEmpty)
-        Text('${entry.images.length} 张照片', style: TextStyle(color: c.text2, fontSize: 12)),
-      if (body != null)
-        if (!onTitle && !onPhoto && sticker != null)
-          Row(
-            crossAxisAlignment: CrossAxisAlignment.start,
-            children: [
-              Expanded(child: body),
-              Padding(padding: const EdgeInsets.only(left: 10, top: 2), child: sticker),
-            ],
-          )
-        else
-          body
-      else if (!onTitle && !onPhoto && sticker != null)
-        Align(alignment: Alignment.centerLeft, child: sticker),
-    ];
-    return GestureDetector(
-      behavior: HitTestBehavior.opaque,
-      onTap: onTap,
-      child: Column(
-        crossAxisAlignment: CrossAxisAlignment.stretch,
-        children: [
-          for (final (i, part) in parts.indexed) ...[
-            if (i > 0) const SizedBox(height: 11),
-            part,
-          ],
-          Padding(
-            padding: const EdgeInsets.only(top: 10),
-            child: Row(
-              children: [
-                if (author != null) ...[
-                  MiniAvatar(name: author!.name, slot: author!.colorSlot, size: 18),
-                  const SizedBox(width: 6),
-                ],
-                Flexible(
-                  child: Text(
-                    '${author == null ? '' : '${author!.name} · '}${timeLabel(m.occurredAt)}',
-                    maxLines: 1, overflow: TextOverflow.ellipsis,
-                    style: TextStyle(color: c.text2, fontSize: 12),
-                  ),
-                ),
-              ],
-            ),
-          ),
         ],
       ),
     );

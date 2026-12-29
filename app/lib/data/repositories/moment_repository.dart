@@ -37,7 +37,32 @@ class MomentRepository {
     if (start != null) query.where((m) => m.occurredAt.isBiggerOrEqualValue(start));
     if (end != null) query.where((m) => m.occurredAt.isSmallerThanValue(end));
     if (limit != null) query.limit(limit);
-    final rows = await query.get();
+    return _withImages(await query.get());
+  }
+
+  /// 标题或正文里有这个词的记录，新的在前。空词什么都不找。
+  Future<List<MomentWithImages>> findMoments(String keyword, {int limit = 60}) async {
+    final word = keyword.trim();
+    if (word.isEmpty) return const [];
+    // 用户输入的 % 和 _ 按字面找，不当通配符。
+    final pattern = '%${word.replaceAllMapped(RegExp(r'[\\%_]'), (m) => '\\${m[0]}')}%';
+    final rows = await (db.select(db.moments)
+          ..where((m) =>
+              m.deletedAt.isNull() &
+              (m.title.like(pattern, escapeChar: '\\') | m.body.like(pattern, escapeChar: '\\')))
+          ..orderBy([
+            (m) => OrderingTerm.desc(m.occurredAt),
+            (m) => OrderingTerm.desc(m.id),
+          ])
+          ..limit(limit))
+        .get();
+    return _withImages(rows);
+  }
+
+  Stream<List<MomentWithImages>> watchFound(String keyword) =>
+      watchWithTableUpdates(db, () => findMoments(keyword));
+
+  Future<List<MomentWithImages>> _withImages(List<Moment> rows) async {
     if (rows.isEmpty) return const [];
     final images = await (db.select(db.attachments)
           ..where((a) =>

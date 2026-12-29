@@ -10,7 +10,7 @@ import '../../data/database/app_database.dart';
 import '../../data/providers.dart';
 import '../image_viewer/fullscreen_image_viewer.dart';
 
-/// 时光页的手账元素：方格纸、胶带贴着的照片、心情贴纸、小票的锯齿边和点线。
+/// 时光页的手账元素：方格纸、贴在纸角的照片、绕着照片排的文字、心情贴纸、小票的锯齿边和点线。
 /// 只管长相，颜色全部取自当前主题，换主题和 AI 配色时跟着变。
 
 /// 一页方格纸。内容可以稍微歪出边（贴纸、照片的角），所以不裁剪。
@@ -123,105 +123,220 @@ class _TapePainter extends CustomPainter {
   bool shouldRepaint(_TapePainter old) => old.color != color;
 }
 
-/// 贴在纸上的照片：白边、微微歪着，第一张上面压一段胶带。点开看大图。
+/// 贴在纸角上的一小叠照片：白边、歪着，最上面压一段胶带。点开看大图。
 ///
-/// 1 张铺满一行；2 张并排各歪一点；3 张以上左边一张大的、右边两张小的，再多的在最后一张上写「+N」。
-class TapedPhotos extends ConsumerWidget {
-  const TapedPhotos({super.key, required this.images, required this.tapeColor, this.compact = false});
+/// 不止一张时后面露出另外两张的边，右下角写着一共几张。以后抠出来的物体也放在这个位置。
+class PhotoPile extends ConsumerWidget {
+  const PhotoPile({super.key, required this.images, required this.tapeColor, required this.width, this.leanRight = false});
 
   final List<Attachment> images;
   final Color tapeColor;
+  final double width;
 
-  /// 首页图片设成「小图」时用矮一些的版式。
-  final bool compact;
+  /// 贴在右上角时往右歪，贴在左上角时往左歪。
+  final bool leanRight;
+
+  static const _top = 10.0;
+  static const _spread = 7.0;
+
+  /// 这一叠占多大地方，含胶带和歪出去的边。
+  static Size sizeFor(double width, List<Attachment> images) {
+    final first = images.first;
+    final w = first.width, h = first.height;
+    final aspect = w == null || h == null || w <= 0 || h <= 0 ? 1.0 : (w / h).clamp(0.8, 1.25);
+    final frame = width - (images.length > 1 ? _spread : 0);
+    return Size(width, _top + frame / aspect + (images.length > 1 ? _spread : 0) + 4);
+  }
 
   @override
   Widget build(BuildContext context, WidgetRef ref) {
-    if (images.isEmpty) return const SizedBox.shrink();
     final media = ref.watch(mediaStoreProvider);
+    final size = sizeFor(width, images);
+    final many = images.length > 1;
+    final frameW = width - (many ? _spread : 0);
+    final frameH = size.height - _top - (many ? _spread : 0) - 4;
+    final lean = leanRight ? 1.0 : -1.0;
 
-    Widget photo(int index, double angle, {double aspect = 1, int more = 0}) {
+    Widget frame(int index, {required double angle, Offset shift = Offset.zero, bool front = false}) {
       final a = images[index];
-      return Transform.rotate(
-        angle: angle,
-        child: Semantics(
-          button: true,
-          label: '查看第${index + 1}张照片',
-          child: GestureDetector(
-            key: ValueKey('moment-photo-${a.id}'),
-            onTap: () => openImageViewer(context, attachments: images, mediaStore: media, initialIndex: index),
-            child: _Framed(
-              child: AspectRatio(
-                aspectRatio: aspect,
-                child: Stack(
-                  fit: StackFit.expand,
-                  children: [
-                    ThumbImage(
-                      file: media.thumbFile(a.thumbPath),
-                      seed: a.sha256,
-                      radius: 3,
-                      alignment: Alignment.center,
-                    ),
-                    if (more > 0)
-                      ColoredBox(
-                        color: Colors.black.withValues(alpha: 0.42),
-                        child: Center(
-                          child: Text('+$more', style: const TextStyle(
-                            color: Colors.white, fontSize: 20, fontWeight: FontWeight.w800,
-                          )),
-                        ),
+      return Positioned(
+        left: (many ? _spread / 2 : 0) + shift.dx,
+        top: _top + shift.dy,
+        width: frameW,
+        height: frameH,
+        child: Transform.rotate(
+          angle: angle,
+          child: _Framed(
+            child: Stack(
+              fit: StackFit.expand,
+              children: [
+                ThumbImage(file: media.thumbFile(a.thumbPath), seed: a.sha256, radius: 3, alignment: Alignment.center),
+                if (front && many)
+                  Align(
+                    alignment: Alignment.bottomRight,
+                    child: Container(
+                      margin: const EdgeInsets.all(4),
+                      padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 2),
+                      decoration: BoxDecoration(
+                        color: Colors.black.withValues(alpha: 0.5),
+                        borderRadius: BorderRadius.circular(999),
                       ),
-                  ],
-                ),
-              ),
+                      child: Text('${images.length} 张', style: const TextStyle(
+                        color: Colors.white, fontSize: 11, fontWeight: FontWeight.w700, height: 1.2,
+                      )),
+                    ),
+                  ),
+              ],
             ),
           ),
         ),
       );
     }
 
-    final Widget layout;
-    if (images.length == 1) {
-      layout = photo(0, -0.018, aspect: compact ? 2.3 : 1.55);
-    } else if (images.length == 2) {
-      layout = Row(
-        children: [
-          Expanded(child: photo(0, -0.04, aspect: compact ? 1.5 : 1)),
-          const SizedBox(width: 10),
-          Expanded(child: Padding(
-            padding: const EdgeInsets.only(top: 10),
-            child: photo(1, 0.035, aspect: compact ? 1.5 : 1),
-          )),
-        ],
-      );
-    } else {
-      layout = Row(
-        crossAxisAlignment: CrossAxisAlignment.center,
-        children: [
-          Expanded(flex: compact ? 5 : 13, child: photo(0, -0.03, aspect: compact ? 1.5 : 1)),
-          const SizedBox(width: 10),
-          Expanded(
-            flex: compact ? 5 : 6,
-            child: compact
-                ? photo(1, 0.03, aspect: 1.5, more: images.length - 2)
-                : Column(
-                    children: [
-                      photo(1, 0.045),
-                      const SizedBox(height: 8),
-                      photo(2, -0.03, more: images.length - 3),
-                    ],
-                  ),
+    return Semantics(
+      button: true,
+      label: '查看照片，共${images.length}张',
+      child: GestureDetector(
+        key: ValueKey('moment-photo-${images.first.id}'),
+        onTap: () => openImageViewer(context, attachments: images, mediaStore: media),
+        child: SizedBox.fromSize(
+          size: size,
+          child: Stack(
+            clipBehavior: Clip.none,
+            children: [
+              if (images.length > 2) frame(2, angle: -0.085 * lean, shift: Offset(-3 * lean, 6)),
+              if (many) frame(1, angle: 0.10 * lean, shift: Offset(4 * lean, 3)),
+              frame(0, angle: 0.035 * lean, front: true),
+              Positioned(
+                top: 0, left: 0, right: 0,
+                child: Center(child: IgnorePointer(child: WashiTape(color: tapeColor, width: width * 0.46))),
+              ),
+            ],
           ),
-        ],
-      );
+        ),
+      ),
+    );
+  }
+}
+
+/// 文字绕着贴在角上的东西排：旁边放得下几行就放几行，剩下的接在下面铺满整行。
+///
+/// Flutter 没有现成的环绕排版，这里先量出旁边能放几行，再把正文从那一行的行尾切成两段。
+class FloatAround extends StatelessWidget {
+  const FloatAround({
+    super.key,
+    required this.float,
+    required this.floatSize,
+    required this.onRight,
+    required this.title,
+    required this.titleStyle,
+    required this.body,
+    required this.bodyStyle,
+    this.maxLines = 8,
+    this.gap = 14,
+  });
+
+  final Widget float;
+  final Size floatSize;
+  final bool onRight;
+  final String title;
+  final TextStyle titleStyle;
+  final String body;
+  final TextStyle bodyStyle;
+
+  /// 正文一共最多显示几行，超出的省略。
+  final int maxLines;
+  final double gap;
+
+  static const _titleGap = 6.0;
+
+  /// 正文在 [width] 宽、[height] 高的空里放得下几行，以及这几行在第几个字结束。
+  static (int lines, int end) fit(TextPainter laidOut, double height) {
+    var lines = 0;
+    var bottom = 0.0;
+    for (final line in laidOut.computeLineMetrics()) {
+      // 差一两个像素不算放不下，否则旁边会白白空出一行。
+      if (bottom + line.height > height + 2) break;
+      bottom += line.height;
+      lines++;
     }
-    return Stack(
-      clipBehavior: Clip.none,
-      alignment: Alignment.topCenter,
-      children: [
-        Padding(padding: const EdgeInsets.only(top: 9), child: layout),
-        Positioned(top: 0, child: IgnorePointer(child: WashiTape(color: tapeColor))),
-      ],
+    if (lines == 0) return (0, 0);
+    final end = laidOut.getLineBoundary(laidOut.getPositionForOffset(Offset(0, bottom - 1))).end;
+    return (lines, end);
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final base = DefaultTextStyle.of(context).style;
+    final scaler = MediaQuery.textScalerOf(context);
+    final direction = Directionality.of(context);
+    final tStyle = base.merge(titleStyle);
+    final bStyle = base.merge(bodyStyle);
+    return LayoutBuilder(
+      builder: (context, box) {
+        final side = box.maxWidth - floatSize.width - gap;
+        // 字调得很大或屏幕很窄时，旁边剩不下几个字，硬挤会一行两三个字。改成照片在上、文字在下。
+        if (side < scaler.scale(bStyle.fontSize ?? 15) * 7) {
+          return Column(
+            crossAxisAlignment: CrossAxisAlignment.stretch,
+            children: [
+              Align(alignment: onRight ? Alignment.centerRight : Alignment.centerLeft, child: float),
+              if (title.isNotEmpty) Text(title, style: tStyle, textScaler: scaler),
+              if (body.isNotEmpty)
+                Text(body, style: bStyle, textScaler: scaler, maxLines: maxLines, overflow: TextOverflow.ellipsis),
+            ],
+          );
+        }
+        TextPainter measure(String text, TextStyle style) => TextPainter(
+          text: TextSpan(text: text, style: style),
+          textDirection: direction,
+          textScaler: scaler,
+        )..layout(maxWidth: side);
+
+        var room = floatSize.height;
+        if (title.isNotEmpty) {
+          final painter = measure(title, tStyle);
+          room -= painter.height + _titleGap;
+          painter.dispose();
+        }
+        var beside = body;
+        var below = '';
+        var lines = 0;
+        if (body.isNotEmpty) {
+          final painter = measure(body, bStyle);
+          final all = painter.computeLineMetrics().length;
+          final int end;
+          (lines, end) = fit(painter, room);
+          painter.dispose();
+          if (lines < all) {
+            beside = body.substring(0, end).trimRight();
+            below = body.substring(end).trimLeft();
+          }
+        }
+        final column = Column(
+          crossAxisAlignment: CrossAxisAlignment.stretch,
+          children: [
+            if (title.isNotEmpty) Text(title, style: tStyle, textScaler: scaler),
+            if (title.isNotEmpty && beside.isNotEmpty) const SizedBox(height: _titleGap),
+            if (beside.isNotEmpty)
+              Text(beside, style: bStyle, textScaler: scaler, maxLines: maxLines, overflow: TextOverflow.ellipsis),
+          ],
+        );
+        return Column(
+          crossAxisAlignment: CrossAxisAlignment.stretch,
+          children: [
+            Row(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: onRight
+                  ? [Expanded(child: column), SizedBox(width: gap), float]
+                  : [float, SizedBox(width: gap), Expanded(child: column)],
+            ),
+            if (below.isNotEmpty)
+              Text(below, style: bStyle, textScaler: scaler,
+                  maxLines: (maxLines - lines).clamp(2, maxLines), overflow: TextOverflow.ellipsis),
+          ],
+        );
+      },
     );
   }
 }

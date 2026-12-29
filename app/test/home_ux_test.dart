@@ -22,7 +22,9 @@ import 'package:chengtuan_ledger/data/providers.dart';
 import 'package:chengtuan_ledger/data/repositories/bill_repository.dart';
 import 'package:chengtuan_ledger/data/repositories/category_repository.dart';
 import 'package:chengtuan_ledger/data/repositories/ledger_repository.dart';
+import 'package:chengtuan_ledger/data/repositories/attachment_repository.dart';
 import 'package:chengtuan_ledger/data/repositories/member_repository.dart';
+import 'package:chengtuan_ledger/data/repositories/moment_repository.dart';
 import 'package:chengtuan_ledger/data/repositories/refund_repository.dart';
 import 'package:chengtuan_ledger/data/repositories/tag_repository.dart';
 import 'package:chengtuan_ledger/data/seed/seed_data.dart';
@@ -327,6 +329,90 @@ void main() {
     tester.view.resetViewInsets();
     await _waitFor(tester, find.text('键盘还开着'), gone: top);
     expect(find.text('这个月还没有记录'), findsNothing);
+  });
+
+  testWidgets('时光有三个页签：一件事和收藏先占位并写明还在做，切回时间线内容还在', (tester) async {
+    await _pump(tester, width: 390, demoTime: demoTime);
+    await tester.tap(find.byKey(const ValueKey('nav-time')));
+    await _waitFor(tester, find.text('当天小票'));
+    for (final (tab, name) in [('events', '一件事'), ('saved', '收藏')]) {
+      await tester.tap(find.byKey(ValueKey('time-tab-$tab')));
+      await _settle(tester);
+      expect(find.text('还在做'), findsOneWidget, reason: name);
+      // 样子只是示意，不能让人以为是自己的数据。
+      expect(find.text('示例'), findsOneWidget, reason: name);
+      expect(find.text('当天小票'), findsNothing);
+      expect(tester.takeException(), isNull);
+    }
+    await tester.tap(find.byKey(const ValueKey('time-tab-timeline')));
+    await _settle(tester);
+    expect(find.text('当天小票'), findsWidgets);
+    // 在别的页签写完一条，回到时间线能看到它。
+    await tester.tap(find.byKey(const ValueKey('time-tab-saved')));
+    await _settle(tester);
+    await tester.tap(find.byKey(const ValueKey('time-write')));
+    await _settle(tester);
+    await _writeMoment(tester, '从收藏页签写的');
+    expect(find.byTooltip('上个月'), findsOneWidget);
+  });
+
+  testWidgets('搜索时光：按标题和正文找，找不到会说明，账单不在这里搜', (tester) async {
+    final container = await _pump(tester, width: 390, demoTime: demoTime);
+    await tester.runAsync(() async {
+      final db = container.read(appDatabaseProvider);
+      final ledger = await LedgerRepository(db).getDefaultLedger();
+      final repo = MomentRepository(db);
+      await repo.createMoment(
+        ledgerId: ledger.id, occurredAt: DateTime(2026, 3, 8, 10), title: '第一次看海', body: '橙子说下次带风筝',
+      );
+      await repo.createMoment(ledgerId: ledger.id, occurredAt: DateTime(2026, 5, 1, 9), body: '给团子买了 100% 纯棉的小毯子');
+    });
+    await tester.tap(find.byKey(const ValueKey('nav-time')));
+    await _settle(tester);
+    await tester.tap(find.byKey(const ValueKey('time-search')));
+    await _settle(tester);
+    final field = find.byKey(const ValueKey('time-search-field'));
+    await tester.enterText(field, '看海');
+    await _waitFor(tester, find.text('第一次看海'));
+    // 不是这个月的也找得到，并且写着是哪一天。
+    expect(find.textContaining('2026年3月8日'), findsOneWidget);
+    expect(find.textContaining('纯棉'), findsNothing);
+    // % 按字面找，不是「什么都匹配」。
+    await tester.enterText(field, '100%');
+    await _waitFor(tester, find.textContaining('纯棉'));
+    expect(find.text('第一次看海'), findsNothing);
+    // 演示账单里有「下午茶」，但这里只找时光。
+    await tester.enterText(field, '下午茶');
+    await _waitFor(tester, find.text('没有找到「下午茶」'));
+  });
+
+  testWidgets('窄屏两倍字号下，带照片的时光、三个页签和搜索都不溢出', (tester) async {
+    final container = await _pump(tester, width: 320, scale: 2.0, empty: true);
+    await tester.runAsync(() async {
+      final db = container.read(appDatabaseProvider);
+      final ledger = await LedgerRepository(db).getDefaultLedger();
+      await MomentRepository(db).createMoment(
+        ledgerId: ledger.id, occurredAt: DateTime.now(), title: '风车下的春日野餐', mood: '开心',
+        body: '赶上了最后一片郁金香。和团子坐在树下，分完了两份三明治，风刚刚好。' * 3,
+        images: const [
+          NewAttachment(sha256: 'aa', originalPath: 'media/originals/aa/a.jpg', thumbPath: 'media/thumbs/a.jpg'),
+          NewAttachment(sha256: 'bb', originalPath: 'media/originals/bb/b.jpg', thumbPath: 'media/thumbs/b.jpg'),
+        ],
+      );
+    });
+    await tester.tap(find.byKey(const ValueKey('nav-time')));
+    await _waitFor(tester, find.text('风车下的春日野餐'));
+    expect(tester.takeException(), isNull);
+    for (final tab in ['events', 'saved', 'timeline']) {
+      await tester.tap(find.byKey(ValueKey('time-tab-$tab')));
+      await _settle(tester);
+      expect(tester.takeException(), isNull, reason: tab);
+    }
+    await tester.tap(find.byKey(const ValueKey('time-search')));
+    await _settle(tester);
+    await tester.enterText(find.byKey(const ValueKey('time-search-field')), '郁金香');
+    await _waitFor(tester, find.text('风车下的春日野餐'));
+    expect(tester.takeException(), isNull);
   });
 
   testWidgets('写到一半按返回要确认，放弃后什么都没留下', (tester) async {

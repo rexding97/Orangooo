@@ -6,6 +6,7 @@
 | --- | --- |
 | 安装或升级 | [安装与设置](../README.md#开始用) · [更新日志](../CHANGELOG.md) · [升级前备份](backup-restore.md) |
 | 记账、导入或改账 | [截图记账](how-it-works.md#图记截图变成账单) · [导入账单文件](how-it-works.md#导入账单文件) · [助手查账和改账](how-it-works.md#助手查账和改账) |
+| 找统计、按天回看图片和账单 | [账单和时光](how-it-works.md#账单和时光) |
 | 在多台设备上用同一本账 | [设备直连](how-it-works.md#设备直连) · [服务器同步](how-it-works.md#服务器同步) · [核对合并后的账](how-it-works.md#合并后对不上的账) |
 | 换手机或找回账本 | [导出备份](backup-restore.md#31-导出备份) · [从文件恢复](backup-restore.md#32-从备份恢复) · [网盘备份与恢复](backup-restore.md#33-网盘自动备份webdav) |
 | 了解权限和数据去向 | [工作流程图解](how-it-works.md) · [隐私与数据边界](privacy.md) · [已知限制](known-limitations.md) |

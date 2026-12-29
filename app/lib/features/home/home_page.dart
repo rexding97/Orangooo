@@ -6,6 +6,8 @@ import 'package:go_router/go_router.dart';
 import 'package:material_ui/material_ui.dart';
 
 import 'first_steps.dart';
+import '../assistant/assistant_page.dart';
+import '../settings/settings_page.dart';
 import '../../core/widgets/load_failure.dart';
 import '../../data/cloud_backup/cloud_backup_controller.dart';
 import '../../core/router/app_router.dart';
@@ -52,34 +54,28 @@ import '../settings/ai_server_gate.dart';
 import '../ledgers/ledger_widgets.dart';
 import '../ledgers/ledger_writable.dart';
 import '../ledgers/moved_ledger_banner.dart';
+import '../time/time_page.dart';
 import 'widgets/bill_card.dart';
+import 'month_bills.dart';
 
-typedef MonthBillsArg = ({
-  DateTime start,
-  DateTime end,
-  int? memberId,
-  int? tagId,
-});
-
-final monthBillsProvider =
-    StreamProvider.family<List<BillListItem>, MonthBillsArg>((ref, arg) {
-      return ref
-          .watch(billRepositoryProvider)
-          .watchBillList(
-            start: arg.start,
-            end: arg.end,
-            memberId: arg.memberId,
-            tagId: arg.tagId,
-          );
-    });
+export 'month_bills.dart';
 
 /// 金额带符号显示：负数写成「-¥12.00」而不是「¥-12.00」（结余为负很常见）。
 String _money(int cents) => cents < 0
     ? '-${formatCents(-cents, withSymbol: true)}'
     : formatCents(cents, withSymbol: true);
 
+enum HomeTab {
+  bills, time, assistant, me;
+
+  static HomeTab fromName(String? name) =>
+      values.where((tab) => tab.name == name).firstOrNull ?? bills;
+}
+
 class HomePage extends ConsumerStatefulWidget {
-  const HomePage({super.key});
+  const HomePage({super.key, this.tab = HomeTab.bills});
+
+  final HomeTab tab;
 
   @override
   ConsumerState<HomePage> createState() => _HomePageState();
@@ -87,6 +83,55 @@ class HomePage extends ConsumerStatefulWidget {
 
 class _HomePageState extends ConsumerState<HomePage>
     with WidgetsBindingObserver {
+  // 只在第一次进入时构建；切页保留滚动位置、输入框和待发送的文件。
+  late final _visited = {HomeTab.bills, widget.tab};
+
+  void _showTab(HomeTab tab) {
+    if (tab == widget.tab) return;
+    FocusScope.of(context).unfocus();
+    context.go(tab == HomeTab.bills
+        ? AppRoutes.home
+        : '${AppRoutes.home}?tab=${tab.name}');
+  }
+
+  void _backToBills() => _showTab(HomeTab.bills);
+
+  @override
+  void didUpdateWidget(HomePage oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    _visited.add(widget.tab);
+    if (oldWidget.tab == HomeTab.me && widget.tab != HomeTab.me) {
+      unawaited(_checkCaptureStopped());
+    }
+  }
+
+  Widget _pages(Widget bills) {
+    return IndexedStack(
+      index: widget.tab.index,
+      children: [
+        for (final tab in HomeTab.values)
+          if (!_visited.contains(tab))
+            const SizedBox.shrink()
+          else
+            TickerMode(
+              enabled: widget.tab == tab,
+              child: switch (tab) {
+                HomeTab.bills => bills,
+                HomeTab.time => const TimePage(),
+                HomeTab.assistant => Padding(
+                  padding: const EdgeInsets.only(bottom: 24),
+                  child: AssistantPage(
+                    onBack: _backToBills,
+                    active: widget.tab == HomeTab.assistant,
+                  ),
+                ),
+                HomeTab.me => SettingsPage(onBack: _backToBills),
+              },
+            ),
+      ],
+    );
+  }
+
   int? _memberId;
   int? _tagId;
   bool _pendingReimburseOnly = false;
@@ -274,6 +319,7 @@ class _HomePageState extends ConsumerState<HomePage>
     if (ModalRoute.of(context)?.isCurrent != true) {
       Navigator.of(context).popUntil((route) => route.isFirst);
     }
+    _backToBills();
     final t = bill.occurredAt;
     final targetMonth = DateTime(t.year, t.month);
     final cMonth = _currentMonth;
@@ -483,13 +529,18 @@ class _HomePageState extends ConsumerState<HomePage>
 
     // 多选时按系统返回键先退出多选，而不是直接离开主页。
     return PopScope(
-      canPop: !_selecting,
+      canPop: !_selecting && widget.tab == HomeTab.bills,
       onPopInvokedWithResult: (didPop, _) {
-        if (!didPop) _exitSelection();
+        if (didPop) return;
+        if (_selecting) {
+          _exitSelection();
+        } else {
+          _backToBills();
+        }
       },
       child: Scaffold(
         backgroundColor: c.bg,
-        body: SafeArea(
+        body: _pages(SafeArea(
           bottom: false,
           child: Column(
             children: [
@@ -642,15 +693,13 @@ class _HomePageState extends ConsumerState<HomePage>
               ),
             ],
           ),
-        ),
+        )),
         bottomNavigationBar: _selecting && ready
             ? _buildBatchBar(context, items)
             : _HomeBottomBar(
                 onAdd: readOnly == null ? _startAiImport : null,
-                onStats: () => context.push(AppRoutes.stats),
-                onAssistant: () => context.push(AppRoutes.assistant),
-                // 可能在设置里开关了截屏记账，回来重新看一眼。
-                onMe: () => context.push(AppRoutes.settings).then((_) => _checkCaptureStopped()),
+                tab: widget.tab,
+                onSelect: _showTab,
               ),
       ),
     );
@@ -1521,9 +1570,15 @@ class _HomePageState extends ConsumerState<HomePage>
             size: 32,
             onTap: () => context.push(AppRoutes.search),
           ),
-          const SizedBox(width: 2),
+          const SizedBox(width: 4),
+          CandyIconButton(
+            key: const ValueKey('nav-stats'),
+            icon: Icons.bar_chart_rounded,
+            tooltip: '统计',
+            size: 32,
+            onTap: () => context.push(AppRoutes.stats),
+          ),
           const _SyncDot(),
-          const SizedBox(width: 2),
           const SizedBox(width: 4),
           Material(
             color: c.surface,
@@ -2211,15 +2266,13 @@ class _EmptyState extends StatelessWidget {
 class _HomeBottomBar extends StatelessWidget {
   const _HomeBottomBar({
     required this.onAdd,
-    required this.onStats,
-    required this.onAssistant,
-    required this.onMe,
+    required this.tab,
+    required this.onSelect,
   });
 
   final VoidCallback? onAdd;
-  final VoidCallback onStats;
-  final VoidCallback onAssistant;
-  final VoidCallback onMe;
+  final HomeTab tab;
+  final ValueChanged<HomeTab> onSelect;
 
   @override
   Widget build(BuildContext context) {
@@ -2238,7 +2291,7 @@ class _HomeBottomBar extends StatelessWidget {
       ),
       child: SafeArea(
         top: false,
-        // 导航栏高度固定：字号放大时标签最多放大到 1.15 倍，避免「统计」等字被裁掉。
+        // 导航栏高度固定：字号放大时标签最多放大到 1.15 倍，避免「AI 助手」被裁掉。
         child: MediaQuery.withClampedTextScaling(
           maxScaleFactor: 1.15,
           child: SizedBox(
@@ -2248,31 +2301,33 @@ class _HomeBottomBar extends StatelessWidget {
               crossAxisAlignment: CrossAxisAlignment.end,
               children: [
                 _NavItem(
-                  icon: Icons.home_rounded,
-                  label: '首页',
-                  active: true,
-                  onTap: () {},
+                  key: const ValueKey('nav-bills'),
+                  icon: Icons.receipt_long_outlined,
+                  label: '账单',
+                  active: tab == HomeTab.bills,
+                  onTap: () => onSelect(HomeTab.bills),
                 ),
                 _NavItem(
-                  key: const ValueKey('nav-stats'),
-                  icon: Icons.pie_chart_outline_rounded,
-                  label: '统计',
-                  active: false,
-                  onTap: onStats,
+                  key: const ValueKey('nav-time'),
+                  icon: Icons.auto_stories_outlined,
+                  label: '时光',
+                  active: tab == HomeTab.time,
+                  onTap: () => onSelect(HomeTab.time),
                 ),
                 _NavFab(onTap: onAdd),
                 _NavItem(
                   key: const ValueKey('nav-assistant'),
                   icon: Icons.chat_bubble_outline_rounded,
                   label: 'AI 助手',
-                  active: false,
-                  onTap: onAssistant,
+                  active: tab == HomeTab.assistant,
+                  onTap: () => onSelect(HomeTab.assistant),
                 ),
                 _NavItem(
+                  key: const ValueKey('nav-me'),
                   icon: Icons.person_outline_rounded,
                   label: '我的',
-                  active: false,
-                  onTap: onMe,
+                  active: tab == HomeTab.me,
+                  onTap: () => onSelect(HomeTab.me),
                 ),
               ],
             ),
@@ -2301,26 +2356,37 @@ class _NavItem extends StatelessWidget {
   Widget build(BuildContext context) {
     final c = context.colors;
     final color = active ? c.pInk : c.text2;
-    return InkResponse(
-      onTap: onTap,
-      radius: 32,
-      child: SizedBox(
-        width: 60,
-        height: 56,
-        child: Column(
-          mainAxisAlignment: MainAxisAlignment.center,
-          children: [
-            Icon(icon, size: 22, color: color),
-            const SizedBox(height: 3),
-            Text(
-              label,
-              style: TextStyle(
-                fontSize: 10,
-                fontWeight: FontWeight.w800,
-                color: color,
+    return Semantics(
+      selected: active,
+      button: true,
+      child: InkResponse(
+        onTap: onTap,
+        radius: 32,
+        child: SizedBox(
+          width: 60,
+          height: 56,
+          child: Column(
+            mainAxisAlignment: MainAxisAlignment.center,
+            children: [
+              Container(
+                width: 46, height: 30,
+                decoration: BoxDecoration(
+                  color: active ? c.pTint2 : null,
+                  borderRadius: BorderRadius.circular(16),
+                ),
+                child: Icon(icon, size: 22, color: color),
               ),
-            ),
-          ],
+              const SizedBox(height: 3),
+              Text(
+                label,
+                style: TextStyle(
+                  fontSize: 10,
+                  fontWeight: FontWeight.w800,
+                  color: color,
+                ),
+              ),
+            ],
+          ),
         ),
       ),
     );

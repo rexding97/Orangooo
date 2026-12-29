@@ -19,7 +19,9 @@ import 'settings_widgets.dart';
 
 /// “我的”页：上半是正在用的这本账的配置入口，下半是所有账本通用的配置。
 class SettingsPage extends ConsumerStatefulWidget {
-  const SettingsPage({super.key});
+  const SettingsPage({super.key, this.onBack});
+
+  final VoidCallback? onBack;
 
   @override
   ConsumerState<SettingsPage> createState() => _SettingsPageState();
@@ -52,7 +54,7 @@ class _SettingsPageState extends ConsumerState<SettingsPage> {
                 height: 46,
                 child: Row(
                   children: [
-                    CandyIconButton(icon: Icons.chevron_left_rounded, tooltip: '返回', onTap: _back),
+                    CandyIconButton(icon: Icons.chevron_left_rounded, tooltip: '返回', onTap: widget.onBack ?? _back),
                     Expanded(
                       child: Center(
                         child: Text(

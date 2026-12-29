@@ -1,8 +1,10 @@
 // 主页 UX 回归：窄屏 + 大字号不溢出；多选不跳动、返回键先退出多选。
 import 'dart:async';
+import 'dart:convert';
 import 'dart:io';
 import 'package:chengtuan_ledger/core/theme/home_layout.dart';
 
+import 'package:archive/archive_io.dart';
 import 'package:drift/native.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_test/flutter_test.dart';
@@ -10,8 +12,11 @@ import 'package:material_ui/material_ui.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 import 'package:chengtuan_ledger/ai/ai_import_job.dart';
 import 'package:chengtuan_ledger/app.dart';
+import 'package:chengtuan_ledger/ai/assistant_controller.dart';
+import 'package:chengtuan_ledger/core/router/app_router.dart';
 import 'package:chengtuan_ledger/core/theme/theme_controller.dart';
 import 'package:chengtuan_ledger/core/widgets/svg_asset_cache.dart';
+import 'package:chengtuan_ledger/data/backup/ledger_backup.dart';
 import 'package:chengtuan_ledger/data/database/app_database.dart';
 import 'package:chengtuan_ledger/data/database/tables.dart';
 import 'package:chengtuan_ledger/data/demo_seed.dart';
@@ -27,6 +32,10 @@ import 'package:chengtuan_ledger/data/seed/seed_data.dart';
 
 import 'package:chengtuan_ledger/features/home/home_page.dart';
 
+import 'package:chengtuan_ledger/data/ledgers/ledger_contracts.dart';
+import 'package:chengtuan_ledger/data/ledgers/ledger_providers.dart';
+import 'package:chengtuan_ledger/features/bill_detail/bill_detail_page.dart';
+import 'ledger_ui_fakes.dart';
 import 'test_fonts.dart';
 
 class _FakeJobs extends AiJobsController {
@@ -56,6 +65,8 @@ Future<ProviderContainer> _pump(
   double scale = 1.0,
   String theme = 'cream-strawberry',
   bool empty = false,
+  DateTime? demoTime,
+  bool withLedger = false,
   bool lots = false,
   bool jobs = false,
   bool Function()? monthFails,
@@ -80,7 +91,7 @@ Future<ProviderContainer> _pump(
     db = AppDatabase(NativeDatabase.memory(), deviceId: 'ux');
     await seedIfNeeded(db, now: DateTime(2026, 12, 1));
     if (!empty) {
-      await seedDemoData(db, mediaStore: store);
+      await seedDemoData(db, mediaStore: store, now: demoTime);
     }
     if (lots) {
       final bills = BillRepository(db);
@@ -113,9 +124,22 @@ Future<ProviderContainer> _pump(
       await bills.batchSetReimbursement([id], ReimburseStatus.done);
     }
   });
+  late final FakeLedgerManager manager;
+  late final FakeBackend backend;
+  if (withLedger) {
+    manager = FakeLedgerManager([testLedger('ux', '小家账本')]);
+    backend = FakeBackend(manager.ledgers.single.mode);
+    manager.runtimes['ux'] = LedgerRuntime(
+      localId: 'ux', db: db, mediaStore: store, backendFactory: (_) => backend,
+    );
+    addTearDown(manager.dispose);
+    addTearDown(backend.dispose);
+  }
   final container = ProviderContainer(
     overrides: [
       sharedPreferencesProvider.overrideWithValue(prefs),
+      if (withLedger) ledgerManagerProvider.overrideWithValue(manager),
+      if (withLedger) syncBackendProvider.overrideWithValue(backend),
       appDatabaseProvider.overrideWithValue(db),
       mediaStoreProvider.overrideWithValue(store),
       if (monthFails != null)
@@ -159,11 +183,215 @@ Future<void> _settle(WidgetTester tester) async {
   }
 }
 
+// 文件读写用真实时钟，等待对应内容出现，不用固定延时猜测磁盘速度。
+Future<void> _waitJournal(WidgetTester tester, String text, {String? removed}) async {
+  await _settle(tester);
+  for (var i = 0; i < 100; i++) {
+    if (find.text(text).evaluate().isNotEmpty &&
+        (removed == null || find.text(removed).evaluate().isEmpty) &&
+        find.byKey(const ValueKey('journal-text')).evaluate().isEmpty) {
+      break;
+    }
+    await tester.runAsync(() => Future<void>.delayed(const Duration(milliseconds: 10)));
+    await tester.pump(const Duration(milliseconds: 100));
+  }
+  await _settle(tester);
+  expect(find.text(text), findsWidgets);
+}
+
 void main() {
   TestWidgetsFlutterBinding.ensureInitialized();
   setUpAll(() async {
     await loadTestFonts();
     await SvgAssetCache.preload();
+  });
+
+  testWidgets('底栏四页常驻，图记是按钮，统计从账单顶栏打开', (tester) async {
+    final container = await _pump(tester, width: 360, empty: true, withLedger: true);
+    Finder entry(String name) => find.byKey(ValueKey('nav-$name'));
+    expect(tester.getCenter(entry('stats')).dy, lessThan(100));
+    final controls = [
+      entry('bills'), entry('time'), find.byKey(const ValueKey('home-ai-button')),
+      entry('assistant'), entry('me'),
+    ];
+    final positions = controls.map(tester.getCenter).toList();
+    for (var i = 1; i < positions.length; i++) {
+      expect(positions[i].dx, greaterThan(positions[i - 1].dx));
+    }
+    for (final tab in ['time', 'assistant', 'me', 'bills']) {
+      await tester.tap(entry(tab));
+      await _settle(tester);
+      expect(controls.map(tester.getCenter), positions);
+      expect(find.byKey(const ValueKey('home-manual-button')),
+          tab == 'bills' ? findsOneWidget : findsNothing);
+      expect(tester.takeException(), isNull);
+    }
+    await tester.tap(entry('time'));
+    await _settle(tester);
+    await tester.binding.handlePopRoute();
+    await _settle(tester);
+    await tester.tap(entry('stats'));
+    await _settle(tester);
+    expect(container.read(appRouterProvider).state.uri.path, AppRoutes.stats);
+  });
+
+  testWidgets('离开助手后不被自动跳转打断，再次请求同一页仍能打开', (tester) async {
+    final container = await _pump(tester, width: 390, empty: true);
+    final signal = container.read(assistantProvider.notifier).openPage;
+    final assistant = find.byKey(const ValueKey('nav-assistant'));
+    await tester.tap(assistant);
+    await _settle(tester);
+    await tester.tap(find.byKey(const ValueKey('nav-time')));
+    await _settle(tester);
+    signal.value = AppRoutes.stats;
+    await _settle(tester);
+    expect(find.byTooltip('上个月'), findsOneWidget);
+    await tester.tap(assistant);
+    await _settle(tester);
+    expect(find.byKey(const ValueKey('assistant-input')), findsOneWidget);
+    signal.value = AppRoutes.stats;
+    await _settle(tester);
+    expect(container.read(appRouterProvider).state.uri.path, AppRoutes.stats);
+  });
+
+  // 固定在月中，避免每月 1 号运行时演示数据把前几天的账单都放进同一天。
+  final now = DateTime.now();
+  final demoTime = DateTime(now.year, now.month, 15, 18);
+
+  testWidgets('没有消费也能写多篇独立手账，重开可见，删除一篇不影响另一篇', (tester) async {
+    await _pump(tester, width: 390, empty: true);
+    await tester.tap(find.byKey(const ValueKey('nav-time')));
+    await _waitJournal(tester, '这个月还没有记录');
+    for (final text in ['早晨看日出', '夜里看星星']) {
+      await tester.tap(find.text('写一篇'));
+      await _settle(tester);
+      await tester.enterText(find.byKey(const ValueKey('journal-text')), text);
+      await tester.tap(find.text('保存到本机'));
+      await _waitJournal(tester, text);
+    }
+    expect(find.text('当天小票'), findsNothing);
+    await tester.tap(find.byTooltip('上个月'));
+    await _waitJournal(tester, '这个月还没有记录');
+    await tester.tap(find.byTooltip('下个月'));
+    await _waitJournal(tester, '早晨看日出');
+    expect(find.text('夜里看星星'), findsOneWidget);
+    await tester.tap(find.text('早晨看日出'));
+    await _settle(tester);
+    await tester.tap(find.byTooltip('删除手账'));
+    await _settle(tester);
+    await tester.tap(find.text('确认删除'));
+    await _waitJournal(tester, '夜里看星星', removed: '早晨看日出');
+    expect(find.text('早晨看日出'), findsNothing);
+    expect(find.text('当天小票'), findsNothing);
+  });
+
+  testWidgets('换成另一账本后，同一目录的本机手账不会跟过去', (tester) async {
+    final container = await _pump(tester, width: 390, empty: true);
+    await tester.tap(find.byKey(const ValueKey('nav-time')));
+    await _waitJournal(tester, '这个月还没有记录');
+    await tester.tap(find.text('写一篇'));
+    await _settle(tester);
+    await tester.enterText(find.byKey(const ValueKey('journal-text')), '给团子准备的惊喜');
+    await tester.tap(find.text('保存到本机'));
+    await _waitJournal(tester, '给团子准备的惊喜');
+    await tester.runAsync(() async {
+      final media = container.read(mediaStoreProvider);
+      final backup = LedgerBackupService(db: container.read(appDatabaseProvider), mediaStore: media);
+      final file = File('${media.rootDir.path}/test.zip');
+      await backup.exportTo(file);
+      final zip = ZipDecoder().decodeBytes(await file.readAsBytes());
+      expect(zip.files.map((f) => f.name), ['backup.json']);
+      expect(utf8.decode(zip.files.single.readBytes()!), isNot(contains('给团子准备的惊喜')));
+      await backup.importFile(file, asNew: const RestoreAsNew(ledgerUuid: 'other-book', name: '另一本'));
+    });
+    await _waitJournal(tester, '这个月还没有记录');
+    expect(find.text('给团子准备的惊喜'), findsNothing);
+  });
+
+  testWidgets('每日手账补写心情和文字，编辑后仍只有一份当天小票', (tester) async {
+    await _pump(tester, width: 390, demoTime: demoTime);
+    await tester.tap(find.byKey(const ValueKey('nav-time')));
+    await _waitJournal(tester, '写两句');
+    await tester.tap(find.text('写两句').first);
+    await _settle(tester);
+    expect(find.text('每日手账'), findsOneWidget);
+    await tester.enterText(find.byKey(const ValueKey('journal-text')), '下班后一起散步');
+    await tester.tap(find.text('开心'));
+    await tester.tap(find.text('保存到本机'));
+    await _waitJournal(tester, '下班后一起散步');
+    expect(find.text('下班后一起散步'), findsOneWidget);
+    await tester.tap(find.text('下班后一起散步'));
+    await _settle(tester);
+    await tester.enterText(find.byKey(const ValueKey('journal-text')), '沿河散步，看到了晚霞');
+    await tester.tap(find.text('保存到本机'));
+    await _waitJournal(tester, '沿河散步，看到了晚霞');
+    expect(find.text('沿河散步，看到了晚霞'), findsOneWidget);
+    expect(find.text('下班后一起散步'), findsNothing);
+    expect(find.text('开心'), findsOneWidget);
+    expect(find.text('3 笔 · 支出 ¥37.00'), findsOneWidget);
+  });
+
+  testWidgets('时光按日展示账单原图入口和备注，小票显示退款后净额并能回原账单', (tester) async {
+    await _pump(tester, width: 390, demoTime: demoTime);
+    await tester.tap(find.byKey(const ValueKey('nav-time')));
+    await _settle(tester);
+    expect(find.text('下午茶，和老公一起'), findsOneWidget);
+    expect(find.byKey(const ValueKey('attachment-thumb-0')), findsWidgets);
+    await tester.tap(find.text('当天小票').first);
+    await _settle(tester);
+    final tea = find.text('-¥13.00');
+    expect(tea, findsOneWidget);
+    await tester.tap(tea);
+    await _settle(tester);
+    expect(find.byType(BillDetailPage), findsOneWidget);
+    await tester.binding.handlePopRoute();
+    await _settle(tester);
+    expect(find.text('当天小票'), findsWidgets);
+  });
+
+  testWidgets('时光遵守隐藏图片设置，仍可查看小票和备注', (tester) async {
+    final container = await _pump(tester, width: 390, demoTime: demoTime);
+    await tester.runAsync(() => container.read(homeLayoutProvider.notifier)
+        .setLayout(const HomeLayout(images: HomeImages.none)));
+    await tester.tap(find.byKey(const ValueKey('nav-time')));
+    await _settle(tester);
+    expect(find.byKey(const ValueKey('attachment-thumb-0')), findsNothing);
+    expect(find.text('下午茶，和老公一起'), findsOneWidget);
+    expect(find.text('3 笔 · 支出 ¥37.00'), findsOneWidget);
+  });
+
+  testWidgets('时光加载失败可重试，成功后才展示空月份', (tester) async {
+    var broken = true;
+    await _pump(tester, width: 390, empty: true, monthFails: () => broken);
+    await tester.tap(find.byKey(const ValueKey('nav-time')));
+    await _settle(tester);
+    expect(find.text('时光加载失败'), findsOneWidget);
+    expect(find.text('这个月还没有记录'), findsNothing);
+    broken = false;
+    await tester.tap(find.text('重试'));
+    await _waitJournal(tester, '这个月还没有记录');
+    expect(find.text('这个月还没有记录'), findsOneWidget);
+  });
+
+  testWidgets('时光在窄屏大字号下翻月、切页、返回本月', (tester) async {
+    await _pump(tester, width: 320, scale: 2.0, empty: true);
+    await tester.tap(find.byKey(const ValueKey('nav-time')));
+    await _waitJournal(tester, '这个月还没有记录');
+    expect(find.text('这个月还没有记录'), findsOneWidget);
+    await tester.tap(find.byTooltip('上个月'));
+    await _settle(tester);
+    await tester.tap(find.byKey(const ValueKey('nav-bills')));
+    await _settle(tester);
+    await tester.tap(find.byKey(const ValueKey('nav-time')));
+    await _settle(tester);
+    final now = DateTime.now();
+    final last = DateTime(now.year, now.month - 1);
+    final month = find.text('${last.year}年${last.month}月');
+    expect(month, findsOneWidget);
+    await tester.tap(month);
+    await _settle(tester);
+    expect(find.text('${now.year}年${now.month}月'), findsOneWidget);
+    expect(tester.takeException(), isNull);
   });
 
   testWidgets('首页预算读取失败时不误报没设预算，恢复后才显示', (tester) async {
@@ -287,6 +515,12 @@ void main() {
     position.jumpTo(position.maxScrollExtent);
     await _settle(tester);
     expect(position.pixels, greaterThan(400));
+    final offset = position.pixels;
+    await tester.tap(find.byKey(const ValueKey('nav-time')));
+    await _settle(tester);
+    await tester.tap(find.byKey(const ValueKey('nav-bills')));
+    await _settle(tester);
+    expect(tester.state<ScrollableState>(find.byType(Scrollable).first).position.pixels, offset);
     expect(tester.getTopLeft(manual), before);
     expect(find.textContaining('回到最上面'), findsOneWidget);
     await tester.tap(top);

@@ -134,7 +134,9 @@ final appRouterProvider = Provider<GoRouter>((ref) {
     routes: [
       GoRoute(
         path: AppRoutes.home,
-        builder: (context, state) => const HomePage(),
+        builder: (context, state) => HomePage(
+          tab: HomeTab.fromName(state.uri.queryParameters['tab']),
+        ),
       ),
       GoRoute(
         path: AppRoutes.search,

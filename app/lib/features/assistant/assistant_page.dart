@@ -32,7 +32,10 @@ import 'import_preview_page.dart';
 ///
 /// 请求在 [assistantProvider] 里后台进行，离开页面再回来能看到回答。
 class AssistantPage extends ConsumerStatefulWidget {
-  const AssistantPage({super.key, this.pickFile = false});
+  const AssistantPage({super.key, this.pickFile = false, this.onBack, this.active = true});
+
+  final VoidCallback? onBack;
+  final bool active;
 
   /// 进来就打开文件选择（从「导入账单文件」进入）。
   final bool pickFile;
@@ -73,12 +76,24 @@ class _AssistantPageState extends ConsumerState<AssistantPage> {
     }
   }
 
+  @override
+  void didUpdateWidget(AssistantPage oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    if (!oldWidget.active && widget.active) {
+      // 切走时完成的请求只留卡片，避免下次去同一页面时通知被去重。
+      _ctrl.openPage.value = '';
+      _ctrl.syncWithStorage();
+      if (_input.text != _ctrl.inputDraft) _input.text = _ctrl.inputDraft;
+    }
+  }
+
   /// 助手要打开页面：人还在这一页才跳，已经去别处了就不打扰，卡片上还有按钮。
   void _openPage() {
+    if (!widget.active || !mounted || ModalRoute.of(context)?.isCurrent != true) return;
     final location = _ctrl.openPage.value;
     if (location.isEmpty) return;
     _ctrl.openPage.value = '';
-    if (mounted && (ModalRoute.of(context)?.isCurrent ?? false)) _goTo(location);
+    _goTo(location);
   }
 
   /// 首页在最底下，回到那里；其他的叠在对话上面，按返回还能接着说。
@@ -301,7 +316,7 @@ class _AssistantPageState extends ConsumerState<AssistantPage> {
                     CandyIconButton(
                       icon: Icons.chevron_left_rounded,
                       tooltip: '返回',
-                      onTap: () => context.pop(),
+                      onTap: widget.onBack ?? () => context.pop(),
                     ),
                     Expanded(
                       child: Center(

@@ -132,6 +132,13 @@ void main() {
       expect(find.byType(AddBillPage), findsNothing);
     }
     expect(find.text('测试账单'), findsOneWidget, reason: '照常能看');
+    await tester.tap(key('nav-time'));
+    await settle(tester);
+    expect(tester.widget<GestureDetector>(key('home-ai-button')).onTap, isNull);
+    expect(find.text('写一篇'), findsNothing);
+    expect(find.text('写两句'), findsNothing);
+    await tester.tap(key('nav-bills'));
+    await settle(tester);
 
     await manager.setState('a', LedgerState.ready);
     await settle(tester);

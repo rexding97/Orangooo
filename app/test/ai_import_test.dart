@@ -412,6 +412,101 @@ void main() {
     await SvgAssetCache.preload();
   });
 
+  testWidgets('手账可只存照片，选图副本清理后仍可打开，不触发识别和记账', (tester) async {
+    final h = await _pumpAiApp(tester, demoImages: const [1, 2]);
+    await tester.tap(find.byKey(const ValueKey('nav-time')));
+    await _settle(tester);
+    await tester.tap(find.text('写一篇'));
+    await _settle(tester);
+    await tester.tap(find.text('添加照片'));
+    await _settle(tester);
+    expect(h.picker.pickCalls, 1);
+    await tester.ensureVisible(find.text('保存到本机'));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('保存到本机'));
+    final photo = find.byKey(const ValueKey('journal-photo-1'));
+    await _pumpUntil(tester, () => photo.evaluate().isNotEmpty);
+    await _settle(tester);
+    await tester.runAsync(() async {
+      for (final path in h.imagePaths) {
+        await File(path).delete();
+      }
+    });
+    await tester.tap(find.byTooltip('上个月'));
+    await _settle(tester);
+    await tester.tap(find.byTooltip('下个月'));
+    await _pumpUntil(tester, () => photo.evaluate().isNotEmpty);
+    await _settle(tester);
+    expect(find.text('当天小票'), findsNothing);
+    await tester.tap(photo);
+    await _settle(tester);
+    expect(find.text('2 / 2'), findsOneWidget);
+    expect(h.api.calls, 0);
+    expect(h.container.read(aiJobsProvider), isEmpty);
+  });
+
+  testWidgets('手账编辑时照片读取失败保留原文，退出需确认', (tester) async {
+    final h = await _pumpAiApp(tester, demoImages: const [1, 2]);
+    await tester.tap(find.byKey(const ValueKey('nav-time')));
+    await _settle(tester);
+    await tester.tap(find.text('写一篇'));
+    await _settle(tester);
+    final field = find.byKey(const ValueKey('journal-text'));
+    await tester.enterText(field, '第一次去公园');
+    await tester.tap(find.text('保存到本机'));
+    await _pumpUntil(tester, () => find.text('仅本机').evaluate().isNotEmpty);
+    await _settle(tester);
+    await tester.tap(find.text('第一次去公园'));
+    await _settle(tester);
+    await tester.enterText(field, '新的文字');
+    await tester.tap(find.text('添加照片'));
+    await _settle(tester);
+    await tester.runAsync(() => File(h.imagePaths.last).delete());
+    await tester.ensureVisible(find.text('保存到本机'));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('保存到本机'));
+    await _pumpUntil(tester, () => find.textContaining('未能保存').evaluate().isNotEmpty);
+    expect(find.text('新的文字'), findsOneWidget);
+    await tester.binding.handlePopRoute();
+    await _settle(tester);
+    await tester.tap(find.text('放弃修改'));
+    await _settle(tester);
+    await tester.tap(find.byTooltip('上个月'));
+    await _settle(tester);
+    await tester.tap(find.byTooltip('下个月'));
+    await _pumpUntil(tester, () => find.text('第一次去公园').evaluate().isNotEmpty);
+    expect(find.text('新的文字'), findsNothing);
+    expect(h.api.calls, 0);
+  });
+
+  testWidgets('切到时光或助手点图记，取消选图保留当前页和未发出的文字', (tester) async {
+    final h = await _pumpAiApp(tester, demoImages: const []);
+    Finder entry(String name) => find.byKey(ValueKey(name));
+    await tester.tap(entry('nav-assistant'));
+    await _settle(tester);
+    await tester.enterText(entry('assistant-input'), '昨天的午餐');
+    tester.view.viewInsets = const FakeViewPadding(bottom: 600);
+    addTearDown(tester.view.resetViewInsets);
+    await _settle(tester);
+    expect(tester.getBottomLeft(entry('assistant-input')).dy, lessThanOrEqualTo(544));
+    tester.view.resetViewInsets();
+    await _settle(tester);
+    await tester.tap(entry('home-ai-button'));
+    await _settle(tester);
+    expect(h.picker.pickCalls, 1);
+    expect(find.text('昨天的午餐'), findsOneWidget);
+    await tester.tap(entry('nav-time'));
+    await _settle(tester);
+    await tester.tap(entry('home-ai-button'));
+    await _settle(tester);
+    expect(h.picker.pickCalls, 2);
+    expect(find.byTooltip('上个月'), findsOneWidget);
+    await tester.tap(entry('nav-assistant'));
+    await _settle(tester);
+    expect(find.text('昨天的午餐'), findsOneWidget);
+    expect(find.byType(AiImportPage), findsNothing);
+  });
+
   for (final conflict in [false, true]) {
     testWidgets('撤销写入失败可重试，账单冲突不重试：冲突=$conflict', (tester) async {
       await tester.pumpWidget(MaterialApp(theme: buildAppTheme(appThemes.first), home: const Scaffold()));

@@ -68,12 +68,15 @@ const String autoBackupFolder = 'auto-backups';
 /// 还没确认的识别草稿和截图，同样放在账本图片目录的上一级。
 const String aiDraftsFolder = 'ai_drafts';
 
+/// 本机手账与账本同生命周期，独立于同步图片和识别草稿。
+const String journalFolder = 'time_journal';
+
 Future<void> deleteMediaFiles(Directory support, String mediaRoot) async {
   final dir = mediaDirectory(support, mediaRoot);
   if (await dir.exists()) await dir.delete(recursive: true);
   // 其他账本的备份和草稿在自己的目录里，上面已经删了；第一本的单独在外面。
   if (mediaRoot.isEmpty) {
-    for (final folder in [autoBackupFolder, aiDraftsFolder]) {
+    for (final folder in [autoBackupFolder, aiDraftsFolder, journalFolder]) {
       final outside = Directory(p.join(support.path, folder));
       if (await outside.exists()) await outside.delete(recursive: true);
     }

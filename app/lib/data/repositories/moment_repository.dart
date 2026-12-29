@@ -26,10 +26,25 @@ class MomentRepository {
   static const maxBody = 5000;
   static const maxImages = 9;
 
+  /// 手写的时光。
+  static const note = 'note';
+
+  /// 收藏：截下来、存下来以后想回头看的东西。
+  static const collect = 'collect';
+
+  /// 一件事：把几笔账单和几条时光圈在一起。它本身也是一条记录，标题就是这件事的名字。
+  static const event = 'event';
+
+  /// 「某笔账单或某条时光属于某件事」的一条关联，内容在 extra_json 里，界面上不直接显示。
+  static const link = 'link';
+
   /// [start, end) 之间的记录，新的在前。不给范围就是全部，[limit] 只取最近的几条。
-  Future<List<MomentWithImages>> getMoments({DateTime? start, DateTime? end, int? limit}) async {
+  /// 只取 [kind] 这一类；不认识的类型哪里都不显示。
+  Future<List<MomentWithImages>> getMoments({
+    DateTime? start, DateTime? end, int? limit, String kind = note,
+  }) async {
     final query = db.select(db.moments)
-      ..where((m) => m.deletedAt.isNull())
+      ..where((m) => m.deletedAt.isNull() & m.kind.equals(kind))
       ..orderBy([
         (m) => OrderingTerm.desc(m.occurredAt),
         (m) => OrderingTerm.desc(m.id),
@@ -49,6 +64,7 @@ class MomentRepository {
     final rows = await (db.select(db.moments)
           ..where((m) =>
               m.deletedAt.isNull() &
+              m.kind.isIn(const [note, collect]) &
               (m.title.like(pattern, escapeChar: '\\') | m.body.like(pattern, escapeChar: '\\')))
           ..orderBy([
             (m) => OrderingTerm.desc(m.occurredAt),
@@ -85,6 +101,31 @@ class MomentRepository {
 
   Stream<List<MomentWithImages>> watchMoments({required DateTime start, required DateTime end}) =>
       watchWithTableUpdates(db, () => getMoments(start: start, end: end));
+
+  Stream<List<MomentWithImages>> watchCollected() =>
+      watchWithTableUpdates(db, () => getMoments(kind: collect));
+
+  /// 往年的今天写过的时光，近的在前。
+  Future<List<MomentWithImages>> onThisDay(DateTime today, {int years = 10}) async {
+    final found = <MomentWithImages>[];
+    for (var back = 1; back <= years; back++) {
+      // 2 月 29 日在平年没有对应的日子，这一年就跳过。
+      final day = DateTime(today.year - back, today.month, today.day);
+      if (day.month != today.month) continue;
+      found.addAll(await getMoments(start: day, end: DateTime(day.year, day.month, day.day + 1)));
+    }
+    return found;
+  }
+
+  /// 按全局编号取几条（已删除的不算），新的在前。
+  Future<List<MomentWithImages>> getByUuids(Iterable<String> uuids) async {
+    final wanted = uuids.toSet().toList();
+    if (wanted.isEmpty) return const [];
+    return _withImages(await (db.select(db.moments)
+          ..where((m) => m.deletedAt.isNull() & m.uuid.isIn(wanted))
+          ..orderBy([(m) => OrderingTerm.desc(m.occurredAt), (m) => OrderingTerm.desc(m.id)]))
+        .get());
+  }
 
   Future<MomentWithImages?> getMoment(int id) async {
     final row = await (db.select(db.moments)

@@ -1034,6 +1034,17 @@ class BillRepository {
   /// 整本账，搜索页和选原账单时一次读好，再用 [filterBills] 边输边找。
   Future<List<BillListItem>> getAllItems() async => _buildItems(await getBills());
 
+  /// 按全局编号取几笔账单（已删除的不算），新的在前。
+  Future<List<BillListItem>> getItemsByUuids(Iterable<String> uuids) async {
+    final wanted = uuids.toSet().toList();
+    if (wanted.isEmpty) return const [];
+    final bills = await (db.select(db.bills)
+          ..where((b) => b.deletedAt.isNull() & b.uuid.isIn(wanted))
+          ..orderBy([(b) => OrderingTerm.desc(b.occurredAt), (b) => OrderingTerm.desc(b.id)]))
+        .get();
+    return _buildItems(bills);
+  }
+
   /// 退款加报销超过账单金额、等着核对的账单（不限月份，转账不算），新的在前。
   /// 在 SQL 里筛出来，不把全部账单读进内存。
   Future<List<BillListItem>> getOverBills() async {

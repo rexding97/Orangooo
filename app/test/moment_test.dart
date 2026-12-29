@@ -7,6 +7,7 @@ import 'package:chengtuan_ledger/data/database/app_database.dart' hide RowVersio
 import 'package:chengtuan_ledger/data/database/tables.dart';
 import 'package:chengtuan_ledger/data/repositories/attachment_repository.dart';
 import 'package:chengtuan_ledger/data/repositories/edit_conflict.dart';
+import 'package:chengtuan_ledger/data/repositories/event_repository.dart';
 import 'package:chengtuan_ledger/data/repositories/moment_repository.dart';
 import 'package:chengtuan_ledger/data/seed/seed_data.dart';
 import 'package:chengtuan_ledger/sync/sync_models.dart';
@@ -106,6 +107,139 @@ void main() {
       final row = await db.customSelect('SELECT deleted_at FROM moments').getSingle();
       expect(row.data['deleted_at'], isNotNull);
     });
+  });
+
+  group('收藏、往年今日和一件事', () {
+    late AppDatabase db;
+    late MomentRepository repo;
+    late EventRepository events;
+    late int ledgerId;
+
+    setUp(() async {
+      db = AppDatabase(NativeDatabase.memory(), deviceId: 'dev-a');
+      await seedIfNeeded(db, now: DateTime(2026, 12, 1));
+      repo = MomentRepository(db);
+      events = EventRepository(db);
+      ledgerId = (await db.select(db.ledgers).getSingle()).id;
+    });
+    tearDown(() => db.close());
+
+    Future<String> bill(String uuid, int cents, DateTime at) async {
+      await db.into(db.bills).insert(BillsCompanion.insert(
+        uuid: uuid, ledgerId: ledgerId, type: BillType.expense, amount: cents,
+        occurredAt: at, createdAt: at, updatedAt: at,
+      ));
+      return uuid;
+    }
+
+    Future<String> moment(String body, DateTime at, {String kind = MomentRepository.note}) async {
+      final id = await repo.createMoment(ledgerId: ledgerId, occurredAt: at, body: body, kind: kind);
+      return (await repo.getMoment(id))!.moment.uuid;
+    }
+
+    test('收藏和时光分开放：时间线里没有收藏，收藏里没有时光，搜索两边都找', () async {
+      await moment('带团子去公园', DateTime(2026, 12, 20));
+      await moment('成都三日攻略', DateTime(2026, 12, 21), kind: MomentRepository.collect);
+      expect([for (final m in await repo.getMoments()) m.moment.body], ['带团子去公园']);
+      expect([for (final m in await repo.getMoments(kind: MomentRepository.collect)) m.moment.body], ['成都三日攻略']);
+      expect(await repo.findMoments('成都'), hasLength(1));
+      expect(await repo.findMoments('团子'), hasLength(1));
+    });
+
+    test('往年今日：只找往年同月同日写过的，今年的和别的日子不算', () async {
+      await moment('去年的今天', DateTime(2025, 12, 30, 9));
+      await moment('前年的今天', DateTime(2024, 12, 30, 21));
+      await moment('去年的昨天', DateTime(2025, 12, 29, 23));
+      await moment('今年的今天', DateTime(2026, 12, 30, 8));
+      final found = await repo.onThisDay(DateTime(2026, 12, 30, 15));
+      expect([for (final m in found) m.moment.body], ['去年的今天', '前年的今天']);
+      // 平年没有 2 月 29 日，不拿 3 月 1 日充数。
+      await moment('闰日', DateTime(2024, 2, 29));
+      await moment('三月一日', DateTime(2025, 3, 1));
+      expect([for (final m in await repo.onThisDay(DateTime(2028, 2, 29))) m.moment.body], ['闰日']);
+    });
+
+    test('把账单和时光圈成一件事：明细各自保留，合计只算圈进来的支出', () async {
+      final taxi = await bill('taxi', 3200, DateTime(2026, 12, 19, 9));
+      final lunch = await bill('lunch', 16800, DateTime(2026, 12, 19, 12));
+      await bill('other', 9900, DateTime(2026, 12, 19, 20));
+      final note = await moment('带团子看了大熊猫', DateTime(2026, 12, 19, 15));
+      final id = await events.createEvent(ledgerId: ledgerId, name: '周六动物园');
+      await events.attach(id, billUuids: [taxi, lunch], momentUuids: [note]);
+      // 再圈一次同样的，不会多出一份。
+      await events.attach(id, billUuids: [taxi]);
+
+      final detail = (await events.getEvent(id))!;
+      expect(detail.event.title, '周六动物园');
+      expect([for (final b in detail.bills) b.bill.uuid], ['lunch', 'taxi']);
+      expect(detail.moments.single.moment.body, '带团子看了大熊猫');
+      expect(detail.spentCents, 20000);
+      expect(detail.range, (DateTime(2026, 12, 19, 9), DateTime(2026, 12, 19, 15)));
+      // 这件事和它的关联不出现在时间线里，原账单一笔没少。
+      expect([for (final m in await repo.getMoments()) m.moment.body], ['带团子看了大熊猫']);
+      expect(await db.select(db.bills).get(), hasLength(3));
+
+      await events.detach(id, billUuid: lunch);
+      expect((await events.getEvent(id))!.spentCents, 3200);
+      // 移出去又圈回来，还是原来那条关联，不留下两条。
+      await events.attach(id, billUuids: [lunch]);
+      expect((await events.getEvent(id))!.spentCents, 20000);
+      final links = await db.customSelect("SELECT COUNT(*) AS c FROM moments WHERE kind = 'link'").getSingle();
+      expect(links.data['c'], 3);
+    });
+
+    test('圈进来的账单后来删了就不再算；拆掉这件事，账单和时光都还在', () async {
+      final taxi = await bill('taxi', 3200, DateTime(2026, 12, 19, 9));
+      final note = await moment('带团子看了大熊猫', DateTime(2026, 12, 19, 15));
+      final id = await events.createEvent(ledgerId: ledgerId, name: '周六动物园');
+      await events.attach(id, billUuids: [taxi], momentUuids: [note]);
+      await db.customStatement("UPDATE bills SET deleted_at = 1 WHERE uuid = 'taxi'");
+      expect((await events.getEvent(id))!.bills, isEmpty);
+      await db.customStatement("UPDATE bills SET deleted_at = NULL WHERE uuid = 'taxi'");
+
+      await events.deleteEvent(id);
+      expect(await events.getEvents(), isEmpty);
+      expect(await events.getEvent(id), isNull);
+      expect([for (final m in await repo.getMoments()) m.moment.body], ['带团子看了大熊猫']);
+      expect((await db.customSelect('SELECT deleted_at FROM bills').getSingle()).data['deleted_at'], isNull);
+      await expectLater(events.createEvent(ledgerId: ledgerId, name: '  '), throwsArgumentError);
+    });
+
+    test('两部手机各自把同一笔账单圈进同一件事，算出来的是同一条关联', () {
+      expect(EventRepository.linkUuid('e1', 'bill', 'b1'), EventRepository.linkUuid('e1', 'bill', 'b1'));
+      expect(EventRepository.linkUuid('e1', 'bill', 'b1'), isNot(EventRepository.linkUuid('e1', 'moment', 'b1')));
+      expect(EventRepository.linkUuid('e1', 'bill', 'b1'), isNot(EventRepository.linkUuid('e2', 'bill', 'b1')));
+    });
+  });
+
+  test('服务器同步：一件事和圈进去的账单、时光，另一部手机登录后是同一件事', () async {
+    final backend = FakeSyncBackend();
+    final a = await createTestDevice(backend, 'A');
+    addTearDown(a.dispose);
+    await a.service.login(serverUrl: 'https://ledger.test', username: 'demo', password: 'demo-pass');
+    final ledger = await a.db.select(a.db.ledgers).getSingle();
+    await a.db.into(a.db.bills).insert(BillsCompanion.insert(
+      uuid: 'taxi', ledgerId: ledger.id, type: BillType.expense, amount: 3200,
+      occurredAt: DateTime(2026, 12, 19, 9), createdAt: DateTime(2026, 12, 19), updatedAt: DateTime(2026, 12, 19),
+    ));
+    final noteId = await MomentRepository(a.db).createMoment(
+      ledgerId: ledger.id, occurredAt: DateTime(2026, 12, 19, 15), body: '带团子看了大熊猫',
+    );
+    final note = (await MomentRepository(a.db).getMoment(noteId))!.moment.uuid;
+    final eventsA = EventRepository(a.db);
+    final id = await eventsA.createEvent(ledgerId: ledger.id, name: '周六动物园');
+    await eventsA.attach(id, billUuids: ['taxi'], momentUuids: [note]);
+    await a.service.syncNow();
+    expect(a.service.pendingCount, 0);
+
+    final b = await createTestDevice(backend, 'B');
+    addTearDown(b.dispose);
+    await b.service.login(serverUrl: 'https://ledger.test', username: 'xiaotuan', password: 'tt-pass');
+    final onB = (await EventRepository(b.db).getEvents()).single;
+    expect((onB.event.title, onB.spentCents), ('周六动物园', 3200));
+    expect(onB.moments.single.moment.body, '带团子看了大熊猫');
+    // 时间线上仍然只有那一条时光，事和关联不混进去。
+    expect(await MomentRepository(b.db).getMoments(), hasLength(1));
   });
 
   test('服务器同步：一部手机记的时光和图片，另一部登录后能看到；改和删也跟过去', () async {

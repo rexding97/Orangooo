@@ -227,6 +227,14 @@ class _MomentEditorState extends ConsumerState<MomentEditor> {
           actions: [
             if (widget.moment != null && enabled)
               IconButton(onPressed: _delete, tooltip: '删除这条时光', icon: const Icon(Icons.delete_outline)),
+            // 键盘弹起时底部的保存按钮在屏幕外，右上角这个一直看得到。
+            TextButton(
+              key: const ValueKey('moment-save-top'),
+              onPressed: enabled ? _save : null,
+              style: TextButton.styleFrom(foregroundColor: c.pInk),
+              child: const Text('保存'),
+            ),
+            const SizedBox(width: 4),
           ],
         ),
         body: SafeArea(

@@ -311,6 +311,24 @@ void main() {
     expect(find.text('3 笔 · 支出 ¥37.00'), findsOneWidget);
   });
 
+  testWidgets('键盘弹起挡住底部按钮时，右上角的保存一直点得到', (tester) async {
+    await _pump(tester, width: 390, empty: true);
+    await tester.tap(find.byKey(const ValueKey('nav-time')));
+    await _settle(tester);
+    await tester.tap(find.byKey(const ValueKey('time-write')));
+    await _settle(tester);
+    await tester.enterText(find.byKey(const ValueKey('moment-body')), '键盘还开着');
+    tester.view.viewInsets = const FakeViewPadding(bottom: 900);
+    addTearDown(tester.view.resetViewInsets);
+    await _settle(tester);
+    final top = find.byKey(const ValueKey('moment-save-top'));
+    expect(tester.getCenter(top).dy, lessThan(120));
+    await tester.tap(top);
+    tester.view.resetViewInsets();
+    await _waitFor(tester, find.text('键盘还开着'), gone: top);
+    expect(find.text('这个月还没有记录'), findsNothing);
+  });
+
   testWidgets('写到一半按返回要确认，放弃后什么都没留下', (tester) async {
     await _pump(tester, width: 390, empty: true);
     await tester.tap(find.byKey(const ValueKey('nav-time')));

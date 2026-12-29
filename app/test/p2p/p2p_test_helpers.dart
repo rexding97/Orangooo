@@ -270,7 +270,8 @@ const SessionTimings fastSession = SessionTimings(
   hello: Duration(seconds: 2),
   ack: Duration(seconds: 5),
   blobStall: Duration(seconds: 2),
-  idle: Duration(milliseconds: 250),
+  // 全量检查时两片测试同时跑，CPU 占满后 250 毫秒内图片可能还没到，会话就当作传完了。
+  idle: Duration(milliseconds: 800),
 );
 
 /// 一台测试设备：身份 + 名单 + 数据。

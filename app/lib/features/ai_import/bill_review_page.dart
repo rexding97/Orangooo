@@ -31,6 +31,7 @@ import '../home/widgets/bill_card.dart' show CategoryIconBox;
 import '../image_viewer/fullscreen_image_viewer.dart';
 import '../ledgers/ledger_widgets.dart';
 import '../ledgers/ledger_writable.dart';
+import '../time/moment_editor.dart';
 import 'ai_sent_sheet.dart';
 import 'refund_target_picker_page.dart';
 
@@ -93,6 +94,18 @@ class _BillReviewPageState extends ConsumerState<BillReviewPage> {
   // ---------------------------------------------------------------------------
   // 改
   // ---------------------------------------------------------------------------
+
+  /// 这一条其实不是账单：带着它的图去写一条时光。存好了这笔就不记账，其他几笔照常核对。
+  Future<void> _keepAsMoment(ReviewEntry e) async {
+    final saved = await Navigator.of(context).push<DateTime>(
+      MaterialPageRoute(
+        builder: (_) => MomentEditor(day: DateUtils.dateOnly(DateTime.now()), initialImages: e.imagePaths),
+      ),
+    );
+    if (saved == null || !mounted) return;
+    _setSkip([e], true);
+    showAppSnack(context, '已收进时光，这笔不记账');
+  }
 
   void _setSkip(Iterable<ReviewEntry> list, bool skip) {
     _review.setSkip(list, skip);
@@ -840,7 +853,15 @@ class _BillReviewPageState extends ConsumerState<BillReviewPage> {
           _line(c, Icons.check_circle_rounded, '金额核对过了', c.successInk),
         if (issue == null && !d.amountConfirmed)
           if (d.amountCheck?.notBill case final doubt?)
-            _line(c, Icons.info_outline_rounded, doubt.message, c.warningInk, _skipLink(c, e)),
+            _line(c, Icons.info_outline_rounded, doubt.message, c.warningInk, Row(
+              mainAxisSize: MainAxisSize.min,
+              children: [
+                // 有图才谈得上收进时光；只有文字的草稿没东西可收。
+                if (e.imagePaths.isNotEmpty)
+                  _link(c, 'review-keep-moment-${_id(e)}', '收进时光', () => _keepAsMoment(e)),
+                _skipLink(c, e),
+              ],
+            )),
         ?switch (issue) {
           ReviewIssue.amount => _amountIssue(c, e, order),
           ReviewIssue.category => _categoryIssue(c, e),

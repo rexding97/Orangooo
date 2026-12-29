@@ -16,6 +16,7 @@ import '../data/repositories/attachment_repository.dart';
 import '../data/repositories/bill_repository.dart';
 import '../data/repositories/budget_repository.dart';
 import '../data/repositories/category_repository.dart';
+import '../data/repositories/event_repository.dart';
 import '../data/repositories/item_repository.dart';
 import '../data/repositories/ledger_repository.dart';
 import '../data/repositories/models.dart';
@@ -73,7 +74,12 @@ const Map<String, String> configHow = {
   'moments': '时光记录（不是花钱的事：去了哪、做了什么、心情）。账本成员都能看到。'
       '{"do":"moment.add","date":"2026-12-20","title":"","body":"带团子去公园","mood":""}，date 不写就是今天，title、body、mood 至少写一样，mood 只用 开心、平静、期待、疲惫、低落 或留空；'
       '{"do":"moment.update","moment_id":1,"body":"…"} 只写要改的字段，可改 date、title、body、mood；'
-      '{"do":"moment.delete","moment_id":1}。照片要用户自己在时光里添加',
+      '{"do":"moment.delete","moment_id":1}。照片要用户自己在时光里添加。'
+      '收藏（想去的地方、想买的东西、有用的办法）也用 moment.add，多写 "kind":"collect"，title 写它是什么；已有的收藏在 collected 里，改和删同样用 moment_id。'
+      '一件事是把几笔账单和几条时光圈在一起（一次出游、一次搬家），明细各自保留，现有的在 events 里：'
+      '{"do":"event.add","name":"周六动物园"}；{"do":"event.rename","event":"周六动物园","name":"…"}；'
+      '{"do":"event.attach","event":"周六动物园","bill_ids":[12,13],"moment_ids":[4]} 圈进去，bill_ids 用查账得到的账单 id，两样至少写一样；'
+      '移出用 event.detach，写法相同；{"do":"event.delete","event":"…"} 只拆掉这件事，账单和时光都留着',
   'private_words': '遮挡词是用户不想让 AI 看到的人名、小区名，这里只告诉你有几个：{"do":"word.add","word":"…"}、{"do":"word.remove","word":"…"}。对话里的〔隐私1〕就是已经遮住的词，要去掉它就原样写进 word。要看有哪些，打开「AI 习惯」',
 };
 
@@ -328,6 +334,27 @@ extension AgentConfigActions on AgentActionExecutor {
                 if (m.images.isNotEmpty) 'photos': m.images.length,
               },
           ],
+        if (about.contains('moments'))
+          'collected': [
+            for (final m in await MomentRepository(db).getMoments(limit: 30, kind: MomentRepository.collect))
+              {
+                'moment_id': m.moment.id,
+                'date': occurrenceDateKey(m.moment.occurredAt),
+                if (m.moment.title.isNotEmpty) 'title': m.moment.title,
+                if (m.moment.body.isNotEmpty) 'body': m.moment.body,
+                if (m.images.isNotEmpty) 'photos': m.images.length,
+              },
+          ],
+        if (about.contains('moments'))
+          'events': [
+            for (final e in await EventRepository(db).getEvents())
+              {
+                'name': e.event.title,
+                'spent_cents': e.spentCents,
+                'bill_ids': [for (final b in e.bills) b.bill.id],
+                'moment_ids': [for (final m in e.moments) m.moment.id],
+              },
+          ],
         'how': [for (final a in about) ?configHow[a]],
       },
     );
@@ -370,6 +397,7 @@ extension AgentConfigActions on AgentActionExecutor {
     }
     if (changes.any((c) => '${c['do']}'.startsWith('word.'))) types.add('遮挡词');
     if (changes.any((c) => '${c['do']}'.startsWith('moment.'))) types.add('时光');
+    if (changes.any((c) => '${c['do']}'.startsWith('event.'))) types.add('一件事');
     final label = types.length == 1
         ? types.first
         : '${types.sublist(0, types.length - 1).join('、')}和${types.last}';

@@ -151,12 +151,12 @@ void main() {
       await moment('前年的今天', DateTime(2024, 12, 30, 21));
       await moment('去年的昨天', DateTime(2025, 12, 29, 23));
       await moment('今年的今天', DateTime(2026, 12, 30, 8));
-      final found = await repo.onThisDay(DateTime(2026, 12, 30, 15));
+      final found = await repo.getOnThisDay(DateTime(2026, 12, 30, 15));
       expect([for (final m in found) m.moment.body], ['去年的今天', '前年的今天']);
       // 平年没有 2 月 29 日，不拿 3 月 1 日充数。
       await moment('闰日', DateTime(2024, 2, 29));
       await moment('三月一日', DateTime(2025, 3, 1));
-      expect([for (final m in await repo.onThisDay(DateTime(2028, 2, 29))) m.moment.body], ['闰日']);
+      expect([for (final m in await repo.getOnThisDay(DateTime(2028, 2, 29))) m.moment.body], ['闰日']);
     });
 
     test('把账单和时光圈成一件事：明细各自保留，合计只算圈进来的支出', () async {

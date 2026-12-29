@@ -24,6 +24,8 @@ class PaperPage extends StatelessWidget {
   Widget build(BuildContext context) {
     final c = context.colors;
     return Stack(
+      // 外面给多宽就占多宽，否则内容窄的时候上面这张纸会比垫着的那张小一截。
+      fit: StackFit.passthrough,
       children: [
         // 底下垫着的另一张纸，露出一点边。
         Positioned.fill(

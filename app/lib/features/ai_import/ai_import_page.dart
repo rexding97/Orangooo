@@ -503,7 +503,7 @@ class _AiImportPageState extends ConsumerState<AiImportPage> {
   Future<void> _keepAsMoment() async {
     final job = _job;
     if (job == null) return;
-    final saved = await Navigator.of(context).push<DateTime>(
+    final saved = await Navigator.of(context).push<MomentSaved>(
       MaterialPageRoute(
         builder: (_) => MomentEditor(day: DateUtils.dateOnly(DateTime.now()), initialImages: job.imagePaths),
       ),

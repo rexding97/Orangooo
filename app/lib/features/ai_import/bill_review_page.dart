@@ -22,6 +22,7 @@ import '../../data/database/app_database.dart';
 import '../../data/database/tables.dart';
 import '../../data/providers.dart';
 import '../../data/repositories/models.dart';
+import '../../data/repositories/moment_repository.dart';
 import '../add_bill/add_bill_page.dart';
 import '../add_bill/widgets/ai_remember_row.dart';
 import '../add_bill/widgets/amount_review_card.dart';
@@ -97,14 +98,14 @@ class _BillReviewPageState extends ConsumerState<BillReviewPage> {
 
   /// 这一条其实不是账单：带着它的图去写一条时光。存好了这笔就不记账，其他几笔照常核对。
   Future<void> _keepAsMoment(ReviewEntry e) async {
-    final saved = await Navigator.of(context).push<DateTime>(
+    final saved = await Navigator.of(context).push<MomentSaved>(
       MaterialPageRoute(
         builder: (_) => MomentEditor(day: DateUtils.dateOnly(DateTime.now()), initialImages: e.imagePaths),
       ),
     );
     if (saved == null || !mounted) return;
     _setSkip([e], true);
-    showAppSnack(context, '已收进时光，这笔不记账');
+    showAppSnack(context, saved.kind == MomentRepository.collect ? '已放进收藏，这笔不记账' : '已收进时光，这笔不记账');
   }
 
   void _setSkip(Iterable<ReviewEntry> list, bool skip) {

@@ -140,7 +140,7 @@ class _MomentSearchPageState extends ConsumerState<MomentSearchPage> {
                                   showDate: true,
                                   onTap: !writable
                                       ? null
-                                      : () => Navigator.of(context).push(MaterialPageRoute<DateTime>(
+                                      : () => Navigator.of(context).push(MaterialPageRoute<MomentSaved>(
                                           builder: (_) => MomentEditor(
                                             day: list[i].moment.occurredAt, moment: list[i],
                                           ),

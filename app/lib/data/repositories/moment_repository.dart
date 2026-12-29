@@ -106,7 +106,7 @@ class MomentRepository {
       watchWithTableUpdates(db, () => getMoments(kind: collect));
 
   /// 往年的今天写过的时光，近的在前。
-  Future<List<MomentWithImages>> onThisDay(DateTime today, {int years = 10}) async {
+  Future<List<MomentWithImages>> getOnThisDay(DateTime today, {int years = 10}) async {
     final found = <MomentWithImages>[];
     for (var back = 1; back <= years; back++) {
       // 2 月 29 日在平年没有对应的日子，这一年就跳过。

@@ -19,11 +19,18 @@ final momentRepositoryProvider = Provider<MomentRepository>(
   (ref) => MomentRepository(ref.watch(appDatabaseProvider)),
 );
 
-/// 写一条时光：文字、照片、心情至少一样。存进当前账本，账本成员都能看到。
-///
-/// 保存成功返回它落在哪一天，时光页据此跳到对应月份。
+/// 存好的一条落在哪一天、放进了时光还是收藏，时光页据此翻到对应的地方。
+typedef MomentSaved = ({DateTime day, String kind});
+
+/// 写一条时光或收一条收藏：文字、照片、心情至少一样。存进当前账本，账本成员都能看到。
 class MomentEditor extends ConsumerStatefulWidget {
-  const MomentEditor({super.key, required this.day, this.moment, this.initialImages = const []});
+  const MomentEditor({
+    super.key, required this.day, this.moment, this.initialImages = const [],
+    this.kind = MomentRepository.note,
+  });
+
+  /// 新写时先选中时光还是收藏，页面上还能换。改已有的不能换。
+  final String kind;
 
   /// 新写时默认记在这一天。
   final DateTime day;
@@ -43,6 +50,9 @@ class _MomentEditorState extends ConsumerState<MomentEditor> {
   late final _title = TextEditingController(text: widget.moment?.moment.title);
   late final _body = TextEditingController(text: widget.moment?.moment.body);
   late String _mood = widget.moment?.moment.mood ?? '';
+  late String _kind = widget.moment?.moment.kind ?? widget.kind;
+
+  bool get _collecting => _kind == MomentRepository.collect;
   late final _photos = [
     for (final image in widget.moment?.images ?? const []) DraftImage.existing(image),
     for (final path in widget.initialImages.take(MomentRepository.maxImages)) DraftImage.picked(path),
@@ -168,7 +178,8 @@ class _MomentEditorState extends ConsumerState<MomentEditor> {
               occurredAt: _occurredAt,
               title: _title.text,
               body: _body.text,
-              mood: _mood,
+              mood: _collecting ? '' : _mood,
+              kind: _kind,
               images: imported,
             );
             return;
@@ -195,7 +206,7 @@ class _MomentEditorState extends ConsumerState<MomentEditor> {
         });
       }
       if (!mounted) return;
-      Navigator.pop(context, _day);
+      Navigator.pop<MomentSaved>(context, (day: _day, kind: _kind));
     } catch (error) {
       if (!mounted) return;
       setState(() {
@@ -216,7 +227,7 @@ class _MomentEditorState extends ConsumerState<MomentEditor> {
         ? '账本已切换，请返回时光重新打开。'
         : ref.watch(ledgerReadOnlyReasonProvider);
     final enabled = !_saving && !_picking && reason == null;
-    return PopScope<DateTime>(
+    return PopScope<MomentSaved>(
       canPop: false,
       onPopInvokedWithResult: (didPop, _) {
         if (!didPop) _close();
@@ -226,7 +237,7 @@ class _MomentEditorState extends ConsumerState<MomentEditor> {
         appBar: AppBar(
           backgroundColor: c.bg,
           leading: BackButton(onPressed: _close),
-          title: Text(widget.moment == null ? '写一篇' : '修改时光'),
+          title: Text(widget.moment == null ? (_collecting ? '收一条' : '写一篇') : (_collecting ? '修改收藏' : '修改时光')),
           actions: [
             if (widget.moment != null && enabled)
               IconButton(onPressed: _delete, tooltip: '删除这条时光', icon: const Icon(Icons.delete_outline)),
@@ -245,6 +256,28 @@ class _MomentEditorState extends ConsumerState<MomentEditor> {
             keyboardDismissBehavior: ScrollViewKeyboardDismissBehavior.onDrag,
             padding: const EdgeInsets.fromLTRB(16, 8, 16, 24),
             children: [
+              if (widget.moment == null)
+                Padding(
+                  padding: const EdgeInsets.only(bottom: 16),
+                  child: Row(
+                    children: [
+                      for (final (kind, label) in const [
+                        (MomentRepository.note, '写进时光'),
+                        (MomentRepository.collect, '放进收藏'),
+                      ])
+                        Padding(
+                          padding: const EdgeInsets.only(right: 8),
+                          child: ChoiceChip(
+                            key: ValueKey('moment-kind-$kind'),
+                            label: Text(label),
+                            selected: _kind == kind,
+                            selectedColor: c.pTint2,
+                            onSelected: !enabled ? null : (_) => setState(() => _kind = kind),
+                          ),
+                        ),
+                    ],
+                  ),
+                ),
               // 整页就是一张方格纸，标题和正文直接写在纸上。
               Stack(
                 clipBehavior: Clip.none,
@@ -288,7 +321,7 @@ class _MomentEditorState extends ConsumerState<MomentEditor> {
                           maxLength: 40,
                           style: TextStyle(color: c.text, fontSize: 19, fontWeight: FontWeight.w900),
                           decoration: InputDecoration(
-                            hintText: '标题（可以不写）',
+                            hintText: _collecting ? '这是什么（比如：成都三日攻略）' : '标题（可以不写）',
                             hintStyle: TextStyle(color: c.text2.withValues(alpha: 0.55), fontWeight: FontWeight.w700),
                             counterText: '',
                             border: InputBorder.none,
@@ -305,7 +338,7 @@ class _MomentEditorState extends ConsumerState<MomentEditor> {
                           maxLength: MomentRepository.maxBody,
                           style: TextStyle(color: c.text, fontSize: 15.5, height: 1.7),
                           decoration: InputDecoration(
-                            hintText: '这一天，有什么想留下的？',
+                            hintText: _collecting ? '记下要点、出处或者当时的想法' : '这一天，有什么想留下的？',
                             hintStyle: TextStyle(color: c.text2.withValues(alpha: 0.55)),
                             border: InputBorder.none,
                             contentPadding: const EdgeInsets.only(top: 10),
@@ -352,6 +385,7 @@ class _MomentEditorState extends ConsumerState<MomentEditor> {
                             child: Text('第一张会贴在最上面，长按可以调整顺序。',
                                 style: TextStyle(color: c.text2, fontSize: 12)),
                           ),
+                        if (!_collecting) ...[
                         const SizedBox(height: 14),
                         DashedRule(color: c.pLine),
                         const SizedBox(height: 12),
@@ -378,6 +412,7 @@ class _MomentEditorState extends ConsumerState<MomentEditor> {
                               ),
                           ],
                         ),
+                        ],
                       ],
                     ),
                   ),

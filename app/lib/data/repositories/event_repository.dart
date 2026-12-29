@@ -88,6 +88,22 @@ class EventRepository {
     await _touch(event, MomentsCompanion(deletedAt: Value(now)), now: now);
   });
 
+  /// 撤销「拆掉」：这件事和当时还在的那几条关联一起回来。
+  Future<void> restoreEvent(int id, Iterable<String> linkUuids) => db.transaction(() async {
+    final now = DateTime.now();
+    final rows = await (db.select(db.moments)
+          ..where((m) => m.id.equals(id) | m.uuid.isIn(linkUuids.toList())))
+        .get();
+    for (final row in rows) {
+      if (row.deletedAt != null) await _touch(row, const MomentsCompanion(deletedAt: Value(null)), now: now);
+    }
+  });
+
+  /// 这件事现在有哪些关联（关联的编号、对方是哪笔账单或哪条时光）。
+  Future<List<({String uuid, String? bill, String? moment})>> getLinks(int id) async => [
+    for (final l in await _links((await _event(id)).uuid)) (uuid: l.row.uuid, bill: l.bill, moment: l.moment),
+  ];
+
   /// 把账单、时光圈进这件事。已经在里面的不重复加。
   Future<void> attach(int id, {Iterable<String> billUuids = const [], Iterable<String> momentUuids = const []}) =>
       db.transaction(() async {

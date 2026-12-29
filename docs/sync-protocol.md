@@ -172,7 +172,12 @@
 
 ### 3.12 v15：时光记录 `moments`
 
-- 新表 `moments`（服务端白名单已加入）：`ledger_uuid`、`member_uuid`（谁记的，可为 null）、`occurred_at`、`kind`（目前只有 `note`，不认识的值按 `note` 处理）、`title`、`body`、`mood`、`source`、`extra_json`（JSON 对象的文本，默认 `{}`）。文本字段缺省为空串。
+- 新表 `moments`（服务端白名单已加入）：`ledger_uuid`、`member_uuid`（谁记的，可为 null）、`occurred_at`、`kind`（见下一条）、`title`、`body`、`mood`、`source`、`extra_json`（JSON 对象的文本，默认 `{}`）。文本字段缺省为空串。
+- `kind` 区分同一张表里的四类记录，客户端只显示认识的类型，不认识的不显示：
+  - `note`：时间线上的一条时光。
+  - `collect`：一条收藏，字段含义相同，不出现在时间线里。
+  - `event`：一件事，`title` 是名字。
+  - `link`：「某笔账单或某条时光属于某件事」的一条关联，`extra_json` 为 `{"event": 事的 uuid, "bill": 账单 uuid}` 或 `{"event": …, "moment": 时光 uuid}`，其余文本字段为空。它的 uuid 是 `UUIDv5(0b1f6f0e-6f0f-5e86-9d5a-6f2a3d0c7e11, "<事的 uuid>|bill 或 moment|<对方 uuid>")`，两台设备各自建立同一条关联会合并成一条；移出是软删除，再圈回来是把同一条恢复。指向的账单或时光已删除时，客户端读取时跳过。
 - `attachments.data.owner_type` 新增 `moment`，`owner_uuid` 填时光记录的 uuid。客户端应用顺序里 `moments` 排在 `attachments` 之前。
 - 删除时光记录时，挂在它上面的图片一起软删除。账单和账单图片不受影响。
 - 新旧版本混用：

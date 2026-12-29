@@ -331,29 +331,103 @@ void main() {
     expect(find.text('这个月还没有记录'), findsNothing);
   });
 
-  testWidgets('时光有三个页签：一件事和收藏先占位并写明还在做，切回时间线内容还在', (tester) async {
+  testWidgets('收藏页签：收一条，出现在收藏里而不在时间线上，点开能改', (tester) async {
     await _pump(tester, width: 390, demoTime: demoTime);
     await tester.tap(find.byKey(const ValueKey('nav-time')));
     await _waitFor(tester, find.text('当天小票'));
-    for (final (tab, name) in [('events', '一件事'), ('saved', '收藏')]) {
-      await tester.tap(find.byKey(ValueKey('time-tab-$tab')));
-      await _settle(tester);
-      expect(find.text('还在做'), findsOneWidget, reason: name);
-      // 样子只是示意，不能让人以为是自己的数据。
-      expect(find.text('示例'), findsOneWidget, reason: name);
-      expect(find.text('当天小票'), findsNothing);
-      expect(tester.takeException(), isNull);
-    }
-    await tester.tap(find.byKey(const ValueKey('time-tab-timeline')));
-    await _settle(tester);
-    expect(find.text('当天小票'), findsWidgets);
-    // 在别的页签写完一条，回到时间线能看到它。
     await tester.tap(find.byKey(const ValueKey('time-tab-saved')));
     await _settle(tester);
+    expect(find.text('这里还没有收藏'), findsOneWidget);
+    await tester.tap(find.byKey(const ValueKey('collect-add')));
+    await _settle(tester);
+    expect(find.text('收一条'), findsOneWidget);
+    // 收藏不用选心情。
+    expect(find.text('贴一张心情'), findsNothing);
+    await tester.enterText(find.byKey(const ValueKey('moment-title')), '成都三日攻略');
+    await _writeMoment(tester, '宽窄巷子早上去，人少');
+    expect(find.text('成都三日攻略'), findsOneWidget);
+    expect(find.text('这里还没有收藏'), findsNothing);
+    await tester.tap(find.byKey(const ValueKey('time-tab-timeline')));
+    await _settle(tester);
+    expect(find.text('成都三日攻略'), findsNothing);
+    expect(find.text('当天小票'), findsWidgets);
+    // 在时间线页签点「写一篇」时选放进收藏，存好后翻到收藏页签。
     await tester.tap(find.byKey(const ValueKey('time-write')));
     await _settle(tester);
-    await _writeMoment(tester, '从收藏页签写的');
-    expect(find.byTooltip('上个月'), findsOneWidget);
+    await tester.tap(find.byKey(const ValueKey('moment-kind-collect')));
+    await _settle(tester);
+    await _writeMoment(tester, '想买的空气炸锅');
+    expect(find.text('成都三日攻略'), findsOneWidget);
+    await tester.tap(find.text('想买的空气炸锅'));
+    await _settle(tester);
+    expect(find.text('修改收藏'), findsOneWidget);
+  });
+
+  testWidgets('一件事：新建、圈进账单和时光、看合计、移出、拆掉，账单和时光都还在', (tester) async {
+    final container = await _pump(tester, width: 390, demoTime: demoTime);
+    final db = container.read(appDatabaseProvider);
+    await tester.runAsync(() async {
+      final ledger = await LedgerRepository(db).getDefaultLedger();
+      await MomentRepository(db).createMoment(ledgerId: ledger.id, occurredAt: demoTime, body: '下班后一起散步');
+    });
+    await tester.tap(find.byKey(const ValueKey('nav-time')));
+    await _waitFor(tester, find.text('当天小票'));
+    await tester.tap(find.byKey(const ValueKey('time-tab-events')));
+    await _settle(tester);
+    expect(find.text('还没有圈起来的事'), findsOneWidget);
+    await tester.tap(find.byKey(const ValueKey('event-add')));
+    await _settle(tester);
+    await tester.enterText(find.byKey(const ValueKey('event-name')), '周二的小日子');
+    await tester.tap(find.byKey(const ValueKey('event-name-ok')));
+    await _waitFor(tester, find.text('还没圈东西进来'));
+
+    await tester.tap(find.byKey(const ValueKey('event-pick')));
+    await _waitFor(tester, find.text('下班后一起散步'));
+    // 当天三笔账单（奶茶净额 13、正餐 22、交通 2）和一条时光：圈两笔账单和那条时光。
+    for (final text in ['下班后一起散步', '¥13.00', '¥22.00']) {
+      final row = find.ancestor(of: find.text(text), matching: find.byType(Row)).first;
+      await tester.tap(find.descendant(of: row, matching: find.byType(Checkbox)));
+      await tester.pump();
+    }
+    expect(find.text('圈进 3 条'), findsOneWidget);
+    await tester.tap(find.byKey(const ValueKey('event-pick-ok')));
+    await _waitFor(tester, find.text('一共花了'));
+    expect(find.text('¥35.00'), findsOneWidget);
+    expect(find.textContaining('2 笔账单 · 1 条时光'), findsOneWidget);
+
+    // 移出一笔，合计跟着变；原账单还在。
+    await tester.tap(find.text('移出').first);
+    await _waitFor(tester, find.textContaining('1 笔账单 · 1 条时光'));
+    final billsBefore = (await tester.runAsync(() => db.select(db.bills).get()))!.where((b) => b.deletedAt == null).length;
+
+    await tester.tap(find.byKey(const ValueKey('event-menu')));
+    await _settle(tester);
+    await tester.tap(find.text('拆掉这件事'));
+    await _settle(tester);
+    await tester.tap(find.byKey(const ValueKey('event-delete-ok')));
+    await _waitFor(tester, find.text('还没有圈起来的事'));
+    final billsAfter = (await tester.runAsync(() => db.select(db.bills).get()))!.where((b) => b.deletedAt == null).length;
+    expect(billsAfter, billsBefore);
+    await tester.tap(find.byKey(const ValueKey('time-tab-timeline')));
+    await _waitFor(tester, find.text('下班后一起散步'));
+  });
+
+  testWidgets('往年今日：去年的今天写过，时间线顶上有一条，点了翻到那个月', (tester) async {
+    final container = await _pump(tester, width: 390, empty: true);
+    final today = DateTime.now();
+    final lastYear = DateTime(today.year - 1, today.month, today.day, 20);
+    // 2 月 29 日这一天跑的话去年没有同一天，这条用例不成立。
+    if (lastYear.month != today.month) return;
+    await tester.runAsync(() async {
+      final db = container.read(appDatabaseProvider);
+      final ledger = await LedgerRepository(db).getDefaultLedger();
+      await MomentRepository(db).createMoment(ledgerId: ledger.id, occurredAt: lastYear, title: '西湖边的晚风');
+    });
+    await tester.tap(find.byKey(const ValueKey('nav-time')));
+    await _waitFor(tester, find.text('去年今日 · 西湖边的晚风'));
+    await tester.tap(find.byKey(const ValueKey('time-on-this-day')));
+    await _waitFor(tester, find.text('${lastYear.year}年${lastYear.month}月'));
+    expect(find.text('西湖边的晚风'), findsOneWidget);
   });
 
   testWidgets('搜索时光：按标题和正文找，找不到会说明，账单不在这里搜', (tester) async {

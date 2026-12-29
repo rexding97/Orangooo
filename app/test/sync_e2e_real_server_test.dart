@@ -75,6 +75,9 @@ void main() {
   test('本地交接演练：旧端离线退款和新图，目标登录后只恢复原账本', () => _restoreRoundTrip(handoff: true),
       skip: Platform.environment['LEDGER_HANDOFF_E2E'] != '1' ? '设置 LEDGER_HANDOFF_E2E=1 运行本机演练' : null,
       timeout: const Timeout(Duration(minutes: 3)));
+  test('本地交接演练：旧端是 v0.6.7 及更早升上来的，没记过服务器代号', () => _restoreRoundTrip(handoff: true, noEpoch: true),
+      skip: Platform.environment['LEDGER_HANDOFF_E2E'] != '1' ? '设置 LEDGER_HANDOFF_E2E=1 运行本机演练' : null,
+      timeout: const Timeout(Duration(minutes: 2)));
   test('本地恢复演练：带图备份回退后两台旧客户端重连、补传退款和账单', _restoreRoundTrip,
       skip: Platform.environment['LEDGER_RESTORE_E2E'] != '1' ? '设置 LEDGER_RESTORE_E2E=1 运行本机演练' : null,
       timeout: const Timeout(Duration(minutes: 3)));
@@ -148,7 +151,7 @@ void main() {
 }
 
 /// 只使用本次构建的临时服务和回环地址，不读取真实联调地址或用户数据目录。
-Future<void> _restoreRoundTrip({bool handoff = false}) async {
+Future<void> _restoreRoundTrip({bool handoff = false, bool noEpoch = false}) async {
   final dir = await Directory.systemTemp.createTemp('ledger_restore_');
   addTearDown(() => dir.delete(recursive: true));
   final binary = '${dir.path}/ledgerd';
@@ -229,6 +232,7 @@ Future<void> _restoreRoundTrip({bool handoff = false}) async {
     await _edit(b, (await activeBills(b)).firstWhere((x) => x.merchant == '两边都改'), 222, '对端改');
     await RefundRepository(a.db).addRefund(billId: id, amountCents: 234, occurredAt: DateTime(2026, 12, 25));
     await addTestBill(a, merchant: '离线车票', amountCents: 567, attachmentCount: 1, memberId: await myMemberId(a));
+    if (noEpoch) await a.service.syncEngine.metaDelete('server_epoch');
     final work = Directory('${dir.path}/handoff');
     final summary = await HandoffSnapshot.export(a.db, a.store, work);
     expect(summary['pending'], greaterThan(0));

@@ -152,6 +152,59 @@ void main() {
     expect(service.handoffPending, isTrue);
   });
 
+  test('v0.6.7 及更早的版本没记服务器代号：从头核对一遍后接回，待发修改不丢', () async {
+    await addTestBill(phone, merchant: '早餐', amountCents: 500, attachmentCount: 0);
+    final mine = (await SyncEngine(db: phone.db, mediaStore: phone.store, handoffDeviceId: 'old').pendingRecords())
+        .firstWhere((r) => r.table == 'bills' && !r.isDeleted);
+    // 进度之前、本机却没有的一笔：进度不可信时也要能补回来。
+    backend.records['earlier'] = FakeStoredRecord(
+      SyncRecord(
+        table: 'bills', uuid: 'earlier', rev: 1, updatedAt: mine.updatedAt, deviceId: 'spouse',
+        data: {...mine.data, 'merchant': '晚饭'},
+      ),
+      4,
+    );
+    backend.records['member-demo'] = FakeStoredRecord(backend.records['member-demo']!.record, 5);
+    await service.engine.metaDelete('server_epoch');
+
+    // 中途断网：代号已经记下，重试仍然从头核对。
+    backend.afterPush = () => throw const SyncOfflineException();
+    await expectLater(service.resumeHandoff(), throwsA(isA<SyncException>()));
+    expect(service.handoffPending, isTrue);
+    expect(await service.engine.pendingCount(), greaterThan(0));
+    backend.afterPush = null;
+    await service.stop();
+    service = open();
+
+    expect(await service.resumeHandoff(), 0);
+    expect(service.handoffPending, isFalse);
+    expect(await service.engine.metaGet('server_epoch'), backend.epoch);
+    expect(await service.engine.pendingCount(), 0);
+    expect(backend.records['gone']!.record.isDeleted, isTrue);
+    expect(backend.records[mine.uuid]!.record.deviceId, 'old');
+    final bills = await phone.db.select(phone.db.bills).get();
+    expect({for (final b in bills) b.merchant}, {'早餐', '晚饭'});
+  });
+
+  test('没记代号、服务器进度又比本机少：仍要先问用户', () async {
+    await service.engine.metaDelete('server_epoch');
+    backend.seq = 4;
+    backend.records['member-demo'] = FakeStoredRecord(backend.records['member-demo']!.record, 4);
+    await expectLater(service.resumeHandoff(), throwsA(isA<HandoffRestoredException>()));
+    expect(backend.pushCalls, 0);
+    expect(await service.engine.pendingCount(), 1);
+    await service.resumeHandoff(acceptRestored: true);
+    expect(service.handoffPending, isFalse);
+  });
+
+  test('进度正好被清回起点就交接：当作从头开始', () async {
+    backend.records['member-demo'] = FakeStoredRecord(backend.records['member-demo']!.record, 5);
+    await service.engine.metaDelete('since_seq');
+    await service.resumeHandoff();
+    expect(service.handoffPending, isFalse);
+    expect(service.since, backend.seq);
+  });
+
   test('旧墓碑已送达但回执丢失，重启后以原版本重试，只产生一个序号', () async {
     backend.afterPush = () => throw const SyncOfflineException();
     await expectLater(service.resumeHandoff(), throwsA(isA<SyncException>()));

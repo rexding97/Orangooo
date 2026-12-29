@@ -134,6 +134,10 @@ class _P2pSettingsPageState extends ConsumerState<P2pSettingsPage> {
       if (!ok || !mounted) return;
     }
     await _update(keepAlive: on);
+    if (!on || !mounted) return;
+    // 没有通知权限也能同步，只是看不到状态；打开时顺便请系统问一次。
+    final node = ref.read(p2pNodeServiceProvider);
+    if (node.settings.keepAlive && !node.notificationAllowed) await _request(node.requestNotification);
   }
 
   Future<void> _request(Future<void> Function() action) async {

@@ -1108,16 +1108,7 @@ class _AddBillPageState extends ConsumerState<AddBillPage> {
       }
     }
     // 没有显式选择时，用「AI 助手 / 设置」里配置的默认账户。
-    final defaultId = ref.read(sharedPreferencesProvider).getInt(AgentActionExecutor.defaultAccountKey);
-    if (defaultId != null) {
-      for (final a in allAccounts) {
-        if (!a.archived && a.id == defaultId) return a;
-      }
-    }
-    for (final a in allAccounts) {
-      if (!a.archived) return a;
-    }
-    return null;
+    return AgentActionExecutor.defaultAccountOf(ref.read(sharedPreferencesProvider), allAccounts);
   }
 
   Future<void> _pickAccount() async {

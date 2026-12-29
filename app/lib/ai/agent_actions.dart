@@ -201,6 +201,13 @@ class AgentActionExecutor {
   static const maxBatchBills = 1000;
   static const defaultAccountKey = 'default_account_id_v1';
 
+  /// 没说用哪个账户时记到哪：设过默认的用它，没设过用第一个。
+  static Account? defaultAccountOf(SharedPreferences prefs, List<Account> accounts) {
+    final active = accounts.where((a) => !a.archived);
+    final id = prefs.getInt(defaultAccountKey);
+    return active.where((a) => a.id == id).firstOrNull ?? active.firstOrNull;
+  }
+
   /// 只写本账本数据库的动作，可以和操作日志放进同一个事务。
   /// 会写文件或本机设置、联网、切账本的不能放进来（会卡死，或者回滚不掉）；没列出的都按这类处理。
   static const _atomic = {

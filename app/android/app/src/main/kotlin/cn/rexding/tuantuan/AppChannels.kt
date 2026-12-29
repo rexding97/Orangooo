@@ -14,6 +14,7 @@ import android.provider.OpenableColumns
 import android.provider.Settings
 import cn.rexding.tuantuan.ocr.LocalOcr
 import io.flutter.plugin.common.BinaryMessenger
+import io.flutter.plugin.common.MethodCall
 import io.flutter.plugin.common.MethodChannel
 import java.io.File
 
@@ -151,11 +152,25 @@ class AppChannels(private val app: Application, messenger: BinaryMessenger) {
                 "isCaptureSubmitted" ->
                     result.success(AutoBillAccessibilityService.isCaptureSubmitted())
                 "reportCapture" -> {
-                    val next = CaptureJob.State.of(call.argument<String>("state"))?.let {
-                        CaptureJob(it, call.argument<String>("title").orEmpty(), call.argument<String>("ticket").orEmpty())
-                    }
+                    val title = call.argument<String>("title").orEmpty()
+                    val ticket = call.argument<String>("ticket").orEmpty()
+                    val next = CaptureJob.State.of(call.argument<String>("state"))?.let { CaptureJob(it, title, ticket, brief = briefOf(call)) }
                     if (next?.state == CaptureJob.State.ATTENTION) AutoBillAccessibilityService.releaseSubmitted()
                     AutoBillAccessibilityService.instance?.onJobReport(next)
+                    result.success(null)
+                }
+                "takeConfirmCapture" -> result.success(AutoBillAccessibilityService.takeConfirmTicket())
+                "answerConfirm" -> {
+                    val ticket = call.argument<String>("ticket").orEmpty()
+                    val title = call.argument<String>("title").orEmpty()
+                    val service = AutoBillAccessibilityService.instance
+                    if (call.argument<Boolean>("saved") == true) {
+                        service?.onConfirmed(ticket, title)
+                    } else {
+                        val brief = briefOf(call)
+                        val state = if (brief == null) CaptureJob.State.ATTENTION else CaptureJob.State.READY
+                        service?.onNotConfirmed(CaptureJob(state, title, ticket, brief = brief))
+                    }
                     result.success(null)
                 }
                 "takeOpenCapture" -> result.success(AutoBillAccessibilityService.takeOpenTicket())
@@ -390,6 +405,15 @@ class AppChannels(private val app: Application, messenger: BinaryMessenger) {
     /** 引擎刚启动时 Dart 还收不到，它启动完会自己来问一次。 */
     fun notifyCaptureSubmitted() {
         channel.invokeMethod("onCaptureSubmitted", null)
+    }
+
+    private fun briefOf(call: MethodCall) = call.argument<List<String>>("lines")?.let {
+        CaptureJob.Brief(it, call.argument<String>("hint").orEmpty(), call.argument<Boolean>("confirm") == true)
+    }
+
+    /** 用户在悬浮卡片上点了「记下」。 */
+    fun notifyCaptureConfirmed() {
+        channel.invokeMethod("onCaptureConfirmed", null)
     }
 
     /** 返回 true 表示这个结果由这里处理。 */

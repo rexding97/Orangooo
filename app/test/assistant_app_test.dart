@@ -169,7 +169,7 @@ void main() {
     db = AppDatabase(NativeDatabase.memory(), deviceId: 'app');
     await seedIfNeeded(db, now: DateTime(2026, 12, 1));
     final dir = await Directory.systemTemp.createTemp('chengtuan_assistant_app_');
-    capture = _Capture();
+    capture = _Capture()..allowed = true;
     node = _Node();
     backend = FakeBackend(LedgerMode.p2p, status: const SyncStatus(phase: SyncPhase.idle, pendingCount: 2));
     p2p = FakeP2pLedger(
@@ -225,6 +225,8 @@ void main() {
     final app = container.read(_appProvider);
     for (final s in assistantSettings) {
       if (const ['cloud_backup', 'ai_channel', 'device_name'].contains(s.key)) continue;
+      // 系统截图后问我要先有截屏记账。
+      capture.enabled = s.key == 'capture_system_shots';
       final old = (await app.value(s))!;
       final Object next = app.optionsOf(s)?.firstWhere((c) => c != old) ?? !(old as bool);
       final prep = await prepare({s.key: next});
@@ -279,7 +281,6 @@ void main() {
     expect(prep.direct, isFalse);
     expect(prep.preview, contains('悬浮球'));
     final done = await executor.execute(prep);
-    expect(done.cardSummary, contains('无障碍权限'));
     await container.read(themeControllerProvider.notifier).setTheme('peach-oolong');
     final text = await executor.undo(done.undo);
     expect(text, contains('后来又改过'));
@@ -628,11 +629,28 @@ void main() {
   });
 
   test('系统截图后问我：没给够相册权限时说清楚', () async {
-    capture.grants = PhotoAccess.some;
+    capture
+      ..grants = PhotoAccess.some
+      ..enabled = true;
     final prep = await prepare({'capture_system_shots': true});
     expect(prep.direct, isFalse);
     await expectLater(executor.execute(prep), fails('始终允许全部'));
     expect(capture.shots.on, isFalse);
+  });
+
+  test('无障碍没开、截屏记账没开时，和设置页一样打不开；关掉不受影响', () async {
+    capture.allowed = false;
+    await expectLater(executor.execute(await prepare({'capture_enabled': true})), fails('去开启'));
+    await expectLater(executor.execute(await prepare({'capture_system_shots': true})), fails('去开启'));
+    expect((capture.enabled, capture.shots.on), (false, false));
+    capture.allowed = true;
+    await expectLater(executor.execute(await prepare({'capture_system_shots': true})), fails('要先打开「截屏记账」'));
+    expect(capture.shots.on, isFalse);
+    capture
+      ..enabled = true
+      ..allowed = false;
+    await executor.execute(await prepare({'capture_enabled': false}));
+    expect(capture.enabled, isFalse);
   });
 
   test('把截屏记账放进下拉快捷开关', () async {

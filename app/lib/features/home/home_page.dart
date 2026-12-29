@@ -358,7 +358,13 @@ class _HomePageState extends ConsumerState<HomePage>
     _checkingCapture = true;
     try {
       final groups = await service.consumePendingCapture();
-      if (groups.isEmpty || !mounted) return;
+      if (!mounted) return;
+      if (groups.isEmpty) {
+        // 不等它：系统可能弹窗问，这时又来了截图也要能接着处理。
+        final navigator = Navigator.of(context);
+        unawaited(TrashOriginals.flushLater(ref.read(galleryServiceProvider), navigator, ref.read(sharedPreferencesProvider)));
+        return;
+      }
       await _recognizeCaptures(groups, goBack: ticket != null);
     } finally {
       _checkingCapture = false;

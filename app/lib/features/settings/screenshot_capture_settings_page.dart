@@ -67,6 +67,14 @@ class _ScreenshotCaptureSettingsPageState
   bool _busy = false;
   Map<String, dynamic> _diag = const <String, dynamic>{};
 
+  /// 真正在用：系统里关了无障碍，开关留着也没用，按关着显示。
+  bool get _capturing => _osSupported && _accessibilityOn && _captureEnabled;
+
+  /// 用户打开过，后来无障碍被系统或用户关掉了；重新开启就恢复。
+  bool get _stopped => _osSupported && _captureEnabled && !_accessibilityOn;
+
+  bool get _watchingShots => _capturing && _shots.working;
+
   static const List<int> _autoHideOptions = <int>[5, 10, 15, 30, 60, 0];
 
   @override
@@ -146,7 +154,7 @@ class _ScreenshotCaptureSettingsPageState
   }
 
   Future<void> _toggleCapture(bool value) async {
-    if (_busy) return;
+    if (_busy || (value && !_accessibilityOn)) return;
     setState(() {
       _busy = true;
       _captureEnabled = value;
@@ -241,7 +249,14 @@ class _ScreenshotCaptureSettingsPageState
       _busy = false;
       _shots = now;
     });
-    if (value && !now.working) return showAppSnack(context, now.problem);
+    if (value && !now.working) {
+      return showAppSnack(
+        context,
+        now.problem,
+        actionLabel: '去打开',
+        onAction: ref.read(screenshotCaptureServiceProvider).openAppDetailsSettings,
+      );
+    }
     if (value && _trashShots) {
       try {
         await TrashOriginals.offerSilent(ref.read(galleryServiceProvider), Navigator.of(context), ref.read(sharedPreferencesProvider));
@@ -312,7 +327,7 @@ class _ScreenshotCaptureSettingsPageState
   Widget _byHandCard(AppColors c) {
     final title = TextStyle(fontSize: 12.5, fontWeight: FontWeight.w800, color: c.text);
     final small = TextStyle(fontSize: 11, fontWeight: FontWeight.w600, color: c.text2, height: 1.5);
-    Widget row(String name, String about, Widget action, {String? warning}) => Container(
+    Widget row(String name, String about, Widget action, {String? warning, bool usable = true}) => Container(
       padding: const EdgeInsets.fromLTRB(12, 8, 8, 8),
       decoration: BoxDecoration(color: c.surface2, borderRadius: BorderRadius.circular(12)),
       child: Row(
@@ -329,7 +344,7 @@ class _ScreenshotCaptureSettingsPageState
             ),
           ),
           const SizedBox(width: 6),
-          action,
+          _dim(usable, action),
         ],
       ),
     );
@@ -351,10 +366,11 @@ class _ScreenshotCaptureSettingsPageState
             '平时怎么截图就怎么截，长截图也行，截完点对勾就记。支付、购物类应用里都问；别的应用先在手机上认字，像账单才问。',
             Switch(
               key: const ValueKey('screenshot-shots-switch'),
-              value: _shots.on,
-              onChanged: _busy || !_osSupported ? null : _toggleShots,
+              value: _watchingShots,
+              onChanged: _busy || !_capturing ? null : _toggleShots,
             ),
-            warning: _shots.on && !_shots.working ? _shots.problem : null,
+            usable: _capturing,
+            warning: !_capturing ? _needsCapture : (_shots.on && !_shots.working ? _shots.problem : null),
           ),
           Padding(
             padding: const EdgeInsets.fromLTRB(4, 4, 4, 0),
@@ -366,16 +382,18 @@ class _ScreenshotCaptureSettingsPageState
             '确认页上默认勾好，不想删就点掉。${_silentTrash == SilentTrash.on ? '直接移到相册回收站，不再弹窗。' : '移到相册回收站，系统每次会弹窗问。'}',
             Switch(
               key: const ValueKey('trash-shots-switch'),
-              value: _trashShots,
-              onChanged: !_osSupported
+              value: _watchingShots && _trashShots,
+              onChanged: !_watchingShots
                   ? null
                   : (v) {
                       setState(() => _trashShots = v);
                       TrashOriginals.setShotsByDefault(ref.read(sharedPreferencesProvider), v);
                     },
             ),
+            usable: _watchingShots,
+            warning: _capturing && !_watchingShots ? '要先打开上面的「系统截图后问我」' : null,
           ),
-          if (_trashShots && _silentTrash == SilentTrash.off)
+          if (_watchingShots && _trashShots && _silentTrash == SilentTrash.off)
             Align(
               alignment: Alignment.centerRight,
               child: TextButton(
@@ -390,9 +408,11 @@ class _ScreenshotCaptureSettingsPageState
             '不想给相册权限就用它：下拉点一下，截下当前这一页。',
             TextButton(
               key: const ValueKey('screenshot-add-tile'),
-              onPressed: _tileAdded || !_osSupported ? null : _addTile,
+              onPressed: _tileAdded || !_capturing ? null : _addTile,
               child: Text(_tileAdded ? '已添加' : '添加', style: const TextStyle(fontSize: 12, fontWeight: FontWeight.w800)),
             ),
+            usable: _tileAdded || _capturing,
+            warning: _capturing || _tileAdded ? null : _needsCapture,
           ),
           const SizedBox(height: 14),
           Row(
@@ -600,7 +620,6 @@ class _ScreenshotCaptureSettingsPageState
   @override
   Widget build(BuildContext context) {
     final c = context.colors;
-    final ready = _android && _osSupported && _accessibilityOn && _captureEnabled;
     return Scaffold(
       backgroundColor: c.bg,
       body: SafeArea(
@@ -650,7 +669,7 @@ class _ScreenshotCaptureSettingsPageState
                   : ListView(
                       padding: const EdgeInsets.fromLTRB(16, 4, 16, 24),
                       children: _android
-                          ? _androidChildren(context, c, ready)
+                          ? _androidChildren(context, c)
                           : _unsupportedChildren(context, c),
                     ),
             ),
@@ -815,7 +834,8 @@ class _ScreenshotCaptureSettingsPageState
           if (!connected && _accessibilityOn) ...[
             const SizedBox(height: 6),
             Text(
-              '系统显示无障碍已开但服务未连接：去系统设置把「橙团记账 · 截屏记账」关掉再重新打开一次，或重启手机。',
+              '系统显示无障碍已开但服务未连接：去系统设置把「橙团记账 · 截屏记账」关掉再重新打开一次，或重启手机；'
+              '还不行就允许橙团记账自启动、关闭电池优化。',
               style: TextStyle(
                 fontSize: 10.5,
                 fontWeight: FontWeight.w600,
@@ -839,7 +859,80 @@ class _ScreenshotCaptureSettingsPageState
     );
   }
 
-  List<Widget> _androidChildren(BuildContext context, AppColors c, bool ready) {
+  static const _needsCapture = '要先启用截屏记账';
+
+  /// 现在点不了的整行变淡，一眼看得出和「关着」不一样。
+  static Widget _dim(bool usable, Widget child) => usable ? child : Opacity(opacity: 0.5, child: child);
+
+  /// 无障碍开没开，没开时在这里就能去开。
+  Widget _accessibilityBlock(AppColors c) {
+    final on = _accessibilityOn;
+    final small = TextStyle(fontSize: 10, fontWeight: FontWeight.w600, color: c.text2, height: 1.5);
+    return Container(
+      key: const ValueKey('screenshot-accessibility'),
+      padding: const EdgeInsets.fromLTRB(12, 6, 8, 8),
+      decoration: BoxDecoration(color: on ? c.surface2 : c.warningTint, borderRadius: BorderRadius.circular(12)),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          Row(
+            children: [
+              Icon(
+                on ? Icons.check_circle_rounded : Icons.error_outline_rounded,
+                size: 17,
+                color: on ? c.successInk : c.warningInk,
+              ),
+              const SizedBox(width: 6),
+              Expanded(
+                child: Text(
+                  on ? '无障碍已开启' : '无障碍没开启',
+                  style: TextStyle(fontSize: 12, fontWeight: FontWeight.w800, color: on ? c.text : c.warningInk),
+                ),
+              ),
+              if (on)
+                TextButton(
+                  key: const ValueKey('screenshot-open-accessibility'),
+                  onPressed: _openAccessibilitySettings,
+                  child: Text('去系统设置', style: TextStyle(fontSize: 12, fontWeight: FontWeight.w800, color: c.pInk)),
+                )
+              else
+                FilledButton(
+                  key: const ValueKey('screenshot-open-accessibility'),
+                  onPressed: _openAccessibilitySettings,
+                  child: const Text('去开启', style: TextStyle(fontSize: 12, fontWeight: FontWeight.w800)),
+                ),
+            ],
+          ),
+          if (!on) ...[
+            const SizedBox(height: 2),
+            Text(
+              '在「已下载的应用 / 已安装的服务」里打开「橙团记账 · 截屏记账」。\n'
+              '打不开或列表里没有：到应用信息页，点右上角 ⋮ →「允许受限制的设置」（有的手机叫「解除限制」），再回来开启。',
+              style: small,
+            ),
+            Wrap(
+              spacing: 4,
+              children: [
+                TextButton(
+                  key: const ValueKey('screenshot-open-app-details'),
+                  onPressed: _openAppDetails,
+                  child: Text('打开应用信息', style: TextStyle(fontSize: 12, fontWeight: FontWeight.w800, color: c.pInk)),
+                ),
+                if (_stopped)
+                  TextButton(
+                    key: const ValueKey('screenshot-capture-give-up'),
+                    onPressed: _busy ? null : () => _toggleCapture(false),
+                    child: Text('不用截屏记账了', style: TextStyle(fontSize: 12, fontWeight: FontWeight.w800, color: c.text2)),
+                  ),
+              ],
+            ),
+          ],
+        ],
+      ),
+    );
+  }
+
+  List<Widget> _androidChildren(BuildContext context, AppColors c) {
     return [
       // 状态与开关
       _card(
@@ -868,7 +961,13 @@ class _ScreenshotCaptureSettingsPageState
                     crossAxisAlignment: CrossAxisAlignment.start,
                     children: [
                       Text(
-                        ready ? '截屏记账已就绪' : '还差一步就能用了',
+                        !_osSupported
+                            ? '这台手机用不了截屏记账'
+                            : _capturing
+                            ? '截屏记账已就绪'
+                            : _stopped
+                            ? '截屏记账停了'
+                            : '还差一步就能用了',
                         style: TextStyle(
                           fontSize: 14,
                           fontWeight: FontWeight.w800,
@@ -879,14 +978,14 @@ class _ScreenshotCaptureSettingsPageState
                       Text(
                         !_osSupported
                             ? '系统低于 Android 11，无法悬浮截屏'
+                            : _capturing
+                            ? '到支持的应用里打开账单页就会出现悬浮球'
+                            : _stopped
+                            ? '无障碍被关掉了，重新开启后自动恢复'
                             : _accessibilityOn
-                            ? '无障碍权限已开启'
-                            : '需要先在系统设置里开启无障碍权限',
-                        style: TextStyle(
-                          fontSize: 10,
-                          fontWeight: FontWeight.w600,
-                          color: _accessibilityOn ? c.successInk : c.text2,
-                        ),
+                            ? '打开下面的「启用截屏记账」就行'
+                            : '先开启无障碍，才能启用截屏记账',
+                        style: TextStyle(fontSize: 10, fontWeight: FontWeight.w600, color: c.text2),
                       ),
                     ],
                   ),
@@ -921,31 +1020,35 @@ class _ScreenshotCaptureSettingsPageState
                 ),
               ),
             ],
-            const SizedBox(height: 12),
-            Container(
-              padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 4),
-              decoration: BoxDecoration(
-                color: c.surface2,
-                borderRadius: BorderRadius.circular(12),
-              ),
-              child: Row(
-                children: [
-                  Expanded(
-                    child: Text(
-                      '启用截屏记账',
-                      style: TextStyle(
-                        fontSize: 12,
-                        fontWeight: FontWeight.w800,
-                        color: c.text,
+            if (_osSupported) ...[const SizedBox(height: 12), _accessibilityBlock(c)],
+            const SizedBox(height: 8),
+            _dim(
+              _osSupported && _accessibilityOn,
+              Container(
+                padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 4),
+                decoration: BoxDecoration(
+                  color: c.surface2,
+                  borderRadius: BorderRadius.circular(12),
+                ),
+                child: Row(
+                  children: [
+                    Expanded(
+                      child: Text(
+                        '启用截屏记账',
+                        style: TextStyle(
+                          fontSize: 12,
+                          fontWeight: FontWeight.w800,
+                          color: c.text,
+                        ),
                       ),
                     ),
-                  ),
-                  Switch(
-                    key: const ValueKey('screenshot-capture-switch'),
-                    value: _captureEnabled,
-                    onChanged: _busy ? null : _toggleCapture,
-                  ),
-                ],
+                    Switch(
+                      key: const ValueKey('screenshot-capture-switch'),
+                      value: _capturing,
+                      onChanged: _busy || !_osSupported || !_accessibilityOn ? null : _toggleCapture,
+                    ),
+                  ],
+                ),
               ),
             ),
             const SizedBox(height: 8),
@@ -990,30 +1093,33 @@ class _ScreenshotCaptureSettingsPageState
               ),
             ),
             const SizedBox(height: 8),
-            Container(
-              padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 4),
-              decoration: BoxDecoration(
-                color: c.surface2,
-                borderRadius: BorderRadius.circular(12),
-              ),
-              child: Row(
-                children: [
-                  Expanded(
-                    child: Text(
-                      '在支持的应用里始终显示悬浮按钮',
-                      style: TextStyle(
-                        fontSize: 12,
-                        fontWeight: FontWeight.w800,
-                        color: c.text,
+            _dim(
+              _capturing,
+              Container(
+                padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 4),
+                decoration: BoxDecoration(
+                  color: c.surface2,
+                  borderRadius: BorderRadius.circular(12),
+                ),
+                child: Row(
+                  children: [
+                    Expanded(
+                      child: Text(
+                        '在支持的应用里始终显示悬浮按钮',
+                        style: TextStyle(
+                          fontSize: 12,
+                          fontWeight: FontWeight.w800,
+                          color: c.text,
+                        ),
                       ),
                     ),
-                  ),
-                  Switch(
-                    key: const ValueKey('screenshot-always-show-switch'),
-                    value: _alwaysShow,
-                    onChanged: _busy ? null : _toggleAlwaysShow,
-                  ),
-                ],
+                    Switch(
+                      key: const ValueKey('screenshot-always-show-switch'),
+                      value: _alwaysShow,
+                      onChanged: _busy || !_capturing ? null : _toggleAlwaysShow,
+                    ),
+                  ],
+                ),
               ),
             ),
             Padding(
@@ -1032,59 +1138,62 @@ class _ScreenshotCaptureSettingsPageState
               ),
             ),
             const SizedBox(height: 8),
-            Container(
-              padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 4),
-              decoration: BoxDecoration(
-                color: c.surface2,
-                borderRadius: BorderRadius.circular(12),
-              ),
-              child: Row(
-                children: [
-                  Expanded(
-                    child: Column(
-                      crossAxisAlignment: CrossAxisAlignment.start,
-                      children: [
-                        Text(
-                          '无操作自动隐藏',
-                          style: TextStyle(
-                            fontSize: 12,
-                            fontWeight: FontWeight.w800,
-                            color: c.text,
+            _dim(
+              _capturing,
+              Container(
+                padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 4),
+                decoration: BoxDecoration(
+                  color: c.surface2,
+                  borderRadius: BorderRadius.circular(12),
+                ),
+                child: Row(
+                  children: [
+                    Expanded(
+                      child: Column(
+                        crossAxisAlignment: CrossAxisAlignment.start,
+                        children: [
+                          Text(
+                            '无操作自动隐藏',
+                            style: TextStyle(
+                              fontSize: 12,
+                              fontWeight: FontWeight.w800,
+                              color: c.text,
+                            ),
                           ),
-                        ),
-                        Text(
-                          '悬浮球出现后无操作自动收起；开始截屏后不自动消失',
-                          style: TextStyle(
-                            fontSize: 9.5,
-                            fontWeight: FontWeight.w600,
-                            color: c.text2,
+                          Text(
+                            '悬浮球出现后无操作自动收起；开始截屏后不自动消失',
+                            style: TextStyle(
+                              fontSize: 9.5,
+                              fontWeight: FontWeight.w600,
+                              color: c.text2,
+                            ),
                           ),
-                        ),
+                        ],
+                      ),
+                    ),
+                    DropdownButton<int>(
+                      key: const ValueKey('screenshot-auto-hide-dropdown'),
+                      value: _autoHideOptions.contains(_autoHideSeconds)
+                          ? _autoHideSeconds
+                          : 15,
+                      underline: const SizedBox.shrink(),
+                      borderRadius: BorderRadius.circular(12),
+                      style: TextStyle(
+                        fontSize: 12,
+                        fontWeight: FontWeight.w800,
+                        color: c.text,
+                      ),
+                      items: [
+                        for (final s in _autoHideOptions)
+                          DropdownMenuItem<int>(
+                            value: s,
+                            child: Text(s == 0 ? '不自动隐藏' : '$s 秒'),
+                          ),
                       ],
+                      onChanged: _busy || !_capturing ? null : _setAutoHide,
                     ),
-                  ),
-                  DropdownButton<int>(
-                    key: const ValueKey('screenshot-auto-hide-dropdown'),
-                    value: _autoHideOptions.contains(_autoHideSeconds)
-                        ? _autoHideSeconds
-                        : 15,
-                    underline: const SizedBox.shrink(),
-                    borderRadius: BorderRadius.circular(12),
-                    style: TextStyle(
-                      fontSize: 12,
-                      fontWeight: FontWeight.w800,
-                      color: c.text,
-                    ),
-                    items: [
-                      for (final s in _autoHideOptions)
-                        DropdownMenuItem<int>(
-                          value: s,
-                          child: Text(s == 0 ? '不自动隐藏' : '$s 秒'),
-                        ),
-                    ],
-                    onChanged: _busy ? null : _setAutoHide,
-                  ),
-                ],
+                  ],
+                ),
               ),
             ),
             const SizedBox(height: 6),
@@ -1101,61 +1210,6 @@ class _ScreenshotCaptureSettingsPageState
                 ),
               ),
             ),
-            const SizedBox(height: 10),
-            SizedBox(
-              width: double.infinity,
-              child: FilledButton.icon(
-                key: const ValueKey('screenshot-open-accessibility'),
-                onPressed: _osSupported ? _openAccessibilitySettings : null,
-                icon: Icon(
-                  _accessibilityOn
-                      ? Icons.check_circle_outline_rounded
-                      : Icons.accessibility_new_rounded,
-                  size: 18,
-                ),
-                label: Text(
-                  _accessibilityOn ? '无障碍已开启 · 去系统设置查看' : '去系统设置开启无障碍权限',
-                  style: const TextStyle(fontWeight: FontWeight.w800),
-                ),
-              ),
-            ),
-            const SizedBox(height: 8),
-            SizedBox(
-              width: double.infinity,
-              child: OutlinedButton.icon(
-                key: const ValueKey('screenshot-open-app-details'),
-                onPressed: _openAppDetails,
-                icon: const Icon(Icons.settings_applications_rounded, size: 17),
-                label: const Text('找不到？打开橙团记账的应用信息'),
-              ),
-            ),
-            if (_accessibilityOn) ...[
-              const SizedBox(height: 8),
-              Text(
-                '如果悬浮球没有出现：在系统设置里把「橙团记账 · 截屏记账」关掉再重新打开一次；'
-                '部分手机还需要允许橙团记账自启动 / 关闭电池优化。',
-                style: TextStyle(
-                  fontSize: 10,
-                  fontWeight: FontWeight.w600,
-                  color: c.text2,
-                  height: 1.5,
-                ),
-              ),
-            ] else ...[
-              const SizedBox(height: 8),
-              Text(
-                '在无障碍页面里点「已下载的应用 / 已安装的服务」，找「橙团记账 · 截屏记账」。\n'
-                '如果列表里看不到：Android 13 及以上从文件或微信安装的 APK 会被系统限制，'
-                '打开「橙团记账的应用信息」→ 右上角 ⋮ → 允许受限制的设置（有的手机叫「解除限制」），'
-                '再回来开启；部分手机需要重启一次。',
-                style: TextStyle(
-                  fontSize: 10,
-                  fontWeight: FontWeight.w600,
-                  color: c.text2,
-                  height: 1.5,
-                ),
-              ),
-            ],
           ],
         ),
       ),
@@ -1221,7 +1275,7 @@ class _ScreenshotCaptureSettingsPageState
             _StepRow(
               c: c,
               index: 4,
-              text: '点对勾，人不用离开，团子在后台记；记好了点开核对，确认后才保存',
+              text: '点对勾，人不用离开，团子在后台识别；认好了弹出一张小卡片，核对没错点「记下」就入账，想改就点开，先不管就点叉',
             ),
           ],
         ),
@@ -1296,7 +1350,7 @@ class _ScreenshotCaptureSettingsPageState
               child: Text(
                 '是不是账单页面，只在本机判断，屏幕文字不会上传；页面读不到文字时用本机离线认字兜底，不联网。\n'
                 '你教过弹或不弹的页面、拖走过悬浮球的页面，会在本机记下页面上的短文字（不含数字），用来认出同一类页面。\n'
-                '只有你点对勾后，截图才会像「图记」一样去识别；图片保留在缓存里，24 小时后自动清理。\n'
+                '只有你点对勾后，截图才会像「图记」一样去识别；认好的内容点了「记下」或在 App 里确认才入账。图片保留在缓存里，24 小时后自动清理。\n'
                 '支付密码页等系统禁止截屏的页面会提示截不了，请换到账单页面再截。',
                 style: TextStyle(
                   fontSize: 10.5,

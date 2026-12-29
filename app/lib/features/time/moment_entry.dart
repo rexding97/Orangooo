@@ -50,7 +50,10 @@ class MomentEntryView extends StatelessWidget {
       parts = [
         LayoutBuilder(
           builder: (context, box) {
-            final width = (box.maxWidth * (images == HomeImages.large ? 0.44 : 0.34)).clamp(96.0, 180.0);
+            // 只有一两句话时照片小一点，不然旁边空出一大块。
+            final brief = m.title.characters.length + m.body.characters.length < 28;
+            final share = images != HomeImages.large ? 0.34 : (brief ? 0.36 : 0.44);
+            final width = (box.maxWidth * share).clamp(96.0, 180.0);
             final pile = PhotoPile.sizeFor(width, entry.images);
             return FloatAround(
               onRight: onRight,

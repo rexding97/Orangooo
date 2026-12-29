@@ -414,46 +414,64 @@ class _MomentEntry extends StatelessWidget {
     final c = context.colors;
     final m = entry.moment;
     final showPhotos = entry.images.isNotEmpty && images != HomeImages.none;
+    final sticker = m.mood.isEmpty ? null : MoodSticker(m.mood);
+    final body = m.body.isEmpty
+        ? null
+        : Text(m.body, maxLines: 6, overflow: TextOverflow.ellipsis,
+            style: TextStyle(fontSize: 15.5, height: 1.7, color: c.text));
+    // 贴纸贴在哪：有标题就在标题右边；没标题有照片就压在照片角上；都没有就在正文右边。
+    final onTitle = m.title.isNotEmpty;
+    final onPhoto = !onTitle && showPhotos;
+    final parts = <Widget>[
+      if (onTitle)
+        Row(
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            Expanded(
+              child: Padding(
+                padding: const EdgeInsets.only(top: 2),
+                child: Text(m.title, style: TextStyle(
+                  color: c.text, fontSize: 18.5, fontWeight: FontWeight.w900, height: 1.3,
+                )),
+              ),
+            ),
+            if (sticker != null) Padding(padding: const EdgeInsets.only(left: 8), child: sticker),
+          ],
+        ),
+      if (showPhotos)
+        Stack(
+          clipBehavior: Clip.none,
+          children: [
+            TapedPhotos(images: entry.images, tapeColor: tape, compact: images != HomeImages.large),
+            if (onPhoto && sticker != null) Positioned(top: 0, right: -6, child: sticker),
+          ],
+        )
+      else if (entry.images.isNotEmpty)
+        Text('${entry.images.length} 张照片', style: TextStyle(color: c.text2, fontSize: 12)),
+      if (body != null)
+        if (!onTitle && !onPhoto && sticker != null)
+          Row(
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              Expanded(child: body),
+              Padding(padding: const EdgeInsets.only(left: 10, top: 2), child: sticker),
+            ],
+          )
+        else
+          body
+      else if (!onTitle && !onPhoto && sticker != null)
+        Align(alignment: Alignment.centerLeft, child: sticker),
+    ];
     return GestureDetector(
       behavior: HitTestBehavior.opaque,
       onTap: onTap,
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.stretch,
         children: [
-          if (m.title.isNotEmpty || m.mood.isNotEmpty)
-            Row(
-              crossAxisAlignment: CrossAxisAlignment.start,
-              children: [
-                Expanded(
-                  child: m.title.isEmpty
-                      ? const SizedBox.shrink()
-                      : Padding(
-                          padding: const EdgeInsets.only(top: 2),
-                          child: Text(m.title, style: TextStyle(
-                            color: c.text, fontSize: 18.5, fontWeight: FontWeight.w900, height: 1.3,
-                          )),
-                        ),
-                ),
-                if (m.mood.isNotEmpty)
-                  Padding(padding: const EdgeInsets.only(left: 8), child: MoodSticker(m.mood)),
-              ],
-            ),
-          if (showPhotos)
-            Padding(
-              padding: const EdgeInsets.only(top: 10),
-              child: TapedPhotos(images: entry.images, tapeColor: tape, compact: images != HomeImages.large),
-            )
-          else if (entry.images.isNotEmpty)
-            Padding(
-              padding: const EdgeInsets.only(top: 6),
-              child: Text('${entry.images.length} 张照片', style: TextStyle(color: c.text2, fontSize: 12)),
-            ),
-          if (m.body.isNotEmpty)
-            Padding(
-              padding: const EdgeInsets.only(top: 12),
-              child: Text(m.body, maxLines: 6, overflow: TextOverflow.ellipsis,
-                style: TextStyle(fontSize: 15.5, height: 1.7, color: c.text)),
-            ),
+          for (final (i, part) in parts.indexed) ...[
+            if (i > 0) const SizedBox(height: 11),
+            part,
+          ],
           Padding(
             padding: const EdgeInsets.only(top: 10),
             child: Row(

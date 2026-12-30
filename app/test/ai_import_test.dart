@@ -1273,7 +1273,10 @@ void main() {
     expect(bills.where((b) => b.amount == 1800).length, 2);
 
     // 再导入同一张豆浆截图（金额 AI 认错了、时间也没认出）→ 按图片识别为重复。
-    await tester.pumpAndSettle(const Duration(seconds: 5));
+    // 首页同步中团子一直在动，不泵到没有下一帧，按固定步长把提示等过去。
+    for (var i = 0; i < 30; i++) {
+      await tester.pump(const Duration(milliseconds: 200));
+    }
     h.api.response = AiRecognizeResponse(
       images: const [AiOcrImageInfo(index: 0, kind: 'payment', ocrChars: 30)],
       drafts: const [

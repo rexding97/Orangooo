@@ -37,9 +37,6 @@ import '../../data/repositories/edit_conflict.dart';
 import '../../data/repositories/models.dart';
 import '../../data/repositories/savings_repository.dart';
 import '../../sync/member_label.dart';
-import '../../sync/sync_backend.dart';
-import '../../sync/sync_providers.dart';
-import '../../sync/sync_service.dart';
 import '../../ai/ai_channel.dart';
 import '../../ai/ai_import_job.dart';
 import '../../ai/ai_server.dart';
@@ -56,6 +53,7 @@ import '../ledgers/ledger_writable.dart';
 import '../ledgers/moved_ledger_banner.dart';
 import '../time/time_page.dart';
 import 'widgets/bill_card.dart';
+import 'widgets/home_sync_header.dart';
 import 'batch_more_actions.dart';
 import 'month_bills.dart';
 
@@ -1575,60 +1573,9 @@ class _HomePageState extends ConsumerState<HomePage>
       child: Row(
         children: [
           Expanded(
-            child: GestureDetector(
-              key: const ValueKey('home-scroll-top'),
-              behavior: HitTestBehavior.opaque,
-              onTap: _scrollToTop,
-              child: Row(
-                children: [
-                  const ChengtuanLogo(size: 36),
-                  const SizedBox(width: 9),
-                  Expanded(
-                    child: Column(
-                      crossAxisAlignment: CrossAxisAlignment.start,
-                      children: [
-                        // 顶栏按钮多，窄屏 / 大字号时标题缩小、副标题截断，不折行把顶栏撑高。
-                        FittedBox(
-                          fit: BoxFit.scaleDown,
-                          alignment: Alignment.centerLeft,
-                          child: Text(
-                            ref.watch(homeLayoutProvider).title,
-                            maxLines: 1,
-                            style: TextStyle(
-                              fontSize: 18,
-                              fontWeight: FontWeight.w800,
-                              color: c.text,
-                              height: 1.1,
-                              letterSpacing: 0.4,
-                            ),
-                          ),
-                        ),
-                        const SizedBox(height: 3),
-                        ValueListenableBuilder<bool>(
-                          valueListenable: _scrolledDown,
-                          builder: (context, down, _) => Text(
-                            down
-                                ? '点这里回到最上面 ↑'
-                                : [
-                                    friendlyDate(now),
-                                    if (ref.watch(homeLayoutProvider).greeting case final g when g.isNotEmpty) g,
-                                  ].join(' · '),
-                            maxLines: 1,
-                            overflow: TextOverflow.ellipsis,
-                            style: TextStyle(
-                              fontSize: 10,
-                              fontWeight: down
-                                  ? FontWeight.w800
-                                  : FontWeight.w600,
-                              color: down ? c.pInk : c.text2,
-                            ),
-                          ),
-                        ),
-                      ],
-                    ),
-                  ),
-                ],
-              ),
+            child: HomeSyncHeader(
+              scrolledDown: _scrolledDown,
+              onScrollTop: _scrollToTop,
             ),
           ),
           CandyIconButton(
@@ -1646,8 +1593,6 @@ class _HomePageState extends ConsumerState<HomePage>
             size: 32,
             onTap: () => context.push(AppRoutes.stats),
           ),
-          const _SyncDot(),
-          const SizedBox(width: 4),
           Material(
             color: c.surface,
             shape: StadiumBorder(side: BorderSide(color: c.pLine, width: 1.5)),
@@ -2540,89 +2485,6 @@ class _NavFabState extends State<_NavFab> {
       ),
     );
   }
-}
-
-class _SyncDot extends ConsumerWidget {
-  const _SyncDot();
-
-  @override
-  Widget build(BuildContext context, WidgetRef ref) {
-    final c = context.colors;
-    if (ref.watch(p2pLedgerServiceProvider) != null) {
-      final backend = ref.watch(syncBackendProvider);
-      return ListenableBuilder(
-        listenable: backend,
-        builder: (context, _) {
-          final SyncStatus(:phase, :pendingCount) = backend.status;
-          return _dot(
-            context,
-            color: syncPhaseColor(c, phase),
-            label:
-                '设备直连：${syncPhaseLabel(phase)}'
-                '${pendingCount > 0 ? ' · 还有 $pendingCount 条没同步' : ''}',
-            route: AppRoutes.ledgerSyncMode,
-          );
-        },
-      );
-    }
-    final service = ref.watch(syncServiceProvider);
-    return ListenableBuilder(
-      listenable: service,
-      builder: (context, _) => _dot(
-        context,
-        color: switch (service.state) {
-          SyncState.idle => c.success,
-          SyncState.syncing => c.primary,
-          SyncState.offline => c.text2,
-          SyncState.error || SyncState.unauthorized => c.danger,
-          SyncState.notLoggedIn => c.text2.withValues(alpha: 0.35),
-        },
-        label:
-            '服务器同步：${service.stateLabel}'
-            '${service.pendingCount > 0 ? ' · 待推送 ${service.pendingCount} 条' : ''}',
-        route: AppRoutes.ledgerSyncMode,
-      ),
-    );
-  }
-
-  Widget _dot(
-    BuildContext context, {
-    required Color color,
-    required String label,
-    required String route,
-  }) => Tooltip(
-    message: label,
-    child: Semantics(
-      label: label,
-      button: true,
-      child: GestureDetector(
-        key: const ValueKey('home-sync-dot'),
-        behavior: HitTestBehavior.opaque,
-        onTap: () => context.push(route),
-        child: SizedBox(
-          width: 32,
-          height: 32,
-          child: Center(
-            child: Container(
-              width: 9,
-              height: 9,
-              decoration: BoxDecoration(
-                color: color,
-                shape: BoxShape.circle,
-                boxShadow: [
-                  BoxShadow(
-                    color: color.withValues(alpha: 0.35),
-                    blurRadius: 4,
-                    spreadRadius: 1,
-                  ),
-                ],
-              ),
-            ),
-          ),
-        ),
-      ),
-    ),
-  );
 }
 
 class _MonthArrow extends StatelessWidget {

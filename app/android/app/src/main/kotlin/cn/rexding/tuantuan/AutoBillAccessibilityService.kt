@@ -140,6 +140,9 @@ open class AutoBillAccessibilityService : AccessibilityService() {
 
         /** 系统截完图等这么久再问：可能还要接着截成长图。 */
         private const val SHOT_ASK_MS = 2_000L
+
+        /** 自己截完这么久以内，系统截图又来了同一屏的，算同一张。 */
+        private const val OWN_TWIN_MS = 5_000L
         private const val SHOT_RETRY_MS = 500L
         private const val SHOT_GIVE_UP_MS = 3 * 60_000L
 
@@ -562,6 +565,10 @@ open class AutoBillAccessibilityService : AccessibilityService() {
     /** [also] 是同一页先截的、被这张替掉的那几张。 */
     private class ShotFile(val file: File, val print: ShotPrint?, val also: MutableSet<Long> = sortedSetOf())
     private var lastCaptureAt = 0L
+
+    /// 自己刚截的那一张和截的时间：系统截图前后脚也来了同一屏时，只留一张。
+    private var lastOwnCapture: File? = null
+    private var lastOwnCaptureAt = 0L
     private var lastEvaluateAt = 0L
     private var lastOverlayErrorToastAt = 0L
     private var evaluateRunnable: Runnable? = null
@@ -816,7 +823,11 @@ open class AutoBillAccessibilityService : AccessibilityService() {
             return
         }
         val pkg = event.packageName?.toString()
-        if (pkg in SystemShots.uiPackages) return drawCurtain()
+        if (pkg in SystemShots.uiPackages) {
+            // 系统截的图已经摆出来了：预览小窗还在动也不再藏。真进了长截图、编辑界面（它成了当前窗口）才藏。
+            if (offered && activePackage()?.let(SystemShots::isShotUi) != true) return
+            return drawCurtain()
+        }
         if (pkg == null || !watched(pkg)) return
 
         // 记录最近一次事件（只记包名/类型/长度，不存屏幕文字）。
@@ -2145,6 +2156,13 @@ open class AutoBillAccessibilityService : AccessibilityService() {
         val text = if (isOcrOnly(this) || pkg.isEmpty()) "" else readPageText(pkg)
         // 接着可能要截长图，团子先藏起来，别一屏一屏地拍进去。
         val bubble = bubbleOnScreen()
+        // 团子正摆在这一页上，或者正在一张张截：用户就是来记账的。相册里这张一拿到就摆出来当第一张，
+        // 不等系统的预览消失，也不用再点团子另截一张。
+        val quick = captures.isNotEmpty() || (bubble != null && job == null && question == null)
+        // 手快的时候系统截图和点团子前后脚：自己已经截到同一屏了，系统这张就不要了。
+        val own = lastOwnCapture?.takeIf {
+            it in captures && android.os.SystemClock.uptimeMillis() - lastOwnCaptureAt < OWN_TWIN_MS
+        }
         drawCurtain()
         curtained = null
         val screen = resources.displayMetrics.widthPixels
@@ -2152,7 +2170,16 @@ open class AutoBillAccessibilityService : AccessibilityService() {
             val path = GalleryImages.copy(this, shot.uri, 0, shot = true) ?: return@onWorker
             if (bubble != null) GalleryImages.cover(File(path), bubble, screen)
             val ready = ShotFile(File(path), ShotPrint.of(File(path)))
-            mainHandler.post { sortShot(shot, ready, pkg, activity, text) }
+            val twin = own != null && ready.print != null && ShotPrint.of(own)?.same(ready.print) == true
+            mainHandler.post {
+                if (twin && own in captures) {
+                    doneShots.add(shot.id)
+                    discard(ready)
+                    liftCurtain()
+                } else {
+                    sortShot(shot, ready, pkg, activity, text, quick)
+                }
+            }
         }
     }
 
@@ -2199,18 +2226,18 @@ open class AutoBillAccessibilityService : AccessibilityService() {
     }
 
     /** 支付类应用里截的都问；别的应用先在本机认一遍字，像账单才问。 */
-    private fun sortShot(shot: SystemShot, ready: ShotFile, pkg: String, activity: String, text: String) {
+    private fun sortShot(shot: SystemShot, ready: ShotFile, pkg: String, activity: String, text: String, quick: Boolean) {
         val askAt = android.os.SystemClock.uptimeMillis()
         val ask = watched(pkg)
         fun page(boxes: List<OcrBox>?): SeenPage? {
             val best = if (text.length >= OCR_MAX_TEXT_LENGTH) text else boxes?.joinToString("\n") { it.text } ?: return null
             return look(pkg, activity, best).first
         }
-        if (ask) offerSoon(shot, ready, page(null), askAt)
+        if (ask) offerSoon(shot, ready, page(null), askAt, quick)
         LocalOcr.prepare(this, ready.file.path) { boxes ->
             when {
                 ask -> if (text.length < OCR_MAX_TEXT_LENGTH) page(boxes)?.let { note(ready.file, it, "shot") }
-                BillPage.judge(boxes.map { it.text }).isBill -> offerSoon(shot, ready, page(boxes), askAt)
+                BillPage.judge(boxes.map { it.text }).isBill -> offerSoon(shot, ready, page(boxes), askAt, quick)
                 else -> discard(ready)
             }
         }
@@ -2221,17 +2248,26 @@ open class AutoBillAccessibilityService : AccessibilityService() {
         shot.file.delete()
     }
 
-    private fun offerSoon(shot: SystemShot, ready: ShotFile, page: SeenPage?, since: Long) {
+    /**
+     * [quick]：用户摆明了是来记账的（团子正在这一页上），图拿到就摆出来。
+     * 其余情况等一会儿再问，系统的截图界面还开着就接着等：可能还要接着截成长图。
+     */
+    private fun offerSoon(shot: SystemShot, ready: ShotFile, page: SeenPage?, since: Long, quick: Boolean, again: Boolean = false) {
         val waited = android.os.SystemClock.uptimeMillis() - since
+        val delay = when {
+            again -> SHOT_RETRY_MS
+            quick -> 0L
+            else -> (SHOT_ASK_MS - waited).coerceAtLeast(0L)
+        }
         mainHandler.postDelayed({
             when {
                 shots == null || appVisible || waited > SHOT_GIVE_UP_MS || shot.id in doneShots -> discard(ready)
-                // 还在截（长截图的界面开着）、上一笔还在记：等一等。
-                captureInFlight || job?.state == CaptureJob.State.WORKING || shotUiUp(since) ->
-                    offerSoon(shot, ready, page, since)
+                // 自己正在截、上一笔还在记：等一等。不赶时间的，长截图的界面开着也等。
+                captureInFlight || job?.state == CaptureJob.State.WORKING || (!quick && shotUiUp(since)) ->
+                    offerSoon(shot, ready, page, since, quick, again = true)
                 else -> offer(shot, ready, page)
             }
-        }, if (waited < SHOT_ASK_MS) SHOT_ASK_MS - waited else SHOT_RETRY_MS)
+        }, delay)
     }
 
     /** 弹出和点团子截图一样的那一条。同一页先截了普通的、又截了长的，只留长的。 */
@@ -2391,6 +2427,8 @@ open class AutoBillAccessibilityService : AccessibilityService() {
                         // 记过的这一页不用再弹。
                         currentPage()?.let { capturedPages.add(it) }
                         captures.add(file)
+                        lastOwnCapture = file
+                        lastOwnCaptureAt = android.os.SystemClock.uptimeMillis()
                         offered = false
                         // 面板上写着张数，不再弹提示：提示会被拍进下一张。
                         showOrRender()

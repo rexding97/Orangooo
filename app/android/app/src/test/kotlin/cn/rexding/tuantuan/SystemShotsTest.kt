@@ -65,6 +65,20 @@ class SystemShotsTest {
         assertFalse("空白的到处都一样，不能算", ShotPrint(Array(700) { IntArray(ShotPrint.WIDTH) { 255 } }).covers(blank))
     }
 
+    /** 手快的时候系统截图和点团子前后脚，同一屏来了两张：认得出是同一张，换了一页的不能认错。 */
+    @Test
+    fun knowsTwoShotsOfTheSameScreen() {
+        val screen = page(1, 213)
+        val own = noisy(screen.toList(), 2)
+        // 系统截的那张压缩不一样，团子那一小块还被涂成了底色。
+        val painted = screen.map { it.copyOf() }
+        for (y in 90 until 104) for (x in 80 until 94) painted[y][x] = 250
+        assertTrue(own.same(noisy(painted, 3)))
+        assertFalse("换了一页", own.same(ShotPrint(page(2, 213))))
+        assertFalse("长截图不是同一张", own.same(noisy(page(1, 700).toList(), 3)))
+        assertFalse(ShotPrint(emptyArray()).same(ShotPrint(emptyArray())))
+    }
+
     private fun entry(id: Long, pkg: String, title: String, vararg labels: String, how: String = "shot") =
         ManualPages.Entry(id, id, pkg, "", title, labels.toSet(), how, bill = false)
 

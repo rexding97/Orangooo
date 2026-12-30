@@ -166,6 +166,16 @@ class ShotPrint(val rows: Array<IntArray>) {
         return (0..rows.size - band).any { at -> differs(other, start, at, band) <= MAX_DIFF }
     }
 
+    /** 两张是同一屏：一样高，画面只差一点（压缩方式不同，或者团子那一小块被涂过）。 */
+    fun same(other: ShotPrint): Boolean {
+        if (abs(rows.size - other.rows.size) > 2) return false
+        val height = minOf(rows.size, other.rows.size)
+        if (height == 0) return false
+        var sum = 0L
+        for (y in 0 until height) for (x in 0 until WIDTH) sum += abs(rows[y][x] - other.rows[y][x])
+        return sum.toDouble() / (height * WIDTH) < SAME_DIFF
+    }
+
     private fun detail(start: Int, band: Int): Double {
         var sum = 0L
         for (y in start until start + band) for (x in 1 until WIDTH) sum += abs(rows[y][x] - rows[y][x - 1])
@@ -187,6 +197,9 @@ class ShotPrint(val rows: Array<IntArray>) {
         const val WIDTH = 96
         private const val MIN_DETAIL = 1.0
         private const val MAX_DIFF = 0.6
+
+        /** 每个点平均差多少（0 到 255）以内算同一屏。换了一页的差得远，十几以上。 */
+        private const val SAME_DIFF = 5.0
 
         fun of(file: File): ShotPrint? = try {
             val size = BitmapFactory.Options().apply { inJustDecodeBounds = true }

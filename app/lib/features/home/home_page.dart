@@ -386,9 +386,13 @@ class _HomePageState extends ConsumerState<HomePage>
   Future<void> _checkCaptureStopped() async {
     final service = ref.read(screenshotCaptureServiceProvider);
     Future<_CaptureTrouble?> look() async {
-      if (!await service.isCaptureEnabled()) return null;
       final a11y = await service.getAccessibilityState();
-      return !a11y.enabled ? _CaptureTrouble.off : a11y.stalled ? _CaptureTrouble.stalled : null;
+      if (await service.isCaptureEnabled()) {
+        if (!a11y.enabled) return _CaptureTrouble.off;
+        if (a11y.stalled) return _CaptureTrouble.stalled;
+      }
+      // 旧版的无障碍还开着：到了账单页弹出来的是旧版的团子，截了也记不进这里。新版开没开截屏记账都要说。
+      return a11y.otherEdition ? _CaptureTrouble.otherEdition : null;
     }
 
     var now = await look();
@@ -609,16 +613,21 @@ class _HomePageState extends ConsumerState<HomePage>
                             children: [
                               GestureDetector(
                                 key: const ValueKey('home-capture-stopped'),
-                                onTap: () => trouble == _CaptureTrouble.off
-                                    ? ref.read(screenshotCaptureServiceProvider).openAccessibilitySettings()
-                                    : context.push(AppRoutes.settingsScreenshotCapture),
+                                onTap: () => trouble == _CaptureTrouble.stalled
+                                    ? context.push(AppRoutes.settingsScreenshotCapture)
+                                    : ref.read(screenshotCaptureServiceProvider).openAccessibilitySettings(),
                                 child: NoticeBox(
-                                  trouble == _CaptureTrouble.off
-                                      ? '截屏记账被系统关掉了，点这里重新打开无障碍'
-                                      : '截屏记账没在运行，团子不会弹；点这里看怎么恢复',
+                                  switch (trouble) {
+                                    _CaptureTrouble.off => '截屏记账被系统关掉了，点这里重新打开无障碍',
+                                    _CaptureTrouble.stalled => '截屏记账没在运行，团子不会弹；点这里看怎么恢复',
+                                    _CaptureTrouble.otherEdition =>
+                                      '旧版橙团的截屏记账还开着，弹出来的是旧版的团子，记不进这里。'
+                                          '点这里，把名单里不带「新版」的那个关掉',
+                                  },
                                   tone: NoticeTone.warning,
                                 ),
                               ),
+                              if (trouble != _CaptureTrouble.otherEdition)
                               TextButton(
                                 key: const ValueKey('home-capture-stopped-off'),
                                 style: TextButton.styleFrom(
@@ -2659,4 +2668,7 @@ enum _CaptureTrouble {
 
   /// 无障碍开着，服务却没在运行。
   stalled,
+
+  /// 换包名前的旧版橙团，它的无障碍还开着。
+  otherEdition,
 }

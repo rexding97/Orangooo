@@ -606,13 +606,14 @@ void main() {
     submitted = false;
     pending = [];
     var connected = false;
+    var other = false;
     final calls = <String>[];
     messenger.setMockMethodCallHandler(channel, (call) async {
       calls.add(call.method);
       return switch (call.method) {
         'isCaptureEnabled' => true,
         'isAccessibilityEnabled' => true,
-        'getAccessibilityState' => <String, Object?>{'enabled': true, 'connected': connected, 'other': false, 'maker': 'google'},
+        'getAccessibilityState' => <String, Object?>{'enabled': true, 'connected': connected, 'other': other, 'maker': 'google'},
         'consumePendingCapture' => <Object?>[],
         _ => null,
       };
@@ -640,6 +641,16 @@ void main() {
     tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.resumed);
     await settle();
     expect(find.byKey(const ValueKey('home-capture-stopped')), findsNothing);
+
+    // 旧版的无障碍还开着：新版一切正常也要提醒，点了去系统设置关旧版的。
+    other = true;
+    tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.resumed);
+    await settle();
+    expect(find.textContaining('旧版橙团的截屏记账还开着'), findsOneWidget);
+    expect(find.byKey(const ValueKey('home-capture-stopped-off')), findsNothing, reason: '新版的截屏记账没问题，不用问要不要关');
+    await tester.tap(find.byKey(const ValueKey('home-capture-stopped')));
+    await settle();
+    expect(calls, contains('openAccessibilitySettings'));
 
     await tester.pumpWidget(const SizedBox());
     await tester.runAsync(shutdown);

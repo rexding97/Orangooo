@@ -157,7 +157,7 @@ class _ScreenshotCaptureSettingsPageState
   Future<void> _openAccessibilitySettings() async {
     await ref.read(screenshotCaptureServiceProvider).openAccessibilitySettings();
     if (!mounted) return;
-    showAppSnack(context, '在无障碍页面的「已下载的应用 / 已安装的服务」里找「橙团记账 · 截屏记账」');
+    showAppSnack(context, '在无障碍页面的「已下载的应用 / 已安装的服务」里找「$captureServiceName」');
   }
 
   Future<void> _openAppDetails() async {
@@ -852,7 +852,7 @@ class _ScreenshotCaptureSettingsPageState
           if (!connected && _accessibilityOn) ...[
             const SizedBox(height: 6),
             Text(
-              '系统显示无障碍已开但服务未连接：去系统设置把「橙团记账 · 截屏记账」关掉再重新打开一次，或重启手机；'
+              '系统显示无障碍已开但服务未连接：去系统设置把「$captureServiceName」关掉再重新打开一次，或重启手机；'
               '还不行就允许橙团记账自启动、关闭电池优化。',
               style: TextStyle(
                 fontSize: 10.5,
@@ -885,15 +885,15 @@ class _ScreenshotCaptureSettingsPageState
   /// 没开、或者开着却没在运行时该怎么办，照这台手机现在的情况说。
   String get _accessibilityHelp {
     if (_accessibilityOn) {
-      return '多半是橙团在后台被系统清掉了。到系统设置里把「橙团记账 · 截屏记账」关掉，再打开一次。\n'
+      return '多半是橙团在后台被系统清掉了。到系统设置里把「$captureServiceName」关掉，再打开一次。\n'
           '老是这样：在应用信息里允许自启动、后台运行不受限制（各家叫法不一样），或者在最近任务里把橙团锁住。';
     }
     final vivo = _a11y.maker.contains('vivo') || _a11y.maker.contains('iqoo');
     return [
       if (_a11y.otherEdition)
-        '系统里开着的是旧版橙团的无障碍，新版要另外开：列表里有两个「橙团记账 · 截屏记账」，把还关着的那个打开，旧版的那个可以关掉。'
+        '系统里开着的是旧版橙团的无障碍，新版要另外开：到列表里打开「$captureServiceName」；不带「新版」两个字的那个是旧版的，可以关掉。'
       else
-        '在「已下载的应用 / 已安装的服务」里打开「橙团记账 · 截屏记账」。',
+        '在「已下载的应用 / 已安装的服务」里打开「$captureServiceName」。',
       if (vivo)
         '开的时候系统可能弹出风险提示：要选「解除限制」并验证锁屏密码，选「保持限制」就开不了。'
       else if (_a11y.restricted == true)
@@ -947,7 +947,7 @@ class _ScreenshotCaptureSettingsPageState
           if (running && _a11y.otherEdition) ...[
             const SizedBox(height: 2),
             Text(
-              '旧版橙团的无障碍也还开着，两个名字一样。旧版已经不记账了，可以到系统设置里把它的关掉，免得弹出来的是旧版的团子。',
+              '旧版橙团的无障碍也还开着（名单里不带「新版」两个字的那个）。旧版的团子记不进这里，到系统设置里把它关掉，免得点到的是它。',
               key: const ValueKey('screenshot-other-edition'),
               style: small,
             ),

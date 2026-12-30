@@ -373,6 +373,10 @@ class ScreenshotCaptureService {
   }
 }
 
+/// 这个 App 的无障碍服务在系统名单里叫什么，和 strings.xml 里的 accessibility_service_label 一致。
+/// 换包名前的旧版叫「橙团记账 · 截屏记账」，不带「新版」。
+const captureServiceName = '橙团记账（新版）· 截屏记账';
+
 /// 无障碍现在的情况。系统设置里开着不等于在运行：后台被清掉、刚升级完，都可能开着却没连上。
 class AccessibilityState {
   const AccessibilityState({

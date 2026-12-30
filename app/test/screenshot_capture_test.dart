@@ -1,3 +1,5 @@
+import 'dart:io';
+
 import 'package:flutter/services.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_test/flutter_test.dart';
@@ -280,6 +282,13 @@ void main() {
     });
   });
 
+  test('界面上说的服务名字和系统名单里显示的是同一个', () {
+    final strings = File('android/app/src/main/res/values/strings.xml').readAsStringSync();
+    expect(strings, contains('<string name="accessibility_service_label">$captureServiceName</string>'));
+    // 旧版在系统里叫「橙团记账 · 截屏记账」，新版的名字要和它分得开。
+    expect(captureServiceName, isNot('橙团记账 · 截屏记账'));
+  });
+
   group('无障碍到底是什么情况', () {
     test('开着、在不在运行、是不是旧版、有没有被限制，都分得清', () async {
       messenger.setMockMethodCallHandler(channel, (call) async {
@@ -407,7 +416,8 @@ void main() {
       );
       expect(find.text('无障碍没开启'), findsOneWidget);
       expect(help(tester), contains('开着的是旧版橙团的无障碍'));
-      expect(help(tester), contains('列表里有两个'));
+      expect(help(tester), contains('不带「新版」两个字的那个是旧版的'));
+      expect(help(tester), contains(captureServiceName));
 
       // 新版的也开好了，旧版的还开着：提醒一句。
       fake

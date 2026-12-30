@@ -153,18 +153,31 @@ class SystemShots(private val context: Context, private val main: Handler, priva
     }
 }
 
+/** 新存下的一张截图怎么放：[drop] 是被它替掉的那几张；[into] 不为空时它自己不要了，算进那一张里。 */
+class ShotVerdict(val drop: Set<Long>, val into: Long?)
+
 /** 缩小成灰度的一张截图，用来认「这张长图里包含了刚才那张」。 */
 class ShotPrint(val rows: Array<IntArray>) {
     /** [other] 中间那一段画面，在这张图里也有。 */
-    fun covers(other: ShotPrint): Boolean {
-        if (rows.size <= other.rows.size) return false
+    fun covers(other: ShotPrint): Boolean = (gap(other) ?: return false) <= MAX_DIFF
+
+    /**
+     * [other] 中间那一段和这张图里最像的地方差多少，越小越像，[MAX_DIFF] 以内才算有。
+     * [other] 不比这张短、或者那一段是空白的，比不了，返回 null。
+     */
+    fun gap(other: ShotPrint): Double? {
+        if (rows.size <= other.rows.size) return null
         val band = other.rows.size / 5
-        if (band < 8) return false
+        if (band < 8) return null
         // 空白多的一段到处都对得上，挑花样最多的。
-        val start = (other.rows.size / 5..other.rows.size * 3 / 5 step maxOf(1, band / 2)).maxByOrNull { other.detail(it, band) } ?: return false
-        if (other.detail(start, band) < MIN_DETAIL) return false
-        return (0..rows.size - band).any { at -> differs(other, start, at, band) <= MAX_DIFF }
+        val start = (other.rows.size / 5..other.rows.size * 3 / 5 step maxOf(1, band / 2)).maxByOrNull { other.detail(it, band) } ?: return null
+        if (other.detail(start, band) < MIN_DETAIL) return null
+        return (0..rows.size - band).minOf { at -> differs(other, start, at, band) }
     }
+
+    /** 是不是没动过的一整屏。屏幕是 [width]×[height]；有的手机截图会缩小，所以只比长宽的比例。 */
+    fun fills(width: Int, height: Int): Boolean =
+        width > 0 && abs(rows.size - (height.toFloat() * WIDTH / width).roundToInt()) <= 1
 
     /** 两张是同一屏：一样高，画面只差一点（压缩方式不同，或者团子那一小块被涂过）。 */
     fun same(other: ShotPrint): Boolean {
@@ -200,6 +213,23 @@ class ShotPrint(val rows: Array<IntArray>) {
 
         /** 每个点平均差多少（0 到 255）以内算同一屏。换了一页的差得远，十几以上。 */
         private const val SAME_DIFF = 5.0
+
+        /**
+         * 相册里新存下一张 [new]，先前摆着的是 [old]（相册编号到画面）。同一屏的以用户最后存下的那张为准：
+         *
+         * - 接着截成了长图：替掉它盖住的每一张。
+         * - 裁过的（先前某一张里的一段，又不是一整屏）：替掉它出自的那一张；像的不止一张时只算最像的，
+         *   版式一样的另一笔账单不能跟着丢。
+         * - 正好一整屏、先前的长图里已经有了：新的这张不要，算进那张长图里。
+         */
+        fun settle(new: ShotPrint, old: Map<Long, ShotPrint>, screenWidth: Int, screenHeight: Int): ShotVerdict {
+            val shorter = old.filterValues { new.covers(it) }.keys
+            if (shorter.isNotEmpty()) return ShotVerdict(shorter, null)
+            val from = old.mapNotNull { (id, print) -> print.gap(new)?.takeIf { it <= MAX_DIFF }?.let { id to it } }
+                .minWithOrNull(compareBy<Pair<Long, Double>> { it.second }.thenByDescending { it.first })?.first
+                ?: return ShotVerdict(emptySet(), null)
+            return if (new.fills(screenWidth, screenHeight)) ShotVerdict(emptySet(), from) else ShotVerdict(setOf(from), null)
+        }
 
         fun of(file: File): ShotPrint? = try {
             val size = BitmapFactory.Options().apply { inJustDecodeBounds = true }

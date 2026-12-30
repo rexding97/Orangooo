@@ -182,6 +182,11 @@ open class AutoBillAccessibilityService : AccessibilityService() {
 
         fun takeOpenTicket(): String? = openTicket.also { openTicket = null }
 
+        /** 图片是从别的应用分享进来的：没有识别任务（编号是空的），App 取走图片，核对完同样送回刚才的应用。 */
+        fun openForShare() {
+            openTicket = ""
+        }
+
         /** 用户在悬浮卡片上点了「记下」的是哪一次，App 在后台取走。 */
         private var confirmTicket: String? = null
 
@@ -2166,18 +2171,21 @@ open class AutoBillAccessibilityService : AccessibilityService() {
         drawCurtain()
         curtained = null
         val screen = resources.displayMetrics.widthPixels
+        val earlier = shotFiles.keys.filter { it != shot.id }
         watcher.onWorker {
             val path = GalleryImages.copy(this, shot.uri, 0, shot = true) ?: return@onWorker
             if (bubble != null) GalleryImages.cover(File(path), bubble, screen)
             val ready = ShotFile(File(path), ShotPrint.of(File(path)))
             val twin = own != null && ready.print != null && ShotPrint.of(own)?.same(ready.print) == true
+            // 先前那几张里相册已经没有的：用户裁完、编辑完存成了新的这张，原来那张被手机删了（或者是用户自己删的）。
+            val gone = if (earlier.isEmpty()) emptySet() else earlier.toSet() - SystemShots.existing(this, earlier).toSet()
             mainHandler.post {
                 if (twin && own in captures) {
                     doneShots.add(shot.id)
                     discard(ready)
                     liftCurtain()
                 } else {
-                    sortShot(shot, ready, pkg, activity, text, quick)
+                    sortShot(shot, ready, pkg, activity, text, quick, gone)
                 }
             }
         }
@@ -2226,18 +2234,18 @@ open class AutoBillAccessibilityService : AccessibilityService() {
     }
 
     /** 支付类应用里截的都问；别的应用先在本机认一遍字，像账单才问。 */
-    private fun sortShot(shot: SystemShot, ready: ShotFile, pkg: String, activity: String, text: String, quick: Boolean) {
+    private fun sortShot(shot: SystemShot, ready: ShotFile, pkg: String, activity: String, text: String, quick: Boolean, gone: Set<Long>) {
         val askAt = android.os.SystemClock.uptimeMillis()
         val ask = watched(pkg)
         fun page(boxes: List<OcrBox>?): SeenPage? {
             val best = if (text.length >= OCR_MAX_TEXT_LENGTH) text else boxes?.joinToString("\n") { it.text } ?: return null
             return look(pkg, activity, best).first
         }
-        if (ask) offerSoon(shot, ready, page(null), askAt, quick)
+        if (ask) offerSoon(shot, ready, page(null), askAt, quick, gone)
         LocalOcr.prepare(this, ready.file.path) { boxes ->
             when {
                 ask -> if (text.length < OCR_MAX_TEXT_LENGTH) page(boxes)?.let { note(ready.file, it, "shot") }
-                BillPage.judge(boxes.map { it.text }).isBill -> offerSoon(shot, ready, page(boxes), askAt, quick)
+                BillPage.judge(boxes.map { it.text }).isBill -> offerSoon(shot, ready, page(boxes), askAt, quick, gone)
                 else -> discard(ready)
             }
         }
@@ -2252,7 +2260,9 @@ open class AutoBillAccessibilityService : AccessibilityService() {
      * [quick]：用户摆明了是来记账的（团子正在这一页上），图拿到就摆出来。
      * 其余情况等一会儿再问，系统的截图界面还开着就接着等：可能还要接着截成长图。
      */
-    private fun offerSoon(shot: SystemShot, ready: ShotFile, page: SeenPage?, since: Long, quick: Boolean, again: Boolean = false) {
+    private fun offerSoon(
+        shot: SystemShot, ready: ShotFile, page: SeenPage?, since: Long, quick: Boolean, gone: Set<Long>, again: Boolean = false,
+    ) {
         val waited = android.os.SystemClock.uptimeMillis() - since
         val delay = when {
             again -> SHOT_RETRY_MS
@@ -2264,17 +2274,24 @@ open class AutoBillAccessibilityService : AccessibilityService() {
                 shots == null || appVisible || waited > SHOT_GIVE_UP_MS || shot.id in doneShots -> discard(ready)
                 // 自己正在截、上一笔还在记：等一等。不赶时间的，长截图的界面开着也等。
                 captureInFlight || job?.state == CaptureJob.State.WORKING || (!quick && shotUiUp(since)) ->
-                    offerSoon(shot, ready, page, since, quick, again = true)
-                else -> offer(shot, ready, page)
+                    offerSoon(shot, ready, page, since, quick, gone, again = true)
+                else -> offer(shot, ready, page, gone)
             }
         }, delay)
     }
 
-    /** 弹出和点团子截图一样的那一条。同一页先截了普通的、又截了长的，只留长的。 */
-    private fun offer(shot: SystemShot, ready: ShotFile, page: SeenPage?) {
-        val covered = shotFiles.filter { (id, old) -> id == shot.id || (ready.print != null && old.print != null && ready.print.covers(old.print)) }
+    /**
+     * 弹出和点团子截图一样的那一条。同一屏的以用户最后存在相册里的那张为准（[ShotPrint.settle]）：
+     * 接着截成了长图、截完又裁过或编辑过，都换成新的这张；[gone] 是先前摆着、相册里已经没有了的，也让给它。
+     */
+    private fun offer(shot: SystemShot, ready: ShotFile, page: SeenPage?, gone: Set<Long>) {
+        val others = buildMap { for ((id, old) in shotFiles) if (id != shot.id && old.print != null) put(id, old.print) }
+        val (width, height) = screenSize()
+        val verdict = ready.print?.let { ShotPrint.settle(it, others, width, height) }
+        val drop = verdict?.drop.orEmpty() + gone
+        val covered = shotFiles.filterKeys { it == shot.id || it in drop }
         if (covered.isEmpty()) {
-            val longer = shotFiles.values.firstOrNull { old -> ready.print != null && old.print?.covers(ready.print) == true }
+            val longer = verdict?.into?.let(shotFiles::get)
             if (longer != null) {
                 longer.also.add(shot.id)
                 return discard(ready)
@@ -2305,8 +2322,17 @@ open class AutoBillAccessibilityService : AccessibilityService() {
             capturedPages.add(page)
             if (covered.isEmpty()) note(ready.file, page, "shot")
         }
+        // 让用户知道用的是相册里他最后存的那张，不是另截的。
+        if (covered.isNotEmpty()) toast("换成你刚存的这张了")
         liftCurtain()
         showOrRender()
+    }
+
+    /** 整块屏幕有多大，状态栏和导航栏也算：系统截的一张就是这么大。 */
+    private fun screenSize(): Pair<Int, Int> = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+        windowManager.maximumWindowMetrics.bounds.let { it.width() to it.height() }
+    } else {
+        resources.displayMetrics.let { it.widthPixels to it.heightPixels }
     }
 
     private fun homePackage(): String? = packageManager.resolveActivity(

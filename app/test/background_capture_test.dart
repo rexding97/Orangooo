@@ -705,6 +705,40 @@ void main() {
     await tester.runAsync(shutdown);
   });
 
+  for (final shared in [true, false]) {
+    testWidgets(shared ? '从别的应用分享进来的图：核对完回到分享过来的那个应用' : '自己打开 App 时接着认上次留下的图：核对完留在 App 里', (tester) async {
+      await loadTestFonts();
+      tester.view.physicalSize = const Size(780, 1688);
+      tester.view.devicePixelRatio = 2.0;
+      addTearDown(tester.view.reset);
+      await tester.runAsync(boot);
+      // 前面的测试可能留下一次没等完的「正在移」，这里等不到它。
+      TrashOriginals.running = Future.value();
+      submitted = false;
+      // 分享进来的没有识别任务，原生那边给的是空编号；自己打开的什么都没有。
+      opened = shared ? '' : null;
+      final settle = pumper(tester);
+      tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.resumed);
+
+      await tester.pumpWidget(UncontrolledProviderScope(container: container, child: const ChengtuanApp()));
+      await settle();
+      api.answer.complete(_response([
+        {'type': 'expense', 'amount_cents': 100, 'title': '甲', 'image_indexes': [0]},
+        {'type': 'expense', 'amount_cents': 200, 'title': '乙', 'image_indexes': <int>[]},
+      ]));
+      await settle();
+      expect(find.byType(AiImportPage), findsOneWidget);
+      expect(returned, isEmpty);
+      await tester.tap(find.byKey(const ValueKey('ai-close-button')));
+      await settle();
+      expect(find.byType(AiImportPage), findsNothing);
+      expect(returned, shared ? [null] : isEmpty);
+
+      await tester.pumpWidget(const SizedBox());
+      await tester.runAsync(shutdown);
+    });
+  }
+
   // 放在最后：它会留下上一个测试里的「正在移」，别的测试等不到。
   testWidgets('卡片上记下的截图，打开 App 时一起移走，只问一次', (tester) async {
     SharedPreferences.setMockInitialValues({});

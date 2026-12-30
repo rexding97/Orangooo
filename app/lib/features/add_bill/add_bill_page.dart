@@ -383,6 +383,9 @@ class _AddBillPageState extends ConsumerState<AddBillPage> {
   int _refundedCents = 0;
   DateTime? _refundedAt;
 
+  /// 不计入收支：照常记下来，不算进支出、收入、预算和统计。
+  bool _excluded = false;
+
   // 报销
   ReimburseStatus _reimburseStatus = ReimburseStatus.none;
   int _reimburseCents = 0;
@@ -582,6 +585,7 @@ class _AddBillPageState extends ConsumerState<AddBillPage> {
         _reimburseCents = detail.bill.reimbursedAmount;
         _reimburseAt = detail.bill.reimbursedAt;
         _reimburseNote = detail.bill.reimburseNote;
+        _excluded = detail.bill.excluded;
         _discountCents = detail.bill.discountAmount > 0 ? detail.bill.discountAmount : 0;
         _originalCents = _discountCents > 0
             ? (detail.bill.originalAmount > detail.bill.amount
@@ -665,6 +669,7 @@ class _AddBillPageState extends ConsumerState<AddBillPage> {
       _reimburseCents,
       _reimburseAt?.millisecondsSinceEpoch,
       _reimburseNote,
+      _excluded,
       _originalCents,
       _discountCents,
       _refundedCents,
@@ -1793,6 +1798,7 @@ class _AddBillPageState extends ConsumerState<AddBillPage> {
                 recurringOccurrence: recurringOccurrence,
                 originalAmountCents: _discountCents > 0 ? _originalCents : 0,
                 discountAmountCents: _discountCents,
+                excluded: _excluded,
               );
           if (_reimburseStatus != ReimburseStatus.none) {
             final done = _reimburseStatus == ReimburseStatus.done;
@@ -1877,6 +1883,7 @@ class _AddBillPageState extends ConsumerState<AddBillPage> {
           tagIds: tagIds,
           originalAmountCents: _discountCents > 0 ? _originalCents : 0,
           discountAmountCents: _discountCents,
+          excluded: _excluded,
         );
         if (!lowering) await saveBill();
         final originalBill = _editingDetail?.bill;
@@ -2237,6 +2244,7 @@ class _AddBillPageState extends ConsumerState<AddBillPage> {
                         _buildDiscountChip(c),
                       if (_compact && _type == _EntryMode.expense && _refundedCents == 0) _buildRefundedChip(),
                       _buildReimburseSection(c),
+                      _buildExcludedSection(c),
                       if (!_isEdit && widget.draft == null) _buildRecurringSection(c),
                     ],
                   ],
@@ -2548,7 +2556,7 @@ class _AddBillPageState extends ConsumerState<AddBillPage> {
             mainAxisAlignment: MainAxisAlignment.center,
             children: [
               Text(
-                _moreOpen ? '收起' : widget.draft == null ? '更多：优惠、退款、报销、周期记账' : '更多：优惠、退款、报销',
+                _moreOpen ? '收起' : widget.draft == null ? '更多：优惠、退款、报销、不计入收支、周期记账' : '更多：优惠、退款、报销、不计入收支',
                 style: TextStyle(fontSize: 11.5, fontWeight: FontWeight.w700, color: c.text2),
               ),
               Icon(
@@ -3112,6 +3120,50 @@ class _AddBillPageState extends ConsumerState<AddBillPage> {
                   ),
                 ),
                 Icon(Icons.chevron_right_rounded, size: 16, color: c.text2),
+              ],
+            ),
+          ),
+        ),
+      ),
+    );
+  }
+
+  /// 不计入收支：帮人垫付的、借出去又还回来的，记下来备查，但不算进合计。
+  Widget _buildExcludedSection(AppColors c) {
+    return Padding(
+      padding: const EdgeInsets.fromLTRB(16, 10, 16, 0),
+      child: Material(
+        color: c.surface,
+        shape: RoundedRectangleBorder(
+          borderRadius: BorderRadius.circular(10),
+          side: BorderSide(color: c.border),
+        ),
+        clipBehavior: Clip.antiAlias,
+        child: InkWell(
+          key: const ValueKey('add-bill-excluded'),
+          onTap: () => setState(() => _excluded = !_excluded),
+          child: Padding(
+            padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 9),
+            child: Row(
+              children: [
+                Icon(Icons.calculate_outlined, size: 15, color: c.text2),
+                const SizedBox(width: 6),
+                Text('计入收支', style: TextStyle(fontSize: 11.5, fontWeight: FontWeight.w800, color: c.text)),
+                const SizedBox(width: 8),
+                Expanded(
+                  child: Text(
+                    _excluded ? '不计入：照常留着，不算进支出、收入、预算和统计' : '照常计入',
+                    key: const ValueKey('add-bill-excluded-label'),
+                    maxLines: 2,
+                    overflow: TextOverflow.ellipsis,
+                    style: TextStyle(fontSize: 11, fontWeight: FontWeight.w700, color: _excluded ? c.pInk : c.text2),
+                  ),
+                ),
+                Icon(
+                  _excluded ? Icons.check_box_outline_blank_rounded : Icons.check_box_rounded,
+                  size: 17,
+                  color: _excluded ? c.text2 : c.pInk,
+                ),
               ],
             ),
           ),

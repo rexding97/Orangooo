@@ -525,7 +525,7 @@ void main() {
     await tester.tap(_key('review-row-$id-0'));
     await _App.settle(tester);
     expect(find.text('第 2 笔 · 共 3 笔'), findsOneWidget);
-    expect(find.text('更多：优惠、退款、报销'), findsOneWidget);
+    expect(find.text('更多：优惠、退款、报销、不计入收支'), findsOneWidget);
     await tester.enterText(find.widgetWithText(TextField, '三明治'), '鸡蛋三明治');
     await tester.testTextInput.receiveAction(TextInputAction.done);
     FocusManager.instance.primaryFocus?.unfocus();

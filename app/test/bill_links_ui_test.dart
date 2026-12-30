@@ -16,6 +16,7 @@ import 'package:chengtuan_ledger/data/providers.dart';
 import 'package:chengtuan_ledger/data/repositories/bill_repository.dart';
 import 'package:chengtuan_ledger/data/repositories/ledger_repository.dart';
 import 'package:chengtuan_ledger/data/seed/seed_data.dart';
+import 'package:chengtuan_ledger/features/add_bill/add_bill_page.dart';
 import 'package:chengtuan_ledger/features/bill_detail/bill_links_card.dart';
 import 'package:chengtuan_ledger/features/bills/bill_picker_page.dart';
 
@@ -40,6 +41,7 @@ void main() {
     double width = 390,
     double scale = 1,
     Future<void> Function()? arrange,
+    Widget Function(int billId)? page,
   }) async {
     tester.view.physicalSize = Size(width, 844);
     tester.view.devicePixelRatio = 1;
@@ -87,7 +89,7 @@ void main() {
         container: container,
         child: MaterialApp(
           theme: buildAppTheme(themeSpecById('')),
-          home: Scaffold(body: SingleChildScrollView(child: BillLinksCard(billId: ids[of]!))),
+          home: page?.call(ids[of]!) ?? Scaffold(body: SingleChildScrollView(child: BillLinksCard(billId: ids[of]!))),
         ),
       ),
     );
@@ -185,6 +187,31 @@ void main() {
     expect(find.textContaining('净支出 ¥300.00'), findsOneWidget);
     expect(find.textContaining('不计入收支'), findsOneWidget);
     expect(tester.takeException(), isNull);
+    await close(tester);
+  });
+
+  testWidgets('改账单的页面里也能标成不计入收支，再打开还是标着的', (tester) async {
+    await open(tester, page: (id) => AddBillPage(editBillId: id));
+    final row = key('add-bill-excluded');
+    if (row.evaluate().isEmpty) {
+      await tester.tap(key('add-bill-more-toggle'));
+      await wait(tester);
+    }
+    await tester.ensureVisible(row);
+    await wait(tester);
+    expect(find.text('照常计入'), findsOneWidget);
+    await tester.tap(row);
+    await wait(tester);
+    expect(find.textContaining('不计入：照常留着'), findsOneWidget);
+    // 金额键盘开着的时候保存按钮在它下面，先收起来。
+    if (key('add-bill-confirm').evaluate().isEmpty) {
+      await tester.tap(key('keypad-collapse'));
+      await wait(tester);
+    }
+    await tester.tap(key('add-bill-confirm'));
+    await wait(tester);
+    final saved = (await tester.runAsync(() => bills.getBill(ids['聚餐']!)))!;
+    expect((saved.excluded, saved.amount, saved.title), (true, 50000, '聚餐'));
     await close(tester);
   });
 

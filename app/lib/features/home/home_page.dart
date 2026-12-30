@@ -1823,8 +1823,8 @@ class _HomePageState extends ConsumerState<HomePage>
       var expense = 0;
       var income = 0;
       for (final item in dayItems) {
-        if (item.bill.type == BillType.expense) expense += item.netAmountCents;
-        if (item.bill.type == BillType.income) income += item.netAmountCents;
+        if (item.bill.type == BillType.expense) expense += item.countedCents;
+        if (item.bill.type == BillType.income) income += item.countedCents;
       }
       rows.add(_FeedRow.header(day, expense, income));
       for (final item in dayItems) {

@@ -13,6 +13,7 @@ BudgetPeriod budgetPeriodFrom(String value) =>
 
 /// 预算：总预算（categoryId 为空）或某个一级分类的预算，按月 / 按年重复。
 /// 一段时间里花掉的预算（分，已扣退款和报销）；[categoryId] 为空算全部支出，一级分类连同下面的小分类。
+/// 标了「不计入收支」的不占预算。
 int budgetSpentCents(Iterable<BillListItem> bills, int? categoryId, List<Category> categories) {
   final ids = {
     ?categoryId,
@@ -21,7 +22,7 @@ int budgetSpentCents(Iterable<BillListItem> bills, int? categoryId, List<Categor
   };
   return bills
       .where((it) => it.bill.type == BillType.expense && (categoryId == null || ids.contains(it.bill.categoryId)))
-      .fold(0, (sum, it) => sum + it.netAmountCents);
+      .fold(0, (sum, it) => sum + it.countedCents);
 }
 
 class BudgetRepository {

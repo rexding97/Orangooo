@@ -245,7 +245,8 @@ KindBreakdown computeKindBreakdown({
   var count = 0;
 
   for (final item in items) {
-    if (item.bill.type != type) continue;
+    // 不计入收支的不进分类占比和趋势。
+    if (item.bill.type != type || !item.counted) continue;
     final net = item.netAmountCents;
     total += net;
     count++;
@@ -326,6 +327,7 @@ StatsSnapshot computeStatsSnapshot({
   final memberIncome = <int, int>{};
   final seen = <int>{};
   for (final item in current) {
+    if (!item.counted) continue;
     final id = item.bill.memberId ?? 0;
     switch (item.bill.type) {
       case BillType.expense:
@@ -396,7 +398,8 @@ bool billMatchesCategory(
   int? subCategoryId,
   required Map<int, Category> categoryById,
 }) {
-  if (item.bill.type != _billTypeOf(kind)) return false;
+  // 和 [computeKindBreakdown] 同一个口径：点进去看到的账单加起来要等于那一块的金额。
+  if (item.bill.type != _billTypeOf(kind) || !item.counted) return false;
   final rawCat = item.bill.categoryId == null
       ? null
       : (categoryById[item.bill.categoryId] ?? item.category);

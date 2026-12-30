@@ -134,8 +134,11 @@ class AssistantBillMatcher {
     }
   }
 
-  bool matches(BillListItem it, AssistantQuery q) {
+  /// 标了「不计入收支」的平时查不出来：查出来的合计要和首页、统计对得上；带了 excluded 才只查它们。
+  /// [anyCounting] 不管这一条，用来数有几笔因此没算进去。
+  bool matches(BillListItem it, AssistantQuery q, {bool anyCounting = false}) {
     final b = it.bill;
+    if (!anyCounting && b.excluded != q.flags.contains('excluded')) return false;
     final typeOk = switch (q.type) {
       'income' => b.type == BillType.income,
       'all' => b.type != BillType.transfer,
@@ -207,6 +210,10 @@ Future<AssistantQueryResult> runAssistantQuery(
       end: nextDay(r.end),
     );
     final items = [for (final it in all) if (matcher.matches(it, query)) it];
+    // 条件都对得上、只因为不计入收支才没算进来的，告诉助手有几笔，免得用户以为漏了。
+    final left = query.flags.contains('excluded')
+        ? 0
+        : all.where((it) => !it.counted && matcher.matches(it, query, anyCounting: true)).length;
 
     var expense = 0, income = 0, refunded = 0, reimbursed = 0;
     final byCat = <String, List<int>>{}; // name -> [cents, count]
@@ -262,6 +269,7 @@ Future<AssistantQueryResult> runAssistantQuery(
         'expense_daily_avg': _yuan((expense / days).round()),
       if (refunded > 0) 'refunded': _yuan(refunded),
       if (reimbursed > 0) 'reimbursed': _yuan(reimbursed),
+      if (left > 0) 'excluded_count': left,
       'by_category': ranked(byCat),
       if (bySub.isNotEmpty) 'by_subcategory': ranked(bySub, 15),
       'by_member': ranked(byMember),
@@ -287,6 +295,9 @@ Future<AssistantQueryResult> runAssistantQuery(
             'account': matcher.accountName(it.bill),
           if (it.tags.isNotEmpty) 'tags': [for (final t in it.tags) t.name],
           if (it.refundedCents > 0) 'refunded': _yuan(it.refundedCents),
+          if (!it.counted) 'excluded': true,
+          if (it.main case final main?) 'main_id': main.id,
+          if (it.isMain) 'sub_count': it.subCount,
           if (it.overCents > 0) ...{
             'over': _yuan(it.overCents),
             'needs_check': '待核对',

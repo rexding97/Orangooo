@@ -12,7 +12,7 @@ void main() {
       bill: Bill(
         id: id, uuid: 'b$id', ledgerId: 1, type: type, amount: cents, occurredAt: at, title: title,
         note: '', merchant: '', account: '', reimburseStatus: ReimburseStatus.none, reimbursedAmount: 0,
-        reimburseNote: '', originalAmount: 0, discountAmount: 0, createdAt: at, updatedAt: at, rev: 1, deviceId: '',
+        reimburseNote: '', originalAmount: 0, discountAmount: 0, excluded: false, createdAt: at, updatedAt: at, rev: 1, deviceId: '',
       ),
       category: null, member: null, tags: const [], attachments: const [],
       refundedCents: refunded, netAmountCents: cents - refunded,

@@ -17,6 +17,10 @@ abstract final class HandoffSnapshot {
   static const _schema = 14;
   // 之后才有的表不在快照里。接收时必须是空的，交出时有内容就拒绝，不能悄悄丢下。
   static const _addedLater = {'moments'};
+  // 之后才加的列也不在快照里：接收时取默认值，交出时只要有一行不是默认值就拒绝。右边是「还是默认值」的条件。
+  static const _columnsAddedLater = {
+    'bills': {'excluded': 'excluded = 0', 'main_uuid': 'main_uuid IS NULL'},
+  };
   static const _batchSize = 128;
   static const _sync = 'id uuid created_at updated_at device_id rev deleted_at';
   // 固定每一列的含义与顺序。升级时不能因新增表、列而默认带出新数据。
@@ -327,10 +331,15 @@ abstract final class HandoffSnapshot {
       final info = await db
           .customSelect('PRAGMA table_info("${entry.key}")')
           .get();
-      final fields = entry.value.split(' ');
+      final later = _columnsAddedLater[entry.key] ?? const <String, String>{};
+      final fields = [...entry.value.split(' '), ...later.keys];
       if (fields.length != info.length ||
           !info.every((r) => fields.contains(r.read<String>('name')))) {
         throw FormatException('账本字段不兼容（${entry.key}）');
+      }
+      for (final unchanged in later.values) {
+        final used = await db.customSelect('SELECT 1 FROM "${entry.key}" WHERE NOT ($unchanged) LIMIT 1').get();
+        if (used.isNotEmpty) throw const FormatException('账本里有交接带不走的内容');
       }
     }
   }

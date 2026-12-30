@@ -113,6 +113,7 @@ const _firstStatementAfter = {
   12: '"assistant_messages"',
   13: '"row_versions"',
   14: '"moments"',
+  15: 'ADD COLUMN "excluded"',
 };
 
 void main() {
@@ -156,7 +157,7 @@ void main() {
     return file;
   }
 
-  for (var version = 1; version <= 14; version++) {
+  for (var version = 1; version <= 15; version++) {
     test('v$version 升级在语句上中断，都能原样退回再升完', () async {
       final base = await oldLedger(version);
       final before = _data(base);
@@ -166,7 +167,7 @@ void main() {
       await _open(full);
       final schema = _schema(reference);
       final data = _data(reference, stable: true);
-      expect(_version(reference), 15);
+      expect(_version(reference), 16);
       for (final table in ['bills', 'refunds', 'attachments']) {
         expect(data[table], hasLength(before[table]!.length));
       }
@@ -178,7 +179,7 @@ void main() {
         expect(_data(file), before, reason: '第 $n 条');
         expect(_schema(file), schemaBefore, reason: '第 $n 条');
         await _open(_FaultyDb(file));
-        expect(_version(file), 15, reason: '第 $n 条');
+        expect(_version(file), 16, reason: '第 $n 条');
         expect(_schema(file), schema, reason: '第 $n 条');
         expect(_data(file, stable: true), data, reason: '第 $n 条');
 
@@ -190,7 +191,7 @@ void main() {
         );
         expect(_version(half), version);
         await _open(_FaultyDb(half));
-        expect(_version(half), 15, reason: '半升级 第 $n 条');
+        expect(_version(half), 16, reason: '半升级 第 $n 条');
         expect(_schema(half), schema, reason: '半升级 第 $n 条');
         final rescued = _data(half, stable: true);
         // 重跑 v2 的分类回填时触发器可能已经在了，会多排几条内容没变的分类。
@@ -212,7 +213,7 @@ void main() {
       expect(_version(file), 0);
       expect(_schema(file), isEmpty);
       await _open(_FaultyDb(file));
-      expect(_version(file), 15);
+      expect(_version(file), 16);
       expect(_schema(file), schema);
     }
   });

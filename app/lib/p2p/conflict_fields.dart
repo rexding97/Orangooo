@@ -65,7 +65,7 @@ String conflictTitle(ConflictEntry entry) {
   ].join(' · ');
 }
 
-enum _Kind { text, money, time, date, flag, ref, number }
+enum _Kind { text, money, time, date, flag, ref, linked, number }
 
 /// 只列用户看得懂的内容；内部字段（排序、颜色、编号）不显示。
 const Map<String, (String, _Kind)> _fields = {
@@ -92,6 +92,8 @@ const Map<String, (String, _Kind)> _fields = {
   'reimbursed_amount': ('已报销', _Kind.money),
   'reimbursed_at': ('报销时间', _Kind.time),
   'reimburse_note': ('报销备注', _Kind.text),
+  'excluded': ('不计入收支', _Kind.flag),
+  'main_uuid': ('主账单', _Kind.linked),
   'emoji': ('图标', _Kind.text),
   'currency': ('币种', _Kind.text),
   'initial_balance': ('初始余额', _Kind.money),
@@ -165,6 +167,9 @@ String _format(String key, _Kind kind, Object? value, NameOf nameOf) {
     case _Kind.ref:
       // 编号对用户没有意义，查不到名字时如实说。
       return nameOf(text) ?? '已删除的内容';
+    case _Kind.linked:
+      // 账单没有名字可查，只说有没有关联。
+      return '关联了一笔';
     case _Kind.time || _Kind.date:
       final at = DateTime.tryParse(text)?.toLocal();
       if (at == null) return text;

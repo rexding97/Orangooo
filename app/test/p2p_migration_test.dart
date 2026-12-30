@@ -80,7 +80,7 @@ void main() {
     expect(await content(db), before);
     expect(await schema(db), full);
     expect(full.where((s) => s.startsWith('trigger trg_p2p_')), hasLength(20 * 3));
-    expect((await q(db, 'PRAGMA user_version')).single['user_version'], 15);
+    expect((await q(db, 'PRAGMA user_version')).single['user_version'], 16);
     // 没转成设备直连之前，照旧记账不产生版本。
     await db.customStatement("UPDATE bills SET merchant = '改了' WHERE uuid = 'b1'");
     expect(await q(db, 'SELECT 1 FROM row_versions'), isEmpty);
@@ -107,6 +107,43 @@ void main() {
     expect((await schema(db)).where((s) => s.startsWith('trigger trg_p2p_')), hasLength(20 * 3));
   });
 
+  test('v15 升级到 v16：账单多出「不计入收支」和「主账单」两列，原来的账单按没标、没关联，服务器进度退回起点重新拉', () async {
+    var db = open();
+    await seedIfNeeded(db);
+    await db.customStatement(
+      'INSERT INTO bills (ledger_id, uuid, created_at, updated_at, type, amount, occurred_at, merchant) '
+      "VALUES (1, 'b1', 1000, 1000, 'expense', 1234, 1000, '老账单')",
+    );
+    final full = await schema(db);
+    final bills = await q(db, 'SELECT uuid, amount, merchant FROM bills ORDER BY id');
+    expect(bills, isNotEmpty);
+    await db.customStatement('DROP INDEX idx_bills_main_uuid');
+    await db.customStatement('ALTER TABLE bills DROP COLUMN excluded');
+    await db.customStatement('ALTER TABLE bills DROP COLUMN main_uuid');
+    for (final (key, value) in [('since_seq', '120'), ('token', 'x'), ('ledger_uuid', 'book')]) {
+      await db.customStatement('INSERT INTO sync_meta (key, value) VALUES (?, ?)', [key, value]);
+    }
+    await db.customStatement('PRAGMA user_version = 15');
+    await db.close();
+
+    db = open();
+    addTearDown(db.close);
+    expect(await schema(db), full);
+    expect((await q(db, 'PRAGMA user_version')).single['user_version'], 16);
+    expect(await q(db, 'SELECT uuid, amount, merchant FROM bills ORDER BY id'), bills);
+    expect(await q(db, 'SELECT 1 FROM bills WHERE excluded <> 0 OR main_uuid IS NOT NULL'), isEmpty);
+    // 别的手机先升级、已经标过的账单，旧版收下时把这两项丢了，进度不退回去就补不上。
+    expect({for (final r in await q(db, 'SELECT key, value FROM sync_meta')) r['key']: r['value']},
+        {'token': 'x', 'ledger_uuid': 'book'});
+    // 改这两项和改别的一样，会进待推送队列。
+    final uuid = bills.first['uuid'];
+    await db.customStatement('DELETE FROM sync_outbox');
+    await db.customStatement('UPDATE bills SET excluded = 1 WHERE uuid = ?', [uuid]);
+    expect(await q(db, "SELECT row_uuid FROM sync_outbox WHERE table_name = 'bills'"), [
+      {'row_uuid': uuid},
+    ]);
+  });
+
   test('v14 升级到 v15：多出时光表，写一条会进待推送队列，服务器进度退回起点重新拉', () async {
     var db = open();
     await seedIfNeeded(db);
@@ -121,7 +158,7 @@ void main() {
     db = open();
     addTearDown(db.close);
     expect(await schema(db), full);
-    expect((await q(db, 'PRAGMA user_version')).single['user_version'], 15);
+    expect((await q(db, 'PRAGMA user_version')).single['user_version'], 16);
     // 旧版把别人记的时光当成不认识的表跳过了，进度不退回去就再也拿不到。
     expect({for (final r in await q(db, 'SELECT key, value FROM sync_meta')) r['key']: r['value']},
         {'token': 'x', 'ledger_uuid': 'book'});

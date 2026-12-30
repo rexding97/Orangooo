@@ -3286,6 +3286,32 @@ class $BillsTable extends Bills with TableInfo<$BillsTable, Bill> {
     requiredDuringInsert: false,
     defaultValue: const Constant(0),
   );
+  static const VerificationMeta _excludedMeta = const VerificationMeta(
+    'excluded',
+  );
+  @override
+  late final GeneratedColumn<bool> excluded = GeneratedColumn<bool>(
+    'excluded',
+    aliasedName,
+    false,
+    type: DriftSqlType.bool,
+    requiredDuringInsert: false,
+    defaultConstraints: GeneratedColumn.constraintIsAlways(
+      'CHECK ("excluded" IN (0, 1))',
+    ),
+    defaultValue: const Constant(false),
+  );
+  static const VerificationMeta _mainUuidMeta = const VerificationMeta(
+    'mainUuid',
+  );
+  @override
+  late final GeneratedColumn<String> mainUuid = GeneratedColumn<String>(
+    'main_uuid',
+    aliasedName,
+    true,
+    type: DriftSqlType.string,
+    requiredDuringInsert: false,
+  );
   @override
   List<GeneratedColumn> get $columns => [
     id,
@@ -3314,6 +3340,8 @@ class $BillsTable extends Bills with TableInfo<$BillsTable, Bill> {
     recurringOccurrence,
     originalAmount,
     discountAmount,
+    excluded,
+    mainUuid,
   ];
   @override
   String get aliasedName => _alias ?? actualTableName;
@@ -3501,6 +3529,18 @@ class $BillsTable extends Bills with TableInfo<$BillsTable, Bill> {
         ),
       );
     }
+    if (data.containsKey('excluded')) {
+      context.handle(
+        _excludedMeta,
+        excluded.isAcceptableOrUnknown(data['excluded']!, _excludedMeta),
+      );
+    }
+    if (data.containsKey('main_uuid')) {
+      context.handle(
+        _mainUuidMeta,
+        mainUuid.isAcceptableOrUnknown(data['main_uuid']!, _mainUuidMeta),
+      );
+    }
     return context;
   }
 
@@ -3618,6 +3658,14 @@ class $BillsTable extends Bills with TableInfo<$BillsTable, Bill> {
         DriftSqlType.int,
         data['${effectivePrefix}discount_amount'],
       )!,
+      excluded: attachedDatabase.typeMapping.read(
+        DriftSqlType.bool,
+        data['${effectivePrefix}excluded'],
+      )!,
+      mainUuid: attachedDatabase.typeMapping.read(
+        DriftSqlType.string,
+        data['${effectivePrefix}main_uuid'],
+      ),
     );
   }
 
@@ -3673,6 +3721,13 @@ class Bill extends DataClass implements Insertable<Bill> {
 
   /// 优惠金额（分）；原价 − 优惠金额 = 实付金额。
   final int discountAmount;
+
+  /// 不计入收支：账单照常留着、能搜到，但不算进支出、收入、预算和统计。
+  final bool excluded;
+
+  /// 主账单的 uuid；自己是主账单、或者没有关联时为空。只有一层：从账单不能再带从账单。
+  /// 故意不做成外键：主账单删了、还没同步到，都当作没有关联，找回来就又连上了。
+  final String? mainUuid;
   const Bill({
     required this.id,
     required this.uuid,
@@ -3700,6 +3755,8 @@ class Bill extends DataClass implements Insertable<Bill> {
     this.recurringOccurrence,
     required this.originalAmount,
     required this.discountAmount,
+    required this.excluded,
+    this.mainUuid,
   });
   @override
   Map<String, Expression> toColumns(bool nullToAbsent) {
@@ -3750,6 +3807,10 @@ class Bill extends DataClass implements Insertable<Bill> {
     }
     map['original_amount'] = Variable<int>(originalAmount);
     map['discount_amount'] = Variable<int>(discountAmount);
+    map['excluded'] = Variable<bool>(excluded);
+    if (!nullToAbsent || mainUuid != null) {
+      map['main_uuid'] = Variable<String>(mainUuid);
+    }
     return map;
   }
 
@@ -3795,6 +3856,10 @@ class Bill extends DataClass implements Insertable<Bill> {
           : Value(recurringOccurrence),
       originalAmount: Value(originalAmount),
       discountAmount: Value(discountAmount),
+      excluded: Value(excluded),
+      mainUuid: mainUuid == null && nullToAbsent
+          ? const Value.absent()
+          : Value(mainUuid),
     );
   }
 
@@ -3836,6 +3901,8 @@ class Bill extends DataClass implements Insertable<Bill> {
       ),
       originalAmount: serializer.fromJson<int>(json['originalAmount']),
       discountAmount: serializer.fromJson<int>(json['discountAmount']),
+      excluded: serializer.fromJson<bool>(json['excluded']),
+      mainUuid: serializer.fromJson<String?>(json['mainUuid']),
     );
   }
   @override
@@ -3872,6 +3939,8 @@ class Bill extends DataClass implements Insertable<Bill> {
       'recurringOccurrence': serializer.toJson<String?>(recurringOccurrence),
       'originalAmount': serializer.toJson<int>(originalAmount),
       'discountAmount': serializer.toJson<int>(discountAmount),
+      'excluded': serializer.toJson<bool>(excluded),
+      'mainUuid': serializer.toJson<String?>(mainUuid),
     };
   }
 
@@ -3902,6 +3971,8 @@ class Bill extends DataClass implements Insertable<Bill> {
     Value<String?> recurringOccurrence = const Value.absent(),
     int? originalAmount,
     int? discountAmount,
+    bool? excluded,
+    Value<String?> mainUuid = const Value.absent(),
   }) => Bill(
     id: id ?? this.id,
     uuid: uuid ?? this.uuid,
@@ -3933,6 +4004,8 @@ class Bill extends DataClass implements Insertable<Bill> {
         : this.recurringOccurrence,
     originalAmount: originalAmount ?? this.originalAmount,
     discountAmount: discountAmount ?? this.discountAmount,
+    excluded: excluded ?? this.excluded,
+    mainUuid: mainUuid.present ? mainUuid.value : this.mainUuid,
   );
   Bill copyWithCompanion(BillsCompanion data) {
     return Bill(
@@ -3982,6 +4055,8 @@ class Bill extends DataClass implements Insertable<Bill> {
       discountAmount: data.discountAmount.present
           ? data.discountAmount.value
           : this.discountAmount,
+      excluded: data.excluded.present ? data.excluded.value : this.excluded,
+      mainUuid: data.mainUuid.present ? data.mainUuid.value : this.mainUuid,
     );
   }
 
@@ -4013,7 +4088,9 @@ class Bill extends DataClass implements Insertable<Bill> {
           ..write('recurringRuleId: $recurringRuleId, ')
           ..write('recurringOccurrence: $recurringOccurrence, ')
           ..write('originalAmount: $originalAmount, ')
-          ..write('discountAmount: $discountAmount')
+          ..write('discountAmount: $discountAmount, ')
+          ..write('excluded: $excluded, ')
+          ..write('mainUuid: $mainUuid')
           ..write(')'))
         .toString();
   }
@@ -4046,6 +4123,8 @@ class Bill extends DataClass implements Insertable<Bill> {
     recurringOccurrence,
     originalAmount,
     discountAmount,
+    excluded,
+    mainUuid,
   ]);
   @override
   bool operator ==(Object other) =>
@@ -4076,7 +4155,9 @@ class Bill extends DataClass implements Insertable<Bill> {
           other.recurringRuleId == this.recurringRuleId &&
           other.recurringOccurrence == this.recurringOccurrence &&
           other.originalAmount == this.originalAmount &&
-          other.discountAmount == this.discountAmount);
+          other.discountAmount == this.discountAmount &&
+          other.excluded == this.excluded &&
+          other.mainUuid == this.mainUuid);
 }
 
 class BillsCompanion extends UpdateCompanion<Bill> {
@@ -4106,6 +4187,8 @@ class BillsCompanion extends UpdateCompanion<Bill> {
   final Value<String?> recurringOccurrence;
   final Value<int> originalAmount;
   final Value<int> discountAmount;
+  final Value<bool> excluded;
+  final Value<String?> mainUuid;
   const BillsCompanion({
     this.id = const Value.absent(),
     this.uuid = const Value.absent(),
@@ -4133,6 +4216,8 @@ class BillsCompanion extends UpdateCompanion<Bill> {
     this.recurringOccurrence = const Value.absent(),
     this.originalAmount = const Value.absent(),
     this.discountAmount = const Value.absent(),
+    this.excluded = const Value.absent(),
+    this.mainUuid = const Value.absent(),
   });
   BillsCompanion.insert({
     this.id = const Value.absent(),
@@ -4161,6 +4246,8 @@ class BillsCompanion extends UpdateCompanion<Bill> {
     this.recurringOccurrence = const Value.absent(),
     this.originalAmount = const Value.absent(),
     this.discountAmount = const Value.absent(),
+    this.excluded = const Value.absent(),
+    this.mainUuid = const Value.absent(),
   }) : uuid = Value(uuid),
        createdAt = Value(createdAt),
        updatedAt = Value(updatedAt),
@@ -4195,6 +4282,8 @@ class BillsCompanion extends UpdateCompanion<Bill> {
     Expression<String>? recurringOccurrence,
     Expression<int>? originalAmount,
     Expression<int>? discountAmount,
+    Expression<bool>? excluded,
+    Expression<String>? mainUuid,
   }) {
     return RawValuesInsertable({
       if (id != null) 'id': id,
@@ -4224,6 +4313,8 @@ class BillsCompanion extends UpdateCompanion<Bill> {
         'recurring_occurrence': recurringOccurrence,
       if (originalAmount != null) 'original_amount': originalAmount,
       if (discountAmount != null) 'discount_amount': discountAmount,
+      if (excluded != null) 'excluded': excluded,
+      if (mainUuid != null) 'main_uuid': mainUuid,
     });
   }
 
@@ -4254,6 +4345,8 @@ class BillsCompanion extends UpdateCompanion<Bill> {
     Value<String?>? recurringOccurrence,
     Value<int>? originalAmount,
     Value<int>? discountAmount,
+    Value<bool>? excluded,
+    Value<String?>? mainUuid,
   }) {
     return BillsCompanion(
       id: id ?? this.id,
@@ -4282,6 +4375,8 @@ class BillsCompanion extends UpdateCompanion<Bill> {
       recurringOccurrence: recurringOccurrence ?? this.recurringOccurrence,
       originalAmount: originalAmount ?? this.originalAmount,
       discountAmount: discountAmount ?? this.discountAmount,
+      excluded: excluded ?? this.excluded,
+      mainUuid: mainUuid ?? this.mainUuid,
     );
   }
 
@@ -4370,6 +4465,12 @@ class BillsCompanion extends UpdateCompanion<Bill> {
     if (discountAmount.present) {
       map['discount_amount'] = Variable<int>(discountAmount.value);
     }
+    if (excluded.present) {
+      map['excluded'] = Variable<bool>(excluded.value);
+    }
+    if (mainUuid.present) {
+      map['main_uuid'] = Variable<String>(mainUuid.value);
+    }
     return map;
   }
 
@@ -4401,7 +4502,9 @@ class BillsCompanion extends UpdateCompanion<Bill> {
           ..write('recurringRuleId: $recurringRuleId, ')
           ..write('recurringOccurrence: $recurringOccurrence, ')
           ..write('originalAmount: $originalAmount, ')
-          ..write('discountAmount: $discountAmount')
+          ..write('discountAmount: $discountAmount, ')
+          ..write('excluded: $excluded, ')
+          ..write('mainUuid: $mainUuid')
           ..write(')'))
         .toString();
   }
@@ -25319,6 +25422,8 @@ typedef $$BillsTableCreateCompanionBuilder = BillsCompanion Function({
   Value<String?> recurringOccurrence,
   Value<int> originalAmount,
   Value<int> discountAmount,
+  Value<bool> excluded,
+  Value<String?> mainUuid,
 });
 typedef $$BillsTableUpdateCompanionBuilder = BillsCompanion Function({
   Value<int> id,
@@ -25347,6 +25452,8 @@ typedef $$BillsTableUpdateCompanionBuilder = BillsCompanion Function({
   Value<String?> recurringOccurrence,
   Value<int> originalAmount,
   Value<int> discountAmount,
+  Value<bool> excluded,
+  Value<String?> mainUuid,
 });
 
 final class $$BillsTableReferences
@@ -25553,6 +25660,16 @@ class $$BillsTableFilterComposer extends Composer<_$AppDatabase, $BillsTable> {
 
   ColumnFilters<int> get discountAmount => $composableBuilder(
     column: $table.discountAmount,
+    builder: (column) => ColumnFilters(column),
+  );
+
+  ColumnFilters<bool> get excluded => $composableBuilder(
+    column: $table.excluded,
+    builder: (column) => ColumnFilters(column),
+  );
+
+  ColumnFilters<String> get mainUuid => $composableBuilder(
+    column: $table.mainUuid,
     builder: (column) => ColumnFilters(column),
   );
 
@@ -25782,6 +25899,16 @@ class $$BillsTableOrderingComposer
     builder: (column) => ColumnOrderings(column),
   );
 
+  ColumnOrderings<bool> get excluded => $composableBuilder(
+    column: $table.excluded,
+    builder: (column) => ColumnOrderings(column),
+  );
+
+  ColumnOrderings<String> get mainUuid => $composableBuilder(
+    column: $table.mainUuid,
+    builder: (column) => ColumnOrderings(column),
+  );
+
   $$LedgersTableOrderingComposer get ledgerId {
     final $$LedgersTableOrderingComposer composer = $composerBuilder(
       composer: this,
@@ -25930,6 +26057,12 @@ class $$BillsTableAnnotationComposer
     column: $table.discountAmount,
     builder: (column) => column,
   );
+
+  GeneratedColumn<bool> get excluded =>
+      $composableBuilder(column: $table.excluded, builder: (column) => column);
+
+  GeneratedColumn<String> get mainUuid =>
+      $composableBuilder(column: $table.mainUuid, builder: (column) => column);
 
   $$LedgersTableAnnotationComposer get ledgerId {
     final $$LedgersTableAnnotationComposer composer = $composerBuilder(
@@ -26087,6 +26220,8 @@ class $$BillsTableTableManager
                 Value<String?> recurringOccurrence = const Value.absent(),
                 Value<int> originalAmount = const Value.absent(),
                 Value<int> discountAmount = const Value.absent(),
+                Value<bool> excluded = const Value.absent(),
+                Value<String?> mainUuid = const Value.absent(),
               }) => BillsCompanion(
                 id: id,
                 uuid: uuid,
@@ -26114,6 +26249,8 @@ class $$BillsTableTableManager
                 recurringOccurrence: recurringOccurrence,
                 originalAmount: originalAmount,
                 discountAmount: discountAmount,
+                excluded: excluded,
+                mainUuid: mainUuid,
               ),
           createCompanionCallback:
               ({
@@ -26143,6 +26280,8 @@ class $$BillsTableTableManager
                 Value<String?> recurringOccurrence = const Value.absent(),
                 Value<int> originalAmount = const Value.absent(),
                 Value<int> discountAmount = const Value.absent(),
+                Value<bool> excluded = const Value.absent(),
+                Value<String?> mainUuid = const Value.absent(),
               }) => BillsCompanion.insert(
                 id: id,
                 uuid: uuid,
@@ -26170,6 +26309,8 @@ class $$BillsTableTableManager
                 recurringOccurrence: recurringOccurrence,
                 originalAmount: originalAmount,
                 discountAmount: discountAmount,
+                excluded: excluded,
+                mainUuid: mainUuid,
               ),
           withReferenceMapper: (p0) => p0
               .map(

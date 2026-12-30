@@ -438,6 +438,8 @@ class SyncEngine {
         data['recurring_occurrence'] = row['recurring_occurrence'];
         data['original_amount'] = row['original_amount'] ?? 0;
         data['discount_amount'] = row['discount_amount'] ?? 0;
+        data['excluded'] = _asBool(row['excluded']);
+        data['main_uuid'] = row['main_uuid'];
       case 'recurring_rules':
         data['ledger_uuid'] = maps.ledgers[row['ledger_id']] ?? '';
         data['enabled'] = _asBool(row['enabled']);
@@ -1467,6 +1469,12 @@ class SyncEngine {
             'recurring_occurrence': _str(data, 'recurring_occurrence'),
             'original_amount': _int(data, 'original_amount') ?? 0,
             'discount_amount': _int(data, 'discount_amount') ?? 0,
+            // v16 之前的版本不带这两项：按没标、没关联。
+            'excluded': _bool(data, 'excluded') ? 1 : 0,
+            'main_uuid': switch (_str(data, 'main_uuid')) {
+              final main? when main.isNotEmpty && main != record.uuid => main,
+              _ => null,
+            },
           },
           createdAt: createdAt,
           updatedAt: updatedAt,

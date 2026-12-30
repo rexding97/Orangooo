@@ -113,6 +113,13 @@ class Bills extends Table with SyncColumns {
   IntColumn get originalAmount => integer().withDefault(const Constant(0))();
   /// 优惠金额（分）；原价 − 优惠金额 = 实付金额。
   IntColumn get discountAmount => integer().withDefault(const Constant(0))();
+
+  // —— v16：不计入收支、主从账单 ——
+  /// 不计入收支：账单照常留着、能搜到，但不算进支出、收入、预算和统计。
+  BoolColumn get excluded => boolean().withDefault(const Constant(false))();
+  /// 主账单的 uuid；自己是主账单、或者没有关联时为空。只有一层：从账单不能再带从账单。
+  /// 故意不做成外键：主账单删了、还没同步到，都当作没有关联，找回来就又连上了。
+  TextColumn get mainUuid => text().nullable()();
 }
 
 /// 标签。

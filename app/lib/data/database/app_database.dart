@@ -65,7 +65,7 @@ class AppDatabase extends _$AppDatabase {
   }) => AppDatabase(driftDatabase(name: name), deviceId: deviceId, localId: localId);
 
   @override
-  int get schemaVersion => 15;
+  int get schemaVersion => 16;
 
   /// 需要同步的业务表（触发器覆盖）。v4 新增 recurring_rules，v5 新增 accounts，
   /// v7 新增 budgets / savings_goals / savings_entries / item_types / items / item_logs，
@@ -366,6 +366,11 @@ END
     'CREATE INDEX IF NOT EXISTS idx_moments_ledger_occurred ON moments (ledger_id, deleted_at, occurred_at)',
   );
 
+  /// 找一笔主账单带的从账单；绝大多数账单没有关联，只给有的建。
+  Future<void> _createV16Indexes() => customStatement(
+    'CREATE INDEX IF NOT EXISTS idx_bills_main_uuid ON bills (main_uuid) WHERE main_uuid IS NOT NULL',
+  );
+
   @override
   MigrationStrategy get migration => MigrationStrategy(
     onCreate: (m) => _atomically(schemaVersion, () async {
@@ -407,6 +412,7 @@ END
       await _createV11Indexes();
       await _createV14Indexes();
       await _createV15Indexes();
+      await _createV16Indexes();
       await _createSyncTriggers();
       await _createP2pTriggers();
     }),
@@ -570,6 +576,17 @@ END
         await _createSyncTriggers();
         await _createP2pTriggers();
         // 升级前服务器上别人记的时光已被旧版当作不认识的表跳过，游标也走过去了，从头再拉一遍。
+        await customStatement("DELETE FROM sync_meta WHERE key = 'since_seq'");
+      }
+      if (from < 16) {
+        // v15 → v16：账单多了「不计入收支」和「主账单」两列，表没有变。
+        // 极老、不完整的库可能没有账单表（同 v4 的处理），只改确实存在的。
+        if ((await _existingTables()).contains('bills')) {
+          await _addColumnIfMissing(m, bills, bills.excluded);
+          await _addColumnIfMissing(m, bills, bills.mainUuid);
+          await _createV16Indexes();
+        }
+        // 别的手机先升级、已经标过的账单，旧版收下时把这两项丢了；从头再拉一遍补上。
         await customStatement("DELETE FROM sync_meta WHERE key = 'since_seq'");
       }
     }),

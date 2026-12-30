@@ -3159,9 +3159,10 @@ class _AddBillPageState extends ConsumerState<AddBillPage> {
                     style: TextStyle(fontSize: 11, fontWeight: FontWeight.w700, color: _excluded ? c.pInk : c.text2),
                   ),
                 ),
+                // 不用勾选框：下面「记住这家店」用的是勾选框，两个挨着容易看混。
                 Icon(
-                  _excluded ? Icons.check_box_outline_blank_rounded : Icons.check_box_rounded,
-                  size: 17,
+                  _excluded ? Icons.toggle_off_outlined : Icons.toggle_on_rounded,
+                  size: 24,
                   color: _excluded ? c.text2 : c.pInk,
                 ),
               ],

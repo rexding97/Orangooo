@@ -485,6 +485,67 @@ void main() {
       expect(fake.openAppDetailsCalls, 0);
     });
 
+    testWidgets('vivo 上同时是受限应用时先教放行，不被通用提示盖住', (tester) async {
+      final fake = await open(
+        tester,
+        _FakeScreenshotCaptureService()
+          ..captureEnabled = false
+          ..state = const AccessibilityState(restricted: true, maker: 'vivo'),
+      );
+      expect(help(tester), contains('这台手机把橙团当成受限应用'));
+      expect(help(tester), contains('「解除限制」'));
+      expect(help(tester), contains('先去无障碍里点一次橙团'));
+      expect(help(tester), isNot(contains('保持限制')));
+
+      await tester.tap(find.byKey(const ValueKey('screenshot-open-app-details')));
+      await tester.pumpAndSettle();
+      expect(fake.openAppDetailsCalls, 1);
+    });
+
+    testWidgets('无障碍开着却没运行时，vivo 点明 i 管家和一键清理会强行停止', (tester) async {
+      await open(
+        tester,
+        _FakeScreenshotCaptureService()
+          ..state = const AccessibilityState(enabled: true, connected: false, maker: 'iqoo'),
+      );
+      expect(help(tester), contains('i 管家'));
+      expect(help(tester), contains('强行停止'));
+      expect(help(tester), contains('关掉，再打开一次'));
+
+      await tester.pumpWidget(const SizedBox());
+      await open(
+        tester,
+        _FakeScreenshotCaptureService()
+          ..state = const AccessibilityState(enabled: true, connected: false, maker: 'google'),
+      );
+      expect(help(tester), contains('强行停止'));
+      expect(help(tester), isNot(contains('i 管家')));
+    });
+
+    testWidgets('vivo 自己关上时分清马上弹回和清理后才关', (tester) async {
+      await open(
+        tester,
+        _FakeScreenshotCaptureService()
+          ..captureEnabled = false
+          ..state = const AccessibilityState(maker: 'vivo', restricted: false),
+      );
+      expect(help(tester), contains('马上弹回'));
+      expect(help(tester), contains('又自己关上'));
+      expect(help(tester), contains('一键清理'));
+      expect(help(tester), contains('在最近任务里把橙团锁住'));
+    });
+
+    testWidgets('说明旧版教过的页面规则和截屏开关不随换包名带过来', (tester) async {
+      await open(tester, _FakeScreenshotCaptureService());
+      final note = find.byKey(const ValueKey('screenshot-rules-migration-note'));
+      await tester.scrollUntilVisible(note, 150, scrollable: find.byType(Scrollable).first);
+      await tester.pumpAndSettle();
+      expect(
+        tester.widget<Text>(note).data,
+        allOf(contains('教过的页面规则'), contains('不会自动带过来'), contains('系统截图后问我')),
+      );
+    });
+
     testWidgets('显示状态、跳转无障碍设置并切换开关', (tester) async {
       final fake = _FakeScreenshotCaptureService();
       SharedPreferences.setMockInitialValues({});

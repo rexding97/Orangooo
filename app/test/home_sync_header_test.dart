@@ -34,6 +34,12 @@ class _FakeSyncService extends SyncService {
   bool _isServer = false;
   bool _loggedIn = false;
   int _pending = 0;
+  int syncNowCalls = 0;
+
+  @override
+  Future<void> syncNow() async {
+    syncNowCalls++;
+  }
 
   void set({
     SyncState? state,
@@ -147,6 +153,7 @@ void main() {
                   children: [
                     Expanded(
                       child: HomeSyncHeader(
+                        now: DateTime(2026, 12, 31, 9, 0),
                         scrolledDown: scrolledDown,
                         onScrollTop: () => scrollTopCalls++,
                       ),
@@ -202,17 +209,22 @@ void main() {
     expect(find.text('已同步'), findsNothing);
     expect(find.byKey(const ValueKey('home-sync-badge-idle')), findsNothing);
 
+    await tester.tap(find.byKey(const ValueKey('home-sync-logo')));
+    await tester.pumpAndSettle();
+    expect(h.readScrollTopCalls(), 1);
+    expect(h.service.syncNowCalls, 0);
+
     await tester.tap(find.byKey(const ValueKey('home-sync-dot')));
     await tester.pumpAndSettle();
     expect(find.text('同步方式页'), findsOneWidget);
-    expect(h.readScrollTopCalls(), 0);
+    expect(h.readScrollTopCalls(), 1);
 
     // 返回首页后点标题：回到最上面，不去同步设置。
     tester.state<NavigatorState>(find.byType(Navigator).first).pop();
     await tester.pumpAndSettle();
     await tester.tap(find.text('橙团记账'));
     await tester.pumpAndSettle();
-    expect(h.readScrollTopCalls(), 1);
+    expect(h.readScrollTopCalls(), 2);
     expect(find.text('同步方式页'), findsNothing);
 
     // 往下翻时副标题变回「回到最上面」，整行点按都回顶。
@@ -222,7 +234,7 @@ void main() {
     expect(find.byKey(const ValueKey('home-sync-dot')), findsNothing);
     await tester.tap(find.byKey(const ValueKey('home-scroll-top')));
     await tester.pumpAndSettle();
-    expect(h.readScrollTopCalls(), 2);
+    expect(h.readScrollTopCalls(), 3);
   });
 
   testWidgets('服务器同步：同步中、同步完成、同步失败文案、角标和动效都不同', (tester) async {
@@ -236,8 +248,13 @@ void main() {
     await tester.pump();
     await tester.pump(const Duration(milliseconds: 120));
     await tester.pump(const Duration(milliseconds: 120));
-    expect(statusText(tester), '同步中…');
+    expect(find.text('同步中…'), findsNothing);
+    expect(statusText(tester), isNot('同步中…'));
     expect(find.byKey(const ValueKey('home-sync-badge-syncing')), findsOneWidget);
+    await tester.tap(find.byKey(const ValueKey('home-sync-logo')));
+    await tester.pump(const Duration(milliseconds: 50));
+    expect(h.service.syncNowCalls, 1);
+    expect(h.readScrollTopCalls(), 0);
     final movingA = transformsSignature(tester);
     await tester.pump(const Duration(milliseconds: 240));
     expect(transformsSignature(tester), isNot(movingA), reason: '同步中团子和角标在动');
@@ -246,6 +263,9 @@ void main() {
     await tester.pumpAndSettle();
     expect(statusText(tester), '已同步');
     expect(find.byKey(const ValueKey('home-sync-badge-idle')), findsOneWidget);
+    await tester.tap(find.byKey(const ValueKey('home-sync-logo')));
+    await tester.pumpAndSettle();
+    expect(h.service.syncNowCalls, 2);
     final stillA = transformsSignature(tester);
     await tester.pump(const Duration(milliseconds: 300));
     expect(transformsSignature(tester), stillA, reason: '同步完成后停下来');
@@ -274,7 +294,8 @@ void main() {
     final h = await pumpHeader(tester, reduceMotion: true);
     h.service.set(isServer: true, loggedIn: true, state: SyncState.syncing);
     await tester.pumpAndSettle();
-    expect(statusText(tester), '同步中…');
+    expect(find.text('同步中…'), findsNothing);
+    expect(find.byKey(const ValueKey('home-sync-badge-syncing')), findsOneWidget);
     final a = transformsSignature(tester);
     await tester.pump(const Duration(milliseconds: 400));
     expect(transformsSignature(tester), a);
@@ -294,6 +315,9 @@ void main() {
     final h = await pumpHeader(tester, p2p: true, p2pPhase: SyncPhase.waitingPeer);
     expect(statusText(tester), '等待对方上线');
     expect(find.byTooltip('设备直连：等待对方上线 · 还有 2 条没同步'), findsOneWidget);
+    await tester.tap(find.byKey(const ValueKey('home-sync-logo')));
+    await tester.pumpAndSettle();
+    expect(h.backend.syncCalls, 1);
 
     h.backend.status = const SyncStatus(phase: SyncPhase.directUnavailable, pendingCount: 1);
     h.backend.notifyListeners();
@@ -309,7 +333,8 @@ void main() {
     await tester.pump();
     await tester.pump(const Duration(milliseconds: 100));
     expect(tester.takeException(), isNull);
-    expect(statusText(tester), '同步中…');
+    expect(find.text('同步中…'), findsNothing);
+    expect(find.byKey(const ValueKey('home-sync-badge-syncing')), findsOneWidget);
 
     h.service.set(state: SyncState.error);
     await tester.pumpAndSettle();

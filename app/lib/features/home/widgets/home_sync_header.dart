@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'dart:math' as math;
 
 import 'package:flutter/foundation.dart' show ValueListenable;
@@ -9,6 +10,7 @@ import '../../../core/router/app_router.dart';
 import '../../../core/theme/app_colors.dart';
 import '../../../core/theme/app_tints.dart';
 import '../../../core/theme/home_layout.dart';
+import '../../../core/utils/format.dart';
 import '../../../core/widgets/themed_svg.dart';
 import '../../../data/ledgers/ledger_contracts.dart';
 import '../../../data/ledgers/ledger_providers.dart';
@@ -16,19 +18,20 @@ import '../../../sync/sync_backend.dart';
 import '../../../sync/sync_providers.dart';
 import '../../../sync/sync_service.dart';
 
-/// 账单页左上角的标题块：把同步状态融进团子 logo 和副标题里。
+/// 账单页左上角的标题块：同步状态融进团子 logo 和副标题里。
 ///
-/// 同步中团子轻轻呼吸、右下角转同步标，下面写「同步中…」；
-/// 同步好团子轻轻一顿、角标变绿勾，下面写「已同步」；
-/// 同步失败团子左右摇头、角标变红叹号，下面写「同步失败」。
-/// 点这行状态字进同步设置，点标题或往下翻后仍回到最上面。
+/// 同步中只让团子轻轻呼吸、右下角转同步标，不写字；点团子 logo 就是手动同步一次。
+/// 同步好团子轻轻一顿、角标变绿勾，下面写「已同步」；失败摇头、红叹号，写「同步失败」。
+/// 点副标题进同步设置，点标题或往下翻后点顶部仍回到最上面；仅本机点团子也回顶。
 class HomeSyncHeader extends ConsumerStatefulWidget {
   const HomeSyncHeader({
     super.key,
+    required this.now,
     required this.scrolledDown,
     required this.onScrollTop,
   });
 
+  final DateTime now;
   final ValueListenable<bool> scrolledDown;
   final VoidCallback onScrollTop;
 
@@ -123,6 +126,7 @@ class _HomeSyncHeaderState extends ConsumerState<HomeSyncHeader>
             fullLabel:
                 '设备直连：${syncPhaseLabel(status.phase)}${pending > 0 ? ' · 还有 $pending 条没同步' : ''}',
             route: AppRoutes.ledgerSyncMode,
+            onSyncNow: () => backend.syncNow(),
           );
         },
       );
@@ -142,6 +146,7 @@ class _HomeSyncHeaderState extends ConsumerState<HomeSyncHeader>
           fullLabel:
               '服务器同步：${service.stateLabel}${pending > 0 ? ' · 待推送 $pending 条' : ''}',
           route: AppRoutes.ledgerSyncMode,
+          onSyncNow: () => service.syncNow(),
         );
       },
     );
@@ -163,20 +168,29 @@ class _HomeSyncHeaderState extends ConsumerState<HomeSyncHeader>
     required int pendingCount,
     required String fullLabel,
     required String route,
+    required Future<void> Function() onSyncNow,
   }) {
     final c = context.colors;
     final layout = ref.watch(homeLayoutProvider);
     final reduce = MediaQuery.disableAnimationsOf(context);
     _wantMotion(phase, reduce);
 
-    final sub = _subtitle(c, phase, mode, pendingCount);
+    final sub = _subtitle(c, phase, mode, pendingCount, layout.greeting);
+    final localOnly = phase == SyncPhase.off && mode == LedgerMode.local;
     return GestureDetector(
       key: const ValueKey('home-scroll-top'),
       behavior: HitTestBehavior.opaque,
       onTap: widget.onScrollTop,
       child: Row(
         children: [
-          _logoBadge(c, phase, pendingCount, reduce),
+          GestureDetector(
+            key: const ValueKey('home-sync-logo'),
+            behavior: HitTestBehavior.opaque,
+            onTap: localOnly
+                ? widget.onScrollTop
+                : () => unawaited(onSyncNow().catchError((Object _) {})),
+            child: _logoBadge(c, phase, pendingCount, reduce),
+          ),
           const SizedBox(width: 9),
           Expanded(
             child: Column(
@@ -388,7 +402,13 @@ class _HomeSyncHeaderState extends ConsumerState<HomeSyncHeader>
     SyncPhase phase,
     LedgerMode mode,
     int pendingCount,
-  ) =>
+    String greeting,
+  ) {
+    final greetingLabel = [
+      friendlyDate(widget.now),
+      if (greeting.isNotEmpty) greeting,
+    ].join(' · ');
+    return
       switch (phase) {
         SyncPhase.off => (
             text: mode == LedgerMode.local ? '仅本机' : '未开启同步',
@@ -396,7 +416,7 @@ class _HomeSyncHeaderState extends ConsumerState<HomeSyncHeader>
             dot: c.text2.withValues(alpha: 0.35),
             bold: false,
           ),
-        SyncPhase.syncing => (text: '同步中…', ink: c.pInk, dot: null, bold: true),
+        SyncPhase.syncing => (text: greetingLabel, ink: c.text2, dot: null, bold: false),
         SyncPhase.idle when pendingCount > 0 => (
             text: '$pendingCount 条待同步',
             ink: c.text2,
@@ -410,4 +430,5 @@ class _HomeSyncHeaderState extends ConsumerState<HomeSyncHeader>
         SyncPhase.waitingPeer => (text: '等待对方上线', ink: c.text2, dot: null, bold: false),
         SyncPhase.directUnavailable => (text: '无法直连', ink: c.warningInk, dot: null, bold: true),
       };
+  }
 }

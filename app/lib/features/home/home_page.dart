@@ -1574,6 +1574,7 @@ class _HomePageState extends ConsumerState<HomePage>
         children: [
           Expanded(
             child: HomeSyncHeader(
+              now: now,
               scrolledDown: _scrolledDown,
               onScrollTop: _scrollToTop,
             ),

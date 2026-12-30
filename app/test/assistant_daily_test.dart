@@ -237,6 +237,20 @@ void main() {
     await executor.undo(removed.undo);
     expect(((await event()).bills.length, (await event()).moments.length), (2, 1));
 
+    // 一件事和它的关联跟时光放在同一张表里，但不能被当成一条时光改掉、删掉。
+    final eventId = (await event()).event.id;
+    final linkUuid = (await events.getLinks(eventId)).first.uuid;
+    final linkId = (await (db.select(db.moments)..where((m) => m.uuid.equals(linkUuid))).getSingle()).id;
+    for (final id in [eventId, linkId]) {
+      expect(await moments.getMoment(id), isNull);
+      await expectLater(run(config([{'do': 'moment.delete', 'moment_id': id}])), fails('没有 $id 这条时光记录'));
+      await expectLater(
+        run(config([{'do': 'moment.update', 'moment_id': id, 'body': '改成别的'}])),
+        fails('没有 $id 这条时光记录'),
+      );
+    }
+    expect(((await event()).event.title, (await event()).bills.length), ('周六动物园', 2));
+
     await executor.undo(attached.undo);
     expect((await event()).isEmpty, isTrue);
     // 这件事建好以后又改过名、拆过又恢复过，最早那次「新建」就不能再撤销了，免得把后来的改动一起抹掉。

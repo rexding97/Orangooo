@@ -127,9 +127,10 @@ class MomentRepository {
         .get());
   }
 
+  /// 只认时光和收藏。一件事和它的关联也在这张表里，但不能当成一条时光来读、改、删。
   Future<MomentWithImages?> getMoment(int id) async {
     final row = await (db.select(db.moments)
-          ..where((m) => m.id.equals(id) & m.deletedAt.isNull()))
+          ..where((m) => m.id.equals(id) & m.deletedAt.isNull() & m.kind.isIn(const [note, collect])))
         .getSingleOrNull();
     if (row == null) return null;
     return MomentWithImages(
@@ -238,7 +239,7 @@ class MomentRepository {
   // 读当前值也在事务里，另一部手机的修改同步进来时才不会互相盖掉。
   Future<Moment> _current(int id, MomentWithImages? expected) async {
     final current = await (db.select(db.moments)
-          ..where((m) => m.id.equals(id) & m.deletedAt.isNull()))
+          ..where((m) => m.id.equals(id) & m.deletedAt.isNull() & m.kind.isIn(const [note, collect])))
         .getSingleOrNull();
     if (expected != null) {
       final images = await AttachmentRepository(db).getAttachments(AttachmentOwnerType.moment, id);

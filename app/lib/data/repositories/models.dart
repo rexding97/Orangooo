@@ -136,6 +136,28 @@ class BillListItem {
       attachments.length > 3 ? attachments.length - 3 : 0;
 }
 
+/// 回收站里留多久：删掉的账单、不要了的识别草稿都按这个算。
+const recycleBinKeep = Duration(days: 3);
+
+/// 回收站里的一笔账单。同步过来的删除也算：家人删的，这里一样能找回。
+class DeletedBill {
+  const DeletedBill({required this.bill, required this.category});
+
+  final Bill bill;
+  final Category? category;
+
+  DateTime get deletedAt => bill.deletedAt!;
+  String get title => billDisplayTitle(bill, category);
+}
+
+/// 一笔账单的主从关联：[self] 上有它挂在谁下面、连同从账单的合计；[subs] 是它带着的从账单，按时间从早到晚。
+class BillLinks {
+  const BillLinks({required this.self, this.subs = const []});
+
+  final BillListItem self;
+  final List<BillListItem> subs;
+}
+
 /// 账单详情模型。
 class BillDetail {
   const BillDetail({

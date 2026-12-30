@@ -32,6 +32,8 @@ class LedgerMigrationService {
   static const Set<String> _excludedPrefs = {
     'device.id',
     'server_account_token',
+    // 生理期记录（PeriodStore.prefsKey）是私人的，只留在这部手机上，不进任何能带走的文件。
+    'period_log_v1',
   };
   static const List<String> _excludedPrefixes = ['app_news_'];
 

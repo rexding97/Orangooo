@@ -5,6 +5,7 @@ import 'database/app_database.dart';
 import 'media/media_store.dart';
 import 'repositories/account_repository.dart';
 import 'repositories/attachment_repository.dart';
+import 'repositories/bill_merge.dart';
 import 'repositories/bill_repository.dart';
 import 'repositories/budget_repository.dart';
 import 'repositories/category_repository.dart';
@@ -49,6 +50,9 @@ final refundRepositoryProvider = Provider<RefundRepository>(
 );
 final recurringRepositoryProvider = Provider<RecurringRepository>(
   (ref) => RecurringRepository(ref.watch(appDatabaseProvider)),
+);
+final billMergerProvider = Provider<BillMerger>(
+  (ref) => BillMerger(ref.watch(appDatabaseProvider)),
 );
 final accountRepositoryProvider = Provider<AccountRepository>(
   (ref) => AccountRepository(ref.watch(appDatabaseProvider)),

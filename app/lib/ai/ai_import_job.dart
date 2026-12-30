@@ -867,8 +867,14 @@ class AiJobsController extends Notifier<List<AiJob>> {
     _pump();
   }
 
-  /// 取消（识别中）或丢弃（已完成）任务。
-  void remove(int id) {
+  /// 用完了（已经记下、收进了时光）的任务，不留底。
+  void remove(int id) => _drop(id, keep: false);
+
+  /// 用户不要了（放弃、丢弃、取消识别、全都不要）：截图和认出来的内容挪进回收站，
+  /// 留 [AiDraftStore.trashKeep] 这么久，期间能用 [restoreTrashed] 放回待核对。
+  void discard(int id) => _drop(id, keep: true);
+
+  void _drop(int id, {required bool keep}) {
     final job = byId(id);
     if (job == null) return;
     job._generation++;
@@ -876,12 +882,62 @@ class AiJobsController extends Notifier<List<AiJob>> {
     job._api?.close();
     job._api = null;
     _tracked.remove(job);
-    _forget(job);
+    if (keep) {
+      try {
+        _store!.trash(job._key);
+      } catch (_) {
+        _forget(job);
+      }
+    } else {
+      _forget(job);
+    }
     state = [
       for (final j in state)
         if (j.id != id) j,
     ];
     _pump();
+  }
+
+  /// 核对时选了不记的那几条，单独在回收站里留一份（截图跟着复制一份）。
+  /// 返回它在回收站里的名字；这次保存被撤销时用 [deleteTrashed] 删掉，免得放回来变成两份。
+  String? trashSkipped(AiJob job, List<AiDraftState> skipped) {
+    if (skipped.isEmpty || !job.stored || _disposed) return null;
+    try {
+      return _store!.trashCopy(job._key, {
+        'mode': job.mode.name,
+        'images': [for (final path in job.imagePaths) p.basename(path)],
+        'originals': [for (final o in job.originals) o?.toJson()],
+        // 放回来时是待核对的样子，不再带着「不记」。
+        'drafts': [for (final d in skipped) d.toJson(skipped)..remove('skip')],
+      });
+    } catch (_) {
+      return null;
+    }
+  }
+
+  /// 回收站里的识别草稿，最近丢的在前；过期的这时候清掉。
+  List<TrashedDraft> trashed({DateTime? now}) {
+    try {
+      return _store?.readTrash(now: now) ?? const [];
+    } catch (_) {
+      return const [];
+    }
+  }
+
+  /// 从回收站放回待核对；已经不在了返回 false。
+  Future<bool> restoreTrashed(String key) async {
+    await restored;
+    if (_disposed || _store!.restoreTrashed(key) == null) return false;
+    await (restored = _restore());
+    return true;
+  }
+
+  void deleteTrashed(String key) {
+    try {
+      _store?.deleteTrashed(key);
+    } catch (_) {
+      // 删不掉的过期后会再清一次。
+    }
   }
 
   void setViewing(int id, bool viewing) {

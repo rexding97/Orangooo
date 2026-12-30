@@ -56,6 +56,7 @@ import '../ledgers/ledger_writable.dart';
 import '../ledgers/moved_ledger_banner.dart';
 import '../time/time_page.dart';
 import 'widgets/bill_card.dart';
+import 'batch_more_actions.dart';
 import 'month_bills.dart';
 
 export 'month_bills.dart';
@@ -1109,6 +1110,24 @@ class _HomePageState extends ConsumerState<HomePage>
                   onTap: _batchPickReimburse,
                 ),
                 _batchAction(
+                  keyName: 'batch-action-counting',
+                  icon: Icons.calculate_outlined,
+                  label: '计不计入',
+                  onTap: () => _batchMore(batchSetCounting, items),
+                ),
+                _batchAction(
+                  keyName: 'batch-action-merge',
+                  icon: Icons.call_merge_rounded,
+                  label: '合并',
+                  onTap: () => _batchMore(batchMerge, items),
+                ),
+                _batchAction(
+                  keyName: 'batch-action-link',
+                  icon: Icons.account_tree_outlined,
+                  label: '设主从',
+                  onTap: () => _batchMore(batchLink, items),
+                ),
+                _batchAction(
                   keyName: 'batch-action-delete',
                   icon: Icons.delete_outline_rounded,
                   label: '删除',
@@ -1121,6 +1140,15 @@ class _HomePageState extends ConsumerState<HomePage>
         ),
       ),
     );
+  }
+
+  /// 不计入收支、合并、设主从：选中的账单按列表里的顺序交过去，做成了退出多选。
+  Future<void> _batchMore(
+    Future<void> Function(BuildContext, WidgetRef, List<BillListItem>, VoidCallback) action,
+    List<BillListItem> items,
+  ) async {
+    if (_requireSelection().isEmpty) return;
+    await action(context, ref, [for (final it in items) if (_selectedIds.contains(it.bill.id)) it], _exitSelection);
   }
 
   Future<void> _batchPickTags({required bool add}) async {

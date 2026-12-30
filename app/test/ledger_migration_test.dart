@@ -3,6 +3,7 @@ import 'dart:io';
 
 import 'package:archive/archive_io.dart';
 import 'package:chengtuan_ledger/data/backup/ledger_backup.dart';
+import 'package:chengtuan_ledger/features/period/period_store.dart';
 import 'package:chengtuan_ledger/data/backup/ledger_migration.dart';
 import 'package:chengtuan_ledger/data/database/app_database.dart';
 import 'package:chengtuan_ledger/data/database/tables.dart';
@@ -83,6 +84,7 @@ void main() {
       'appearance.themeId': 'mint',
       'ai_channel_v1': '{"model":"x"}',
       'device.id': 'keep-private',
+      PeriodStore.prefsKey: '{"periods":[["2026-12-01","2026-12-05"]]}',
       'server_account_token': 'secret-token',
       'app_news_checked_at_v1': 123,
     });
@@ -130,6 +132,9 @@ void main() {
     expect(prefsOut['appearance.themeId'], 'mint');
     expect(prefsOut['ai_channel_v1'], '{"model":"x"}');
     expect(prefsOut.containsKey('device.id'), isFalse);
+    // 生理期记录只留在这部手机上，迁移文件能存出去带走，不能带上它。
+    expect(PeriodStore.prefsKey, 'period_log_v1');
+    expect(prefsOut.containsKey(PeriodStore.prefsKey), isFalse);
     expect(prefsOut.containsKey('server_account_token'), isFalse);
     expect(prefsOut.keys.where((k) => '$k'.startsWith('app_news_')), isEmpty);
 

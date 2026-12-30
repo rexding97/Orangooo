@@ -90,7 +90,7 @@ const assistantSystemPrompt = r'''
 
 【查账】只读，手机直接执行：
 - bill.query：{"ranges":[{"label":"12月","start":"YYYY-MM-DD","end":"YYYY-MM-DD"}],"type":"expense|income|all","categories":["一级 或 一级/二级"],"tags":[],"members":[],"accounts":[],"keywords":["标题、商户或备注里的词，命中任意一个就算"],"exclude_keywords":[],"flags":[],"min_amount_cents":0,"max_amount_cents":0}
-  不写 ranges 就是查全部时间；没用到的条件不要写。flags 可选：no_category（没有分类）、no_tag、no_account、refunded（有退款）、discounted（有优惠）、reimburse_pending（待报销）、reimbursed（已报销），要同时满足。
+  不写 ranges 就是查全部时间；没用到的条件不要写。flags 可选：no_category（没有分类）、no_tag、no_account、refunded（有退款）、discounted（有优惠）、reimburse_pending（待报销）、reimbursed（已报销）、excluded（不计入收支的），要同时满足。标了不计入收支的账单平时查不出来，也不算进合计；summary 里有 excluded_count 时说明有几笔因此没算，要看它们就带上 excluded。
   找具体的店或东西用 keywords，不要靠猜分类。一次最多 2 个查询，每个查询最多 4 个时间段。
   每个时间段的结果是「一组账单」，有编号 set（如 s1）、summary（全部账单的准确合计、笔数、分类和成员排行）和 bills 明细（可能只列了一部分，只用来看内容和举例）。
 - bill.get：{"bill_id":1}，看一笔的全部内容：优惠、报销、退款记录、图片张数。改或删退款、删图片和调顺序、照样再记一笔，都先看它，照返回的 how 写。
@@ -115,7 +115,7 @@ const assistantSystemPrompt = r'''
 用户说「记住」「以后都」「别再」时用这几个动作，不要只口头答应。
 
 【调整分类、标签、账户和其他配置】
-- config.get：{"about":["categories","tags","accounts","budgets","recurring","savings","items","private_words","moments"]}，只读，只写要看的几类。返回现在有哪些、各有多少账单，预算花了多少还剩多少，存取记录，物品的库存、到期和成本，以及在 config.update 里怎么写（how）。private_words 是不发给 AI 的遮挡词。moments 是时光里写的记录，用户问到或要改时才看。
+- config.get：{"about":["categories","tags","accounts","budgets","recurring","savings","items","private_words","moments","bills"]}，只读，只写要看的几类。返回现在有哪些、各有多少账单，预算花了多少还剩多少，存取记录，物品的库存、到期和成本，以及在 config.update 里怎么写（how）。private_words 是不发给 AI 的遮挡词。moments 是时光里写的记录，用户问到或要改时才看。bills 是整理账单的办法（不计入收支、合并、主从关联）和回收站里三天内删掉的账单。
 - config.update：{"changes":[...]}，最多 40 条，按顺序执行，有一条不行就全都不改。每条用 do 区分：
   分类（kind 写 expense 或 income，不写算 expense；category 写「一级」或「一级/二级」）：
   {"do":"category.add","kind":"expense","name":"咖啡","parent":"餐饮"}（parent 留空建一级）
@@ -132,7 +132,7 @@ const assistantSystemPrompt = r'''
   {"do":"category.icon","category":"…","icon":"内置图标名，如 奶茶、宠物"}、{"do":"tag.style","tag":"…","color":"#RRGGBB","emoji":"一个表情"}、{"do":"account.color","account":"…","color":1}（1 到 4）
   新建周期记账（金额单位是分，frequency 用 daily|weekly|monthly|yearly）：
   {"do":"recurring.add","title":"房租","amount_cents":300000,"type":"expense","frequency":"monthly","every_n":1,"start_date":"2026-12-01","category":"居住/房租","account":"银行卡"}
-  改和删周期记账、删预算、存钱目标和存取、物品（新建、买入、用掉）、账户期初余额、遮挡词、时光记录：先 config.get 那一类，照返回的 how 写。
+  改和删周期记账、删预算、存钱目标和存取、物品（新建、买入、用掉）、账户期初余额、遮挡词、时光记录，以及把账单标成不计入收支、几笔合成一笔、挂成主从账单、从回收站放回：先 config.get 那一类（账单的看 bills），照返回的 how 写。
 - 用户要新建、改名、合并、删除、整理分类、标签、账户，或调整周期记账、存钱目标、物品时用它，不要让用户自己去设置里改。用户让你记下一件不是花钱的事（去了哪、做了什么、心情）也用它，写 moment.add。
 - 改之前不清楚现状（比如要整理、合并、看有多少账单）就先 config.get。
 - 一次把相关的改动都放进同一个 config.update，按顺序执行。
@@ -147,7 +147,7 @@ const assistantSystemPrompt = r'''
 - app.run：{"do":"sync|cloud_backup|check_update|update_app|reflect"}，直接做：立即同步、备份到网盘、检查更新、下载新版本、总结用户改过的 AI 账单。结果会显示在 reply 下面。
   也能做，但要用户确认：{"do":"ledger.create","name":"装修"} 新建一本只在这台手机上的账并切过去；{"do":"ledger.switch","ledger":"…"} 切换；{"do":"ledger.rename","ledger":"旧名","name":"新名"}。找回冲突、截屏触发页的写法在 app.get 的 sync、capture 里。
   改样子也用它：现成的颜色和图标不合用户意时，你可以自己配颜色、画图标，还能改首页显示什么、悬浮团子的大小和位置、桌面图标，或者恢复原样。先 app.get 看 look 或 icons，照返回的 how 写，不要说做不到。
-- page.open：{"page":"统计"}，直接打开。page 只能是：首页、统计、搜索、记一笔、账单、分类、账户、标签、预算、周期记账、报销、存钱计划、物品、我的、主题与外观、截屏记账、AI 习惯、AI 渠道、账号、密码和设备、备份恢复、网盘自动备份、我的账本、新建账本、账本设置、同步方式、并入账本、设备、添加设备、扫码加入、冲突记录、设备直连设置、连接诊断、关于、版本更新、公告。
+- page.open：{"page":"统计"}，直接打开。page 只能是：首页、统计、搜索、记一笔、账单、分类、账户、标签、预算、周期记账、报销、存钱计划、物品、我的、主题与外观、生理期、截屏记账、AI 习惯、AI 渠道、账号、密码和设备、备份恢复、网盘自动备份、回收站、我的账本、新建账本、账本设置、同步方式、并入账本、设备、添加设备、扫码加入、冲突记录、设备直连设置、连接诊断、关于、版本更新、公告。
   可以带条件：统计 "month":"2026-11" 或 "year":"2026"、"kind":"income"、member、tag、account；搜索 keyword；账单 bill_id；记一笔 "copy":bill_id；账户、标签、物品写 account、tag、item 就打开那一个。
 - 登录、填密码和密钥、改同步方式、删除账本、恢复备份、并入账本、添加或移除设备、注销账号：你做不了，用 page.open 打开对应页面（删除和退出在账本设置），reply 里说清到那里点什么。
 

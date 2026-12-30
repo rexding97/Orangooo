@@ -13,6 +13,7 @@ import '../data/database/tables.dart';
 import '../data/recurring/recurring_schedule.dart';
 import '../data/repositories/account_repository.dart';
 import '../data/repositories/attachment_repository.dart';
+import '../data/repositories/bill_merge.dart';
 import '../data/repositories/bill_repository.dart';
 import '../data/repositories/budget_repository.dart';
 import '../data/repositories/category_repository.dart';
@@ -30,6 +31,7 @@ import 'ai_preferences.dart';
 import 'ai_private_words.dart';
 import 'assistant_api.dart';
 
+part 'agent_config_bills.dart';
 part 'agent_config_more.dart';
 
 /// 一次最多调整多少项配置。
@@ -49,7 +51,7 @@ const Set<String> directConfigChanges = {
 /// 账户能选几种颜色，和 AccountKindIcon.colorCount 一致。
 const int _accountColors = 4;
 
-const List<String> _configSections = ['categories', 'tags', 'accounts', 'budgets', 'recurring', 'savings', 'items', 'private_words', 'moments'];
+const List<String> _configSections = ['categories', 'tags', 'accounts', 'budgets', 'recurring', 'savings', 'items', 'private_words', 'moments', 'bills'];
 
 /// 少用的几类怎么写，AI 查配置时才告诉它，免得每次提问都带着。
 const Map<String, String> configHow = {
@@ -80,6 +82,12 @@ const Map<String, String> configHow = {
       '{"do":"event.add","name":"周六动物园"}；{"do":"event.rename","event":"周六动物园","name":"…"}；'
       '{"do":"event.attach","event":"周六动物园","bill_ids":[12,13],"moment_ids":[4]} 圈进去，bill_ids 用查账得到的账单 id，两样至少写一样；'
       '移出用 event.detach，写法相同；{"do":"event.delete","event":"…"} 只拆掉这件事，账单和时光都留着',
+  'bills': '整理已经记下的账单，bill_ids 用查账得到的账单 id：'
+      '{"do":"bill.exclude","bill_ids":[12],"excluded":true} 标成不计入收支：账单照常留着、能搜到，不算进支出、收入、预算和统计（帮人垫付的、借出去又还回来的）；改回来写 false。'
+      '{"do":"bill.merge","bill_ids":[12,13]} 几笔合成一笔，金额相加，图片、退款、标签并到一笔上，其余几笔进回收站；同一笔记了两次的多写 "amount_cents"，填其中一笔的金额。支出和收入不能合，转账不能合。'
+      '{"do":"bill.link","main_id":12,"sub_ids":[13,14]} 把几笔挂到一笔主账单下面（同一次出门的几笔、别人转回来的钱），各自照常计入收支，主账单上能看到合计；只有一层，从账单不能再带从账单。{"do":"bill.unlink","bill_ids":[13]} 解除。'
+      '{"do":"bill.restore","bill_ids":[15]} 把回收站里的账单放回账本，退款和图片一起回来；回收站只留三天内删的，现有的在 trash 里。'
+      '不要了的识别草稿也在回收站里留三天，要用户自己打开「回收站」放回去',
   'private_words': '遮挡词是用户不想让 AI 看到的人名、小区名，这里只告诉你有几个：{"do":"word.add","word":"…"}、{"do":"word.remove","word":"…"}。对话里的〔隐私1〕就是已经遮住的词，要去掉它就原样写进 word。要看有哪些，打开「AI 习惯」',
 };
 
@@ -345,6 +353,7 @@ extension AgentConfigActions on AgentActionExecutor {
                 if (m.images.isNotEmpty) 'photos': m.images.length,
               },
           ],
+        if (about.contains('bills')) 'trash': await _trashForAgent(db),
         if (about.contains('moments'))
           'events': [
             for (final e in await EventRepository(db).getEvents())
@@ -398,6 +407,8 @@ extension AgentConfigActions on AgentActionExecutor {
     if (changes.any((c) => '${c['do']}'.startsWith('word.'))) types.add('遮挡词');
     if (changes.any((c) => '${c['do']}'.startsWith('moment.'))) types.add('时光');
     if (changes.any((c) => '${c['do']}'.startsWith('event.'))) types.add('一件事');
+    final touchesBills = changes.any((c) => _billChanges.contains(c['do']));
+    if (touchesBills) types.add('账单');
     final label = types.length == 1
         ? types.first
         : '${types.sublist(0, types.length - 1).join('、')}和${types.last}';
@@ -405,6 +416,7 @@ extension AgentConfigActions on AgentActionExecutor {
       if (r.categoryBills.isNotEmpty) '会移动 ${r.categoryBills.length} 笔账单的分类',
       if (r.tagBills.isNotEmpty) '会移动 ${r.tagBills.length} 笔账单的标签',
       if (r.accountBills.isNotEmpty) '会移动 ${r.accountBills.length} 笔账单的账户',
+      if (touchesBills) '会改动下面列出的账单',
     ];
     return AgentPreparedAction(
       action: action,
@@ -512,6 +524,7 @@ Map<String, dynamic> _normalizeChange(Object? raw) {
   final map = Map<String, dynamic>.from(raw);
   final doName = '${map['do'] ?? ''}'.trim();
   if (doName.isEmpty) throw const AgentActionException('缺少 do');
+  if (_billChanges.contains(doName)) return _normalizeBills(doName, map);
   if (_moreChanges.contains(doName)) return _normalizeMore(doName, map);
   switch (doName) {
     case 'category.add':
@@ -927,7 +940,10 @@ Future<_ConfigBatchResult> _applyConfigChanges(
       await _applyConfigChange(db, ledgerId, changes[i], result, recordUndo: recordUndo);
       // 记下改完的样子。排序和物品那几种自己记。
       final entry = result.undo.length > had ? result.undo.last : null;
-      if (entry != null && !_sortLabels.containsKey(entry['do']) && !_moreChanges.contains(entry['do'])) {
+      if (entry != null &&
+          !_sortLabels.containsKey(entry['do']) &&
+          !_moreChanges.contains(entry['do']) &&
+          !_billChanges.contains(entry['do'])) {
         entry['new'] = await _rowFields(db, entry['do'] as String, entry['id'] as int);
       }
     } on AgentActionException catch (e) {
@@ -949,6 +965,7 @@ Future<void> _applyConfigChange(
   required bool recordUndo,
 }) async {
   final doName = change['do'] as String;
+  if (_billChanges.contains(doName)) return _applyBills(db, change, result, recordUndo: recordUndo);
   if (_moreChanges.contains(doName)) return _applyMore(db, ledgerId, change, result, recordUndo: recordUndo);
   switch (doName) {
     case 'category.sort':
@@ -1881,6 +1898,7 @@ Future<void> _setAccountColor(AppDatabase db, Account a, int color) => AccountRe
 Future<bool> _undoConfigEntry(AppDatabase db, Map<String, dynamic> entry) async {
   final doName = '${entry['do'] ?? ''}';
   if (_sortLabels.containsKey(doName)) return _undoOrder(db, entry);
+  if (_billChanges.contains(doName)) return _undoBills(db, entry);
   if (_moreChanges.contains(doName)) return _undoMore(db, entry);
   final id = (entry['id'] as num?)?.toInt();
   if (id == null) return false;

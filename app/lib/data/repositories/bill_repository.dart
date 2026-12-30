@@ -346,6 +346,16 @@ class BillRepository {
     return _buildItems(subs);
   }
 
+  /// 一笔账单的主从关联；账单不在了返回 null。
+  Future<BillLinks?> getBillLinks(int billId) async {
+    final bill = await getBill(billId);
+    if (bill == null) return null;
+    final self = (await _buildItems([bill])).single;
+    return BillLinks(self: self, subs: self.isMain ? await getSubBills(billId) : const []);
+  }
+
+  Stream<BillLinks?> watchBillLinks(int billId) => watchWithTableUpdates(db, () => getBillLinks(billId));
+
   /// [bill] 挂着的主账单。主账单删了、还没同步到、或者自己也挂在别处（多台手机各关联各的会这样），都当作没有。
   Future<Bill?> _liveMain(Bill bill) async {
     final uuid = bill.mainUuid;
@@ -621,6 +631,22 @@ class BillRepository {
     }
     return restored;
   });
+
+  /// 回收站：[since] 以后删掉的账单，最近删的在前。更早删的还在库里，只是不再列出来。
+  Future<List<DeletedBill>> getDeletedBills({required DateTime since}) async {
+    final rows = await (db.select(db.bills)
+          ..where((b) => b.deletedAt.isBiggerOrEqualValue(since))
+          ..orderBy([(b) => OrderingTerm.desc(b.deletedAt), (b) => OrderingTerm.desc(b.id)]))
+        .get();
+    if (rows.isEmpty) return const [];
+    final categories = {for (final c in await db.select(db.categories).get()) c.id: c};
+    return [for (final b in rows) DeletedBill(bill: b, category: categories[b.categoryId])];
+  }
+
+  Stream<List<DeletedBill>> watchDeletedBills({DateTime Function()? now}) => watchWithTableUpdates(
+    db,
+    () => getDeletedBills(since: (now ?? DateTime.now)().subtract(recycleBinKeep)),
+  );
 
   /// 按删除清单恢复；之后又恢复过、再删过或改过的记录不动。返回恢复了几笔账单。
   Future<int> restoreDeletions(Iterable<BillDeletion> deletions) => db.transaction(() async {

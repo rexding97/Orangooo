@@ -437,4 +437,64 @@ void main() {
     expect(byName.length, 2);
     expect(byName.values, contains((6000, 294000)));
   });
+  test('助手能把账单标成不计入收支、挂成主从、合成一笔、从回收站放回，每一步都要确认、都能撤销', () async {
+    final repo = BillRepository(db);
+    final dinner = await bill(cents: 50000, title: '聚餐');
+    final cake = await bill(cents: 12000, title: '蛋糕');
+    final lent = await bill(cents: 30000, title: '帮同事垫的');
+    Future<Bill> row(int id) async => (await repo.getBill(id))!;
+
+    // 写法在 config.get 的 bills 里，回收站里有什么也在那儿。
+    final how = (await read('config.get', {'about': ['bills']}))['how'] as List;
+    expect(how.single, allOf(contains('bill.exclude'), contains('bill.merge'), contains('bill.link'), contains('bill.restore')));
+
+    // 不计入收支。
+    final excluded = await run(config([{'do': 'bill.exclude', 'bill_ids': [lent, cake], 'excluded': true}]));
+    expect(((await row(lent)).excluded, (await row(cake)).excluded, (await row(dinner)).excluded), (true, true, false));
+    final query = await read('bill.query', {'type': 'expense'});
+    final summary = ((query['ranges'] as List).single as Map)['summary'] as Map;
+    expect((summary['expense'], summary['excluded_count']), ('500.00', 2));
+    await expectLater(
+      run(config([{'do': 'bill.exclude', 'bill_ids': [lent], 'excluded': true}])),
+      fails('本来就不计入收支'),
+    );
+    await executor.undo(excluded.undo);
+    expect(((await row(lent)).excluded, (await row(cake)).excluded), (false, false));
+
+    // 主从账单。
+    final linked = await run(config([{'do': 'bill.link', 'main_id': dinner, 'sub_ids': [cake, lent]}]));
+    final mainUuid = (await row(dinner)).uuid;
+    expect(((await row(cake)).mainUuid, (await row(lent)).mainUuid), (mainUuid, mainUuid));
+    await expectLater(
+      run(config([{'do': 'bill.link', 'main_id': cake, 'sub_ids': [lent]}])),
+      fails('自己是从账单'),
+    );
+    final unlinked = await run(config([{'do': 'bill.unlink', 'bill_ids': [lent]}]));
+    expect((await row(lent)).mainUuid, isNull);
+    await executor.undo(unlinked.undo);
+    expect((await row(lent)).mainUuid, mainUuid);
+    await executor.undo(linked.undo);
+    expect(((await row(cake)).mainUuid, (await row(lent)).mainUuid), (null, null));
+
+    // 合并：合不了的说清原因；合成以后其余的进回收站；撤销原样回来。
+    await expectLater(run(config([{'do': 'bill.merge', 'bill_ids': [dinner]}])), fails('至少写 2 个'));
+    await expectLater(run(config([{'do': 'bill.merge', 'bill_ids': [dinner, 99999]}])), fails('没有 99999 这笔账单'));
+    final merged = await run(config([{'do': 'bill.merge', 'bill_ids': [dinner, cake]}]));
+    expect((await row(dinner)).amount, 62000);
+    expect(await repo.getBill(cake), isNull);
+    var trash = (await read('config.get', {'about': ['bills']}))['trash'] as List;
+    expect([for (final t in trash) (t as Map)['bill_id']], [cake]);
+    await executor.undo(merged.undo);
+    expect(((await row(dinner)).amount, (await row(cake)).amount), (50000, 12000));
+
+    // 从回收站放回：只认三天内删的。
+    await repo.softDeleteBill(lent);
+    trash = (await read('config.get', {'about': ['bills']}))['trash'] as List;
+    expect(((trash.single as Map)['bill_id'], (trash.single as Map)['title']), (lent, '帮同事垫的'));
+    await expectLater(run(config([{'do': 'bill.restore', 'bill_ids': [dinner]}])), fails('回收站里没有'));
+    final restored = await run(config([{'do': 'bill.restore', 'bill_ids': [lent]}]));
+    expect((await row(lent)).amount, 30000);
+    await executor.undo(restored.undo);
+    expect(await repo.getBill(lent), isNull);
+  });
 }

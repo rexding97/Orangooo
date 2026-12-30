@@ -33,6 +33,7 @@ import '../ledgers/ledger_widgets.dart';
 import '../ledgers/ledger_writable.dart';
 import '../reimburse/reimburse_editor.dart';
 import 'bill_detail_providers.dart';
+import 'bill_links_card.dart';
 
 /// 账单详情：图片轮播、字段、退款区块与净额；数据全部来自 [billDetailProvider]。
 class BillDetailPage extends ConsumerStatefulWidget {
@@ -267,6 +268,8 @@ class _BillDetailPageState extends ConsumerState<BillDetailPage> {
                           _buildInfoCard(context, detail, categories),
                           _buildReimburseCard(context, detail),
                           _buildRefundCard(context, detail, mediaStore),
+                          // 用得少的放在后面，报销和退款还在原来的位置。
+                          BillLinksCard(billId: detail.bill.id),
                         ],
                       ),
                     ),

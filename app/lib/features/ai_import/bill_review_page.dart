@@ -389,7 +389,7 @@ class _BillReviewPageState extends ConsumerState<BillReviewPage> {
           '这 ${_review.entries.length} 笔都不要了？',
           style: TextStyle(fontSize: 17, fontWeight: FontWeight.w800, color: c.text),
         ),
-        content: Text('还没记到账本里，丢掉后要重新截图识别。', style: TextStyle(fontSize: 13, color: c.text2)),
+        content: Text('还没记到账本里。丢掉后在回收站里留三天，可以找回来；过后就要重新截图识别。', style: TextStyle(fontSize: 13, color: c.text2)),
         actions: [
           TextButton(
             onPressed: () => Navigator.of(ctx).pop(false),
@@ -408,7 +408,7 @@ class _BillReviewPageState extends ConsumerState<BillReviewPage> {
     final jobs = ref.read(aiJobsProvider.notifier);
     final navigator = Navigator.of(context);
     for (final job in widget.jobs) {
-      jobs.remove(job.id);
+      jobs.discard(job.id);
     }
     navigator.pop();
   }

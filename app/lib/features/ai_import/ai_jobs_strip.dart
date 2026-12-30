@@ -209,10 +209,10 @@ class AiJobsStrip extends ConsumerWidget {
         ),
         content: Text(
           job.active
-              ? '识别会停下来，已经选的图片不会记账（相册里的原图不受影响）。'
+              ? '识别会停下来，已经选的图片不会记账（相册里的原图不受影响）。在回收站里留三天，可以找回来。'
               : (job.status == AiJobStatus.failed
-                    ? '丢弃后需要重新选图识别。'
-                    : '草稿还没保存，丢弃后需要重新选图识别。'),
+                    ? '在回收站里留三天，可以找回来；过后就要重新选图识别。'
+                    : '草稿还没保存。丢弃后在回收站里留三天，可以找回来；过后就要重新选图识别。'),
           style: TextStyle(fontSize: 12, color: c.text2, height: 1.5),
         ),
         actions: [
@@ -231,6 +231,6 @@ class AiJobsStrip extends ConsumerWidget {
         ],
       ),
     );
-    if (ok == true) ref.read(aiJobsProvider.notifier).remove(job.id);
+    if (ok == true) ref.read(aiJobsProvider.notifier).discard(job.id);
   }
 }

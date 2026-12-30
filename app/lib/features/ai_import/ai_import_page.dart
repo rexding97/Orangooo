@@ -197,7 +197,7 @@ class _AiImportPageState extends ConsumerState<AiImportPage> {
   void _cancel() {
     if (_closing) return;
     _closing = true;
-    _jobs.remove(_job!.id);
+    _jobs.discard(_job!.id);
     if (mounted) Navigator.of(context).pop();
   }
 
@@ -272,13 +272,14 @@ class _AiImportPageState extends ConsumerState<AiImportPage> {
       Navigator.of(context).pop();
       return;
     }
-    _jobs.remove(job.id);
     final id = savedId;
     if (id == null) {
-      // 在记一笔页面选了「放弃」：这次识别结果不要了。
+      // 在记一笔页面选了「放弃」：这次识别结果不要了，在回收站里留三天。
+      _jobs.discard(job.id);
       Navigator.of(context).pop();
       return;
     }
+    _jobs.remove(job.id);
     final bill = await ref.read(billRepositoryProvider).getBill(id);
     // 留一份 AI 原始草稿：用户当场或以后改了哪里，每日总结能对比出来。
     try {

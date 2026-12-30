@@ -100,6 +100,9 @@ class BillCard extends ConsumerWidget {
         item.hasRefund ||
         reimburseStatus != ReimburseStatus.none ||
         bill.recurringRuleId != null ||
+        !item.counted ||
+        item.isMain ||
+        item.isSub ||
         folded;
     final attachments = item.attachments;
     final extra = attachments.length - 3;
@@ -278,7 +281,8 @@ class BillCard extends ConsumerWidget {
                               style: TextStyle(
                                 fontSize: 16,
                                 fontWeight: FontWeight.w800,
-                                color: c.text,
+                                // 不计入收支的金额淡一点，一眼看得出没算进上面的合计。
+                                color: item.counted ? c.text : c.text2,
                                 height: 1.2,
                                 letterSpacing: -0.2,
                               ),
@@ -371,6 +375,20 @@ class BillCard extends ConsumerWidget {
                       if (folded) CandyTag('${attachments.length} 张图', background: c.surface2),
                       if (bill.recurringRuleId != null)
                         CandyTag('周期', background: c.c1Tint),
+                      if (!item.counted)
+                        CandyTag('不计入收支', key: ValueKey('bill-card-excluded-${bill.id}'), background: c.surface2),
+                      if (item.isMain)
+                        CandyTag(
+                          '主账单 · 带 ${item.subCount} 笔',
+                          key: ValueKey('bill-card-main-${bill.id}'),
+                          background: c.c1Tint,
+                        ),
+                      if (item.main case final main?)
+                        CandyTag(
+                          '从属 ${main.title.characters.take(8)}${main.title.characters.length > 8 ? '…' : ''}',
+                          key: ValueKey('bill-card-sub-${bill.id}'),
+                          background: c.c1Tint,
+                        ),
                       if (reimburseStatus == ReimburseStatus.pending)
                         CandyTag('待报销', background: c.c3Tint),
                       if (reimburseStatus == ReimburseStatus.done)

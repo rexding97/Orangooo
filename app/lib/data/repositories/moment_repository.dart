@@ -38,11 +38,19 @@ class MomentRepository {
   /// 「某笔账单或某条时光属于某件事」的一条关联，内容在 extra_json 里，界面上不直接显示。
   static const link = 'link';
 
+  /// 能当成「一条时光」读、改、删的只有这两类。
+  ///
+  /// 这张表里还放着一件事和它的关联，以后也可能有这一版不认识的类型。所以每一处读表都要写明
+  /// 要哪一类：这个仓库只碰这两类，一件事和关联只由 [EventRepository] 碰，别处不直接读这张表
+  /// （`moment_kinds_test` 会查）。不认识的类型照常同步、备份，但哪里都不显示。
+  static const entryKinds = [note, collect];
+
   /// [start, end) 之间的记录，新的在前。不给范围就是全部，[limit] 只取最近的几条。
-  /// 只取 [kind] 这一类；不认识的类型哪里都不显示。
+  /// 只取 [kind] 这一类，只能是时光或收藏。
   Future<List<MomentWithImages>> getMoments({
     DateTime? start, DateTime? end, int? limit, String kind = note,
   }) async {
+    _checkKind(kind);
     final query = db.select(db.moments)
       ..where((m) => m.deletedAt.isNull() & m.kind.equals(kind))
       ..orderBy([
@@ -64,7 +72,7 @@ class MomentRepository {
     final rows = await (db.select(db.moments)
           ..where((m) =>
               m.deletedAt.isNull() &
-              m.kind.isIn(const [note, collect]) &
+              m.kind.isIn(entryKinds) &
               (m.title.like(pattern, escapeChar: '\\') | m.body.like(pattern, escapeChar: '\\')))
           ..orderBy([
             (m) => OrderingTerm.desc(m.occurredAt),
@@ -117,12 +125,12 @@ class MomentRepository {
     return found;
   }
 
-  /// 按全局编号取几条（已删除的不算），新的在前。
+  /// 按全局编号取几条时光或收藏（已删除的不算），新的在前。编号指向别的类型时取不到。
   Future<List<MomentWithImages>> getByUuids(Iterable<String> uuids) async {
     final wanted = uuids.toSet().toList();
     if (wanted.isEmpty) return const [];
     return _withImages(await (db.select(db.moments)
-          ..where((m) => m.deletedAt.isNull() & m.uuid.isIn(wanted))
+          ..where((m) => m.deletedAt.isNull() & m.kind.isIn(entryKinds) & m.uuid.isIn(wanted))
           ..orderBy([(m) => OrderingTerm.desc(m.occurredAt), (m) => OrderingTerm.desc(m.id)]))
         .get());
   }
@@ -130,12 +138,31 @@ class MomentRepository {
   /// 只认时光和收藏。一件事和它的关联也在这张表里，但不能当成一条时光来读、改、删。
   Future<MomentWithImages?> getMoment(int id) async {
     final row = await (db.select(db.moments)
-          ..where((m) => m.id.equals(id) & m.deletedAt.isNull() & m.kind.isIn(const [note, collect])))
+          ..where((m) => m.id.equals(id) & m.deletedAt.isNull() & m.kind.isIn(entryKinds)))
         .getSingleOrNull();
     if (row == null) return null;
     return MomentWithImages(
       moment: row,
       images: await AttachmentRepository(db).getAttachments(AttachmentOwnerType.moment, id),
+    );
+  }
+
+  /// 撤销时用：删掉的也能取到，好核对它还是不是当初那一条。同样只认时光和收藏。
+  Future<Moment?> getRow(int id) => (db.select(db.moments)
+        ..where((m) => m.id.equals(id) & m.kind.isIn(entryKinds)))
+      .getSingleOrNull();
+
+  /// 把删掉的一条放回来，图片由调用方另行恢复。没删、不存在或不是时光时什么都不做。
+  Future<void> restoreMoment(int id) async {
+    final row = await getRow(id);
+    if (row == null || row.deletedAt == null) return;
+    await (db.update(db.moments)..where((m) => m.id.equals(id))).write(
+      MomentsCompanion(
+        deletedAt: const Value(null),
+        updatedAt: Value(DateTime.now()),
+        deviceId: Value(db.deviceId),
+        rev: Value(row.rev + 1),
+      ),
     );
   }
 
@@ -147,10 +174,11 @@ class MomentRepository {
     String title = '',
     String body = '',
     String mood = '',
-    String kind = 'note',
+    String kind = note,
     String source = '',
     List<NewAttachment> images = const [],
   }) async {
+    _checkKind(kind);
     _check(title: title, body: body, mood: mood, imageCount: images.length);
     final now = DateTime.now();
     return db.transaction(() async {
@@ -239,7 +267,7 @@ class MomentRepository {
   // 读当前值也在事务里，另一部手机的修改同步进来时才不会互相盖掉。
   Future<Moment> _current(int id, MomentWithImages? expected) async {
     final current = await (db.select(db.moments)
-          ..where((m) => m.id.equals(id) & m.deletedAt.isNull() & m.kind.isIn(const [note, collect])))
+          ..where((m) => m.id.equals(id) & m.deletedAt.isNull() & m.kind.isIn(entryKinds)))
         .getSingleOrNull();
     if (expected != null) {
       final images = await AttachmentRepository(db).getAttachments(AttachmentOwnerType.moment, id);
@@ -249,6 +277,10 @@ class MomentRepository {
     }
     if (current == null) throw const EditConflict('这条时光');
     return current;
+  }
+
+  static void _checkKind(String kind) {
+    if (!entryKinds.contains(kind)) throw ArgumentError.value(kind, 'kind', '这里只管时光和收藏');
   }
 
   static void _check({

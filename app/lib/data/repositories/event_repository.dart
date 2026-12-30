@@ -89,15 +89,23 @@ class EventRepository {
   });
 
   /// 撤销「拆掉」：这件事和当时还在的那几条关联一起回来。
+  /// 编号指的不是一件事、或者不是这件事的关联时不动它。
   Future<void> restoreEvent(int id, Iterable<String> linkUuids) => db.transaction(() async {
+    final event = await getRow(id);
+    if (event == null) throw StateError('这件事已经不在了');
     final now = DateTime.now();
-    final rows = await (db.select(db.moments)
-          ..where((m) => m.id.equals(id) | m.uuid.isIn(linkUuids.toList())))
+    final links = await (db.select(db.moments)
+          ..where((m) => m.kind.equals(MomentRepository.link) & m.uuid.isIn(linkUuids.toList())))
         .get();
-    for (final row in rows) {
+    for (final row in [event, for (final l in links) if (_parse(l)?.event == event.uuid) l]) {
       if (row.deletedAt != null) await _touch(row, const MomentsCompanion(deletedAt: Value(null)), now: now);
     }
   });
+
+  /// 撤销时用：拆掉的也能取到，好核对它还是不是当初那一件。只认一件事。
+  Future<Moment?> getRow(int id) => (db.select(db.moments)
+        ..where((m) => m.id.equals(id) & m.kind.equals(MomentRepository.event)))
+      .getSingleOrNull();
 
   /// 这件事现在有哪些关联（关联的编号、对方是哪笔账单或哪条时光）。
   Future<List<({String uuid, String? bill, String? moment})>> getLinks(int id) async => [
@@ -105,14 +113,29 @@ class EventRepository {
   ];
 
   /// 把账单、时光圈进这件事。已经在里面的不重复加。
+  ///
+  /// 只圈现在还在的账单、时光和收藏。编号指向别的东西（另一件事、一条关联、删掉的记录）时跳过，
+  /// 一件事里不会套着另一件事。
   Future<void> attach(int id, {Iterable<String> billUuids = const [], Iterable<String> momentUuids = const []}) =>
       db.transaction(() async {
         final event = await _event(id);
         final now = DateTime.now();
-        for (final (target, uuids) in [('bill', billUuids), ('moment', momentUuids)]) {
-          for (final targetUuid in uuids.toSet()) {
+        final wantedBills = billUuids.toSet().toList(), wantedMoments = momentUuids.toSet().toList();
+        final bills = wantedBills.isEmpty
+            ? const <String>[]
+            : [
+                for (final b in await (db.select(db.bills)
+                      ..where((b) => b.deletedAt.isNull() & b.uuid.isIn(wantedBills)))
+                    .get())
+                  b.uuid,
+              ];
+        final moments = [for (final m in await MomentRepository(db).getByUuids(wantedMoments)) m.moment.uuid];
+        for (final (target, uuids) in [('bill', bills), ('moment', moments)]) {
+          for (final targetUuid in uuids) {
             final uuid = linkUuid(event.uuid, target, targetUuid);
             final old = await (db.select(db.moments)..where((m) => m.uuid.equals(uuid))).getSingleOrNull();
+            // 编号是算出来的，撞上别的类型只可能是数据被人改坏了，不去动它。
+            if (old != null && old.kind != MomentRepository.link) continue;
             if (old == null) {
               await db.into(db.moments).insert(MomentsCompanion.insert(
                 uuid: uuid,
@@ -170,10 +193,8 @@ class EventRepository {
       event: event,
       // 圈进来以后被删掉的账单、时光自然就不在了，关联留着也不碍事。
       bills: await BillRepository(db).getItemsByUuids([for (final l in links) ?l.bill]),
-      moments: [
-        for (final m in await MomentRepository(db).getByUuids([for (final l in links) ?l.moment]))
-          if (m.moment.kind == MomentRepository.note || m.moment.kind == MomentRepository.collect) m,
-      ],
+      // 只会取到时光和收藏：关联指向另一件事或别的类型时这里取不到。
+      moments: await MomentRepository(db).getByUuids([for (final l in links) ?l.moment]),
     );
   }
 
@@ -183,17 +204,29 @@ class EventRepository {
         .get();
     final found = <({Moment row, String? bill, String? moment})>[];
     for (final row in rows) {
-      final Object? data;
-      try {
-        data = jsonDecode(row.extraJson);
-      } on FormatException {
-        continue;
-      }
-      if (data is! Map || data['event'] != eventUuid) continue;
-      final bill = data['bill'], moment = data['moment'];
-      found.add((row: row, bill: bill is String ? bill : null, moment: moment is String ? moment : null));
+      final link = _parse(row);
+      if (link == null || link.event != eventUuid) continue;
+      found.add((row: row, bill: link.bill, moment: link.moment));
     }
     return found;
+  }
+
+  /// 读一条关联。内容对不上格式的（别的版本写的、同步来的坏数据）当它不存在。
+  static ({String event, String? bill, String? moment})? _parse(Moment row) {
+    final Object? data;
+    try {
+      data = jsonDecode(row.extraJson);
+    } on FormatException {
+      return null;
+    }
+    if (data is! Map) return null;
+    final event = data['event'], bill = data['bill'], moment = data['moment'];
+    if (event is! String || event.isEmpty) return null;
+    final billUuid = bill is String && bill.isNotEmpty ? bill : null;
+    final momentUuid = moment is String && moment.isNotEmpty ? moment : null;
+    // 一条关联只指一样东西。
+    if ((billUuid == null) == (momentUuid == null)) return null;
+    return (event: event, bill: billUuid, moment: momentUuid);
   }
 
   Future<Moment> _event(int id) async {

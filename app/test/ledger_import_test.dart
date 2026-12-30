@@ -3,6 +3,8 @@ import 'dart:io';
 import 'package:chengtuan_ledger/data/database/app_database.dart';
 import 'package:chengtuan_ledger/data/ledgers/ledger_contracts.dart';
 import 'package:chengtuan_ledger/data/repositories/bill_repository.dart';
+import 'package:chengtuan_ledger/data/repositories/event_repository.dart';
+import 'package:chengtuan_ledger/data/repositories/moment_repository.dart';
 import 'package:chengtuan_ledger/sync/convert/auto_backup.dart';
 import 'package:chengtuan_ledger/sync/convert/convert_contracts.dart';
 import 'package:chengtuan_ledger/sync/convert/ledger_importer.dart';
@@ -47,6 +49,16 @@ void main() {
     await db.customStatement(
       "INSERT INTO bill_tags (uuid, created_at, updated_at, bill_id, tag_id) SELECT 'bt-1', 1, 1, b.id, t.id "
       "FROM bills b, tags t WHERE b.merchant = '店0' AND t.uuid = 'tag-own'",
+    );
+    // 一件事的关联把对方的编号写在内容里，并入时不会被逐字段改写，要靠账单和时光的编号不变才对得上。
+    final note = await MomentRepository(db).createMoment(
+      ledgerId: 1, occurredAt: DateTime(2026, 12, 2, 15), body: '带团子看了大熊猫',
+    );
+    final zoo = await EventRepository(db).createEvent(ledgerId: 1, name: '周六动物园');
+    await EventRepository(db).attach(
+      zoo,
+      billUuids: [(await (db.select(db.bills)..where((b) => b.merchant.equals('店0'))).getSingle()).uuid],
+      momentUuids: [(await MomentRepository(db).getMoment(note))!.moment.uuid],
     );
     final created = await phone.manager.create(
       name: '家',
@@ -104,6 +116,12 @@ void main() {
         containsAll([plan.targetMembers.keys.first, members.keys.last]),
       );
       expect(await query(target.db, 'SELECT uuid FROM recurring_rules'), ['rule-1']);
+      // 时光和一件事一起过来，这件事里圈着的还是那笔账单和那条时光。
+      final zoo = (await EventRepository(target.db).getEvents()).single;
+      expect(zoo.event.title, '周六动物园');
+      expect([for (final b in zoo.bills) b.bill.merchant], ['店0']);
+      expect([for (final m in zoo.moments) m.moment.body], ['带团子看了大熊猫']);
+      expect([for (final m in await MomentRepository(target.db).getMoments()) m.moment.body], ['带团子看了大熊猫']);
       expect(await query(target.db, 'SELECT uuid FROM ai_rules'), isEmpty);
       for (final a in await target.db.select(target.db.attachments).get()) {
         expect(target.mediaStore.originalFile(a.originalPath).existsSync(), isTrue);

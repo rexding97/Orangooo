@@ -36,16 +36,30 @@ String conflictTableLabel(String table) => switch (table) {
   _ => '其他内容',
 };
 
+// 时光表里放着几种东西，冲突提示要说清是哪一种；不认识的类型不说成时光。
+String _momentLabel(Object? kind) => switch (kind) {
+  null || '' || 'note' => '时光',
+  'collect' => '收藏',
+  'event' => '一件事',
+  'link' => '一件事里圈的一条',
+  _ => '其他内容',
+};
+
 /// 一句话说明是哪条记录，例如「账单 · 多肉葡萄 ¥23.50」。
 String conflictTitle(ConflictEntry entry) {
   final data = entry.lost.isNotEmpty ? entry.lost : entry.kept;
   String text(String key) => (data[key] ?? '').toString().trim();
-  final name = ['title', 'merchant', 'name', 'text', 'note', 'reason']
+  var name = ['title', 'merchant', 'name', 'text', 'note', 'reason']
       .map(text)
       .firstWhere((v) => v.isNotEmpty, orElse: () => '');
+  // 时光常常没有标题，拿正文开头认它，不把整篇放进一句话里。
+  if (name.isEmpty && text('body').isNotEmpty) {
+    final body = text('body').replaceAll(RegExp(r'\s+'), ' ');
+    name = body.length > 16 ? '${body.substring(0, 16)}…' : body;
+  }
   final amount = data['amount'];
   return [
-    conflictTableLabel(entry.table),
+    entry.table == 'moments' ? _momentLabel(data['kind']) : conflictTableLabel(entry.table),
     if (name.isNotEmpty) name,
     if (amount is num) formatCents(amount.toInt(), withSymbol: true),
   ].join(' · ');
@@ -63,6 +77,8 @@ const Map<String, (String, _Kind)> _fields = {
   'merchant': ('商家', _Kind.text),
   'name': ('名称', _Kind.text),
   'text': ('内容', _Kind.text),
+  'body': ('正文', _Kind.text),
+  'mood': ('心情', _Kind.text),
   'category_uuid': ('分类', _Kind.ref),
   'tag_uuid': ('标签', _Kind.ref),
   'parent_uuid': ('上级', _Kind.ref),

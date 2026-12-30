@@ -100,7 +100,7 @@ Map<String, dynamic> _normalizeMore(String doName, Map<String, dynamic> map) {
         if (add || map.containsKey(k)) out[k] = '${map[k] ?? ''}'.trim();
       }
       if (add && map['kind'] != null) {
-        if (!const [MomentRepository.note, MomentRepository.collect].contains(map['kind'])) {
+        if (!MomentRepository.entryKinds.contains(map['kind'])) {
           throw const AgentActionException('kind 只能是 note（时光）或 collect（收藏），不写就是时光');
         }
         out['kind'] = map['kind'];
@@ -329,10 +329,9 @@ Future<void> _applyMore(
       }
       final moments = <String>[];
       for (final momentId in (change['moment_ids'] as List).cast<int>()) {
+        // getMoment 只认时光和收藏，拿一件事或关联的编号来圈会在这里被拒。
         final moment = (await MomentRepository(db).getMoment(momentId))?.moment;
-        if (moment == null || moment.kind == MomentRepository.event || moment.kind == MomentRepository.link) {
-          throw AgentActionException('没有 $momentId 这条时光记录');
-        }
+        if (moment == null) throw AgentActionException('没有 $momentId 这条时光记录');
         moments.add(moment.uuid);
       }
       final inBills = {for (final b in detail.bills) b.bill.uuid};
@@ -488,20 +487,18 @@ Future<bool> _undoMore(AppDatabase db, Map<String, dynamic> entry) async {
     case 'moment.update':
     case 'moment.delete':
       final deleted = entry['do'] == 'moment.delete';
-      final row = await (db.select(db.moments)..where((m) => m.id.equals(id))).getSingleOrNull();
+      final repo = MomentRepository(db);
+      final row = await repo.getRow(id);
       if (row == null || row.uuid != entry['uuid']) return false;
       if ((row.deletedAt != null) != deleted) return false;
       // 之后又被人或另一部手机改过，撤销会盖掉新内容。
       if (row.rev != entry['rev']) throw const _UndoBlocked('这条时光后来又改过');
-      final repo = MomentRepository(db);
       if (entry['do'] == 'moment.add') {
         await repo.deleteMoment(id);
         return true;
       }
       if (deleted) {
-        await (db.update(db.moments)..where((m) => m.id.equals(id))).write(
-          MomentsCompanion(deletedAt: const Value(null), updatedAt: Value(now), deviceId: Value(db.deviceId), rev: Value(row.rev + 1)),
-        );
+        await repo.restoreMoment(id);
         for (final image in (entry['images'] as List? ?? const [])) {
           await AttachmentRepository(db).restoreAttachment((image as num).toInt());
         }
@@ -524,7 +521,7 @@ Future<bool> _undoMore(AppDatabase db, Map<String, dynamic> entry) async {
     case 'event.attach':
     case 'event.detach':
       final repo = EventRepository(db);
-      final row = await (db.select(db.moments)..where((m) => m.id.equals(id))).getSingleOrNull();
+      final row = await repo.getRow(id);
       if (row == null || row.uuid != entry['uuid']) return false;
       final what = entry['do'] as String;
       if ((row.deletedAt != null) != (what == 'event.delete')) return false;

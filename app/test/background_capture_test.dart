@@ -656,6 +656,51 @@ void main() {
     await tester.runAsync(shutdown);
   });
 
+  testWidgets('换安装包后只在系统里开了无障碍：首页说还差一步，去设置页打开开关后提示消失', (tester) async {
+    await loadTestFonts();
+    tester.view.physicalSize = const Size(780, 1688);
+    tester.view.devicePixelRatio = 2.0;
+    addTearDown(tester.view.reset);
+    await tester.runAsync(boot);
+    submitted = false;
+    pending = [];
+    var enabled = false;
+    var chosen = false;
+    messenger.setMockMethodCallHandler(channel, (call) async {
+      return switch (call.method) {
+        'isCaptureEnabled' => enabled,
+        'isAccessibilityEnabled' => true,
+        'getAccessibilityState' => <String, Object?>{'enabled': true, 'connected': true, 'other': false, 'chosen': chosen, 'maker': 'google'},
+        'consumePendingCapture' => <Object?>[],
+        _ => null,
+      };
+    });
+    final settle = pumper(tester);
+
+    await tester.pumpWidget(UncontrolledProviderScope(container: container, child: const ChengtuanApp()));
+    await settle();
+    expect(find.textContaining('截屏记账还差一步'), findsOneWidget);
+    await tester.tap(find.byKey(const ValueKey('home-capture-stopped')));
+    await settle();
+    expect(find.textContaining('截屏记账目前只支持 Android 手机'), findsOneWidget, reason: '到了截屏记账的设置页（测试机不是安卓）');
+
+    // 在设置页打开了开关，回到首页不用等下次打开 App，提示就没了。
+    enabled = true;
+    chosen = true;
+    await tester.binding.handlePopRoute();
+    await settle();
+    expect(find.byKey(const ValueKey('home-capture-stopped')), findsNothing);
+
+    // 用户自己关掉的不算「还差一步」，不催。
+    enabled = false;
+    tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.resumed);
+    await settle();
+    expect(find.byKey(const ValueKey('home-capture-stopped')), findsNothing);
+
+    await tester.pumpWidget(const SizedBox());
+    await tester.runAsync(shutdown);
+  });
+
   testWidgets('点开那一笔直接到确认页，关掉就回到刚才的应用', (tester) async {
     await loadTestFonts();
     tester.view.physicalSize = const Size(780, 1688);

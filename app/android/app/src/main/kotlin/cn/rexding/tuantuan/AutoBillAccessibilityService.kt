@@ -384,6 +384,8 @@ open class AutoBillAccessibilityService : AccessibilityService() {
          * - connected：服务真的在运行。开着却没在运行，多半是后台被系统清掉了，要关掉再开一次；
          * - other：开着的是另一个橙团（换包名前的旧版），两个在系统里名字一样，容易开错；
          * - restricted：这个安装包被系统当成侧载应用，要先解除限制才开得了；查不出来就没有这一项。
+         * - chosen：应用里的「启用截屏记账」有没有动过。换了安装包以后它是全新的、默认关着，
+         *   只在系统里开了无障碍的话团子不会弹，要提醒用户还差这一步。
          */
         fun accessibilityState(context: Context): Map<String, Any> = buildMap {
             val on = enabledServices(context)
@@ -392,6 +394,7 @@ open class AutoBillAccessibilityService : AccessibilityService() {
             put("connected", instance != null)
             put("other", AccessibilityNames.otherEdition(on.map { it.packageName to it.className }, context.packageName, mine))
             restrictedSettings(context)?.let { put("restricted", it) }
+            put("chosen", captureChosen(context))
             put("maker", Build.MANUFACTURER.orEmpty().lowercase())
         }
 
@@ -416,6 +419,10 @@ open class AutoBillAccessibilityService : AccessibilityService() {
                 diagLastError = "$what：${e.javaClass.simpleName} ${e.message ?: ""}".take(180)
             }
         }
+
+        /** 用户在应用里动过「启用截屏记账」没有；没动过和关掉了不一样。 */
+        private fun captureChosen(context: Context): Boolean =
+            context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE).contains(KEY_ENABLED)
 
         fun isCaptureEnabled(context: Context): Boolean {
             val prefs = context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
@@ -630,6 +637,8 @@ open class AutoBillAccessibilityService : AccessibilityService() {
         if (job != null || captures.isNotEmpty()) showJob()
         cleanupOldCaptures()
         watchShots()
+        // 只在系统里开了无障碍、应用里的开关还没动过：团子不会弹，当场说一声，不然用户以为都开好了。
+        if (!captureChosen(this)) toast("还差一步：打开橙团记账，在「我的 › 截屏记账」里启用")
     }
 
     /**

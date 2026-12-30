@@ -450,6 +450,41 @@ void main() {
       expect(help(tester), contains('保持限制'));
     });
 
+    testWidgets('无障碍开不了、开了又被系统关上：说明白，并告诉用户不靠它也能记', (tester) async {
+      final way = find.byKey(const ValueKey('screenshot-without-accessibility'));
+      final fake = await open(
+        tester,
+        _FakeScreenshotCaptureService()
+          ..captureEnabled = false
+          ..state = const AccessibilityState(maker: 'vivo'),
+      );
+      expect(help(tester), contains('又自己关上'));
+      expect(help(tester), contains('在最近任务里把橙团锁住'));
+      expect(tester.widget<Text>(way).data, allOf(contains('分享'), contains('回到刚才的应用'), contains('图记')));
+
+      // 别家手机不说 vivo 的事，但另一条路照样写着。
+      await tester.pumpWidget(const SizedBox());
+      await open(
+        tester,
+        _FakeScreenshotCaptureService()
+          ..captureEnabled = false
+          ..state = const AccessibilityState(maker: 'google'),
+      );
+      expect(help(tester), isNot(contains('又自己关上')));
+      expect(way, findsOneWidget);
+
+      // 开好、连上了就不用再提。
+      await tester.pumpWidget(const SizedBox());
+      await open(
+        tester,
+        _FakeScreenshotCaptureService()
+          ..accessibilityOn = true
+          ..state = const AccessibilityState(enabled: true, connected: true),
+      );
+      expect(way, findsNothing);
+      expect(fake.openAppDetailsCalls, 0);
+    });
+
     testWidgets('显示状态、跳转无障碍设置并切换开关', (tester) async {
       final fake = _FakeScreenshotCaptureService();
       SharedPreferences.setMockInitialValues({});

@@ -894,15 +894,21 @@ class _ScreenshotCaptureSettingsPageState
         '系统里开着的是旧版橙团的无障碍，新版要另外开：到列表里打开「$captureServiceName」；不带「新版」两个字的那个是旧版的，可以关掉。'
       else
         '在「已下载的应用 / 已安装的服务」里打开「$captureServiceName」。',
-      if (vivo)
-        '开的时候系统可能弹出风险提示：要选「解除限制」并验证锁屏密码，选「保持限制」就开不了。'
-      else if (_a11y.restricted == true)
+      if (vivo) ...[
+        '开的时候系统可能弹出风险提示：要选「解除限制」并验证锁屏密码，选「保持限制」就开不了。',
+        '打开以后过一会儿又自己关上：有的 vivo、iQOO 手机会把不是从应用商店安装的应用的无障碍关掉。'
+            '可以试试允许自启动、允许后台高耗电，并在最近任务里把橙团锁住；还是留不住，这台手机上就用下面的办法记。',
+      ] else if (_a11y.restricted == true)
         '这台手机把橙团当成「受限制」的应用，直接开会被系统拦下：先点下面的「打开应用信息」，在右上角 ⋮ 里选「允许受限制的设置」'
             '（有的手机叫「解除限制」），再回来开启。⋮ 里没有这一项时，先去无障碍里点一次橙团，被拦下以后就有了。'
       else
         '打不开或列表里没有：到应用信息页，点右上角 ⋮ →「允许受限制的设置」（有的手机叫「解除限制」），再回来开启。',
     ].join('\n');
   }
+
+  /// 无障碍开不了、留不住的手机上也有路可走：分享和图记都不经过无障碍。
+  static const _withoutAccessibility = '不靠无障碍也能记：照平时那样截图，在截图预览或相册里点「分享」，选「橙团记账」，'
+      '核对完会回到刚才的应用；或者在橙团里点底栏中间的团子「图记」选图。';
 
   /// 无障碍开没开、在不在运行；没弄好时在这里就能去弄。
   Widget _accessibilityBlock(AppColors c) {
@@ -955,6 +961,8 @@ class _ScreenshotCaptureSettingsPageState
           if (!running) ...[
             const SizedBox(height: 2),
             Text(_accessibilityHelp, key: const ValueKey('screenshot-accessibility-help'), style: small),
+            const SizedBox(height: 4),
+            Text(_withoutAccessibility, key: const ValueKey('screenshot-without-accessibility'), style: small),
             Wrap(
               spacing: 4,
               children: [

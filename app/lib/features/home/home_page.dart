@@ -383,6 +383,15 @@ class _HomePageState extends ConsumerState<HomePage>
     }
   }
 
+  /// 点了首页那条提示：要在系统里弄的去系统设置，要在应用里弄的去截屏记账的设置页，回来再看一次。
+  Future<void> _fixCaptureTrouble(_CaptureTrouble trouble) async {
+    if (trouble == _CaptureTrouble.off || trouble == _CaptureTrouble.otherEdition) {
+      return ref.read(screenshotCaptureServiceProvider).openAccessibilitySettings();
+    }
+    await context.push(AppRoutes.settingsScreenshotCapture);
+    if (mounted) await _checkCaptureStopped();
+  }
+
   Future<void> _checkCaptureStopped() async {
     final service = ref.read(screenshotCaptureServiceProvider);
     Future<_CaptureTrouble?> look() async {
@@ -390,6 +399,9 @@ class _HomePageState extends ConsumerState<HomePage>
       if (await service.isCaptureEnabled()) {
         if (!a11y.enabled) return _CaptureTrouble.off;
         if (a11y.stalled) return _CaptureTrouble.stalled;
+      } else if (a11y.enabled && !a11y.chosen && !a11y.otherEdition) {
+        // 系统里的无障碍开好了，应用里的开关却从没动过（换安装包后是全新的）：团子不会弹。
+        return _CaptureTrouble.oneStepLeft;
       }
       // 旧版的无障碍还开着：到了账单页弹出来的是旧版的团子，截了也记不进这里。新版开没开截屏记账都要说。
       return a11y.otherEdition ? _CaptureTrouble.otherEdition : null;
@@ -613,13 +625,13 @@ class _HomePageState extends ConsumerState<HomePage>
                             children: [
                               GestureDetector(
                                 key: const ValueKey('home-capture-stopped'),
-                                onTap: () => trouble == _CaptureTrouble.stalled
-                                    ? context.push(AppRoutes.settingsScreenshotCapture)
-                                    : ref.read(screenshotCaptureServiceProvider).openAccessibilitySettings(),
+                                onTap: () => _fixCaptureTrouble(trouble),
                                 child: NoticeBox(
                                   switch (trouble) {
                                     _CaptureTrouble.off => '截屏记账被系统关掉了，点这里重新打开无障碍',
                                     _CaptureTrouble.stalled => '截屏记账没在运行，团子不会弹；点这里看怎么恢复',
+                                    _CaptureTrouble.oneStepLeft =>
+                                      '无障碍已经开好了，截屏记账还差一步：点这里，打开「启用截屏记账」',
                                     _CaptureTrouble.otherEdition =>
                                       '旧版橙团的截屏记账还开着，弹出来的是旧版的团子，记不进这里。'
                                           '点这里，把名单里不带「新版」的那个关掉',
@@ -2661,13 +2673,16 @@ class _MonthArrow extends StatelessWidget {
   }
 }
 
-/// 截屏记账开着却用不了的两种情况。
+/// 截屏记账想用却用不了的几种情况。
 enum _CaptureTrouble {
   /// 系统里的无障碍被关掉了。
   off,
 
   /// 无障碍开着，服务却没在运行。
   stalled,
+
+  /// 无障碍开好了，应用里的「启用截屏记账」还没动过。
+  oneStepLeft,
 
   /// 换包名前的旧版橙团，它的无障碍还开着。
   otherEdition,

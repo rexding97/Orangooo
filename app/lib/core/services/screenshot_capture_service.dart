@@ -384,6 +384,7 @@ class AccessibilityState {
     this.connected = false,
     this.otherEdition = false,
     this.restricted,
+    this.chosen = true,
     this.maker = '',
   });
 
@@ -392,6 +393,8 @@ class AccessibilityState {
     connected: m['connected'] == true,
     otherEdition: m['other'] == true,
     restricted: m['restricted'] as bool?,
+    // 老的原生层不报这一项：当作动过，不多提醒。
+    chosen: m['chosen'] != false,
     maker: '${m['maker'] ?? ''}',
   );
 
@@ -406,6 +409,9 @@ class AccessibilityState {
 
   /// 系统把这个安装包当成侧载应用限制着，要先放行才开得了；查不出来是 null。
   final bool? restricted;
+
+  /// 应用里的「启用截屏记账」动过没有。换安装包以后是全新的，只在系统里开了无障碍还不够。
+  final bool chosen;
 
   /// 手机厂商，小写；各家解除限制的叫法不一样。
   final String maker;

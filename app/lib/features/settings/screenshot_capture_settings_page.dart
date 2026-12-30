@@ -52,7 +52,7 @@ class _ScreenshotCaptureSettingsPageState
   bool _loading = true;
   bool _android = true;
   bool _osSupported = true;
-  bool _accessibilityOn = false;
+  AccessibilityState _a11y = const AccessibilityState();
   bool _captureEnabled = false;
   bool _ocrOnly = false;
   bool _alwaysShow = false;
@@ -67,8 +67,13 @@ class _ScreenshotCaptureSettingsPageState
   bool _busy = false;
   Map<String, dynamic> _diag = const <String, dynamic>{};
 
+  bool get _accessibilityOn => _a11y.enabled;
+
   /// 真正在用：系统里关了无障碍，开关留着也没用，按关着显示。
   bool get _capturing => _osSupported && _accessibilityOn && _captureEnabled;
+
+  /// 都开着，服务却没在运行：后台被系统清掉了，或者刚装完还没连上。这时团子不会弹。
+  bool get _stalled => _capturing && !_a11y.connected;
 
   /// 用户打开过，后来无障碍被系统或用户关掉了；重新开启就恢复。
   bool get _stopped => _osSupported && _captureEnabled && !_accessibilityOn;
@@ -109,7 +114,7 @@ class _ScreenshotCaptureSettingsPageState
     }
     final results = await Future.wait<Object>([
       service.isScreenshotSupported(),
-      service.isAccessibilityEnabled(),
+      _readAccessibility(service),
       service.isCaptureEnabled(),
       service.isAlwaysShow(),
       service.getAutoHideSeconds(),
@@ -128,7 +133,7 @@ class _ScreenshotCaptureSettingsPageState
       _loading = false;
       _android = true;
       _osSupported = results[0] as bool;
-      _accessibilityOn = results[1] as bool;
+      _a11y = results[1] as AccessibilityState;
       _captureEnabled = results[2] as bool;
       _ocrOnly = ocrOnly;
       _alwaysShow = results[3] as bool;
@@ -141,6 +146,14 @@ class _ScreenshotCaptureSettingsPageState
     });
   }
 
+  /// 刚在系统里打开的那一两秒服务还在连：先别说它没在运行，等一下再看一次。
+  static Future<AccessibilityState> _readAccessibility(ScreenshotCaptureService service) async {
+    final now = await service.getAccessibilityState();
+    if (!now.stalled) return now;
+    await Future<void>.delayed(const Duration(milliseconds: 1200));
+    return service.getAccessibilityState();
+  }
+
   Future<void> _openAccessibilitySettings() async {
     await ref.read(screenshotCaptureServiceProvider).openAccessibilitySettings();
     if (!mounted) return;
@@ -150,7 +163,12 @@ class _ScreenshotCaptureSettingsPageState
   Future<void> _openAppDetails() async {
     await ref.read(screenshotCaptureServiceProvider).openAppDetailsSettings();
     if (!mounted) return;
-    showAppSnack(context, '右上角 ⋮ 里点「允许受限制的设置」，再回来开启无障碍');
+    showAppSnack(
+      context,
+      _accessibilityOn
+          ? '在这里允许自启动、后台运行不受限制，再回来把无障碍关掉重开一次'
+          : '右上角 ⋮ 里点「允许受限制的设置」，再回来开启无障碍',
+    );
   }
 
   Future<void> _toggleCapture(bool value) async {
@@ -864,32 +882,55 @@ class _ScreenshotCaptureSettingsPageState
   /// 现在点不了的整行变淡，一眼看得出和「关着」不一样。
   static Widget _dim(bool usable, Widget child) => usable ? child : Opacity(opacity: 0.5, child: child);
 
-  /// 无障碍开没开，没开时在这里就能去开。
+  /// 没开、或者开着却没在运行时该怎么办，照这台手机现在的情况说。
+  String get _accessibilityHelp {
+    if (_accessibilityOn) {
+      return '多半是橙团在后台被系统清掉了。到系统设置里把「橙团记账 · 截屏记账」关掉，再打开一次。\n'
+          '老是这样：在应用信息里允许自启动、后台运行不受限制（各家叫法不一样），或者在最近任务里把橙团锁住。';
+    }
+    final vivo = _a11y.maker.contains('vivo') || _a11y.maker.contains('iqoo');
+    return [
+      if (_a11y.otherEdition)
+        '系统里开着的是旧版橙团的无障碍，新版要另外开：列表里有两个「橙团记账 · 截屏记账」，把还关着的那个打开，旧版的那个可以关掉。'
+      else
+        '在「已下载的应用 / 已安装的服务」里打开「橙团记账 · 截屏记账」。',
+      if (vivo)
+        '开的时候系统可能弹出风险提示：要选「解除限制」并验证锁屏密码，选「保持限制」就开不了。'
+      else if (_a11y.restricted == true)
+        '这台手机把橙团当成「受限制」的应用，直接开会被系统拦下：先点下面的「打开应用信息」，在右上角 ⋮ 里选「允许受限制的设置」'
+            '（有的手机叫「解除限制」），再回来开启。⋮ 里没有这一项时，先去无障碍里点一次橙团，被拦下以后就有了。'
+      else
+        '打不开或列表里没有：到应用信息页，点右上角 ⋮ →「允许受限制的设置」（有的手机叫「解除限制」），再回来开启。',
+    ].join('\n');
+  }
+
+  /// 无障碍开没开、在不在运行；没弄好时在这里就能去弄。
   Widget _accessibilityBlock(AppColors c) {
     final on = _accessibilityOn;
+    final running = on && _a11y.connected;
     final small = TextStyle(fontSize: 10, fontWeight: FontWeight.w600, color: c.text2, height: 1.5);
     return Container(
       key: const ValueKey('screenshot-accessibility'),
       padding: const EdgeInsets.fromLTRB(12, 6, 8, 8),
-      decoration: BoxDecoration(color: on ? c.surface2 : c.warningTint, borderRadius: BorderRadius.circular(12)),
+      decoration: BoxDecoration(color: running ? c.surface2 : c.warningTint, borderRadius: BorderRadius.circular(12)),
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.start,
         children: [
           Row(
             children: [
               Icon(
-                on ? Icons.check_circle_rounded : Icons.error_outline_rounded,
+                running ? Icons.check_circle_rounded : Icons.error_outline_rounded,
                 size: 17,
-                color: on ? c.successInk : c.warningInk,
+                color: running ? c.successInk : c.warningInk,
               ),
               const SizedBox(width: 6),
               Expanded(
                 child: Text(
-                  on ? '无障碍已开启' : '无障碍没开启',
-                  style: TextStyle(fontSize: 12, fontWeight: FontWeight.w800, color: on ? c.text : c.warningInk),
+                  running ? '无障碍已开启' : on ? '无障碍开着，但没在运行' : '无障碍没开启',
+                  style: TextStyle(fontSize: 12, fontWeight: FontWeight.w800, color: running ? c.text : c.warningInk),
                 ),
               ),
-              if (on)
+              if (running)
                 TextButton(
                   key: const ValueKey('screenshot-open-accessibility'),
                   onPressed: _openAccessibilitySettings,
@@ -899,17 +940,21 @@ class _ScreenshotCaptureSettingsPageState
                 FilledButton(
                   key: const ValueKey('screenshot-open-accessibility'),
                   onPressed: _openAccessibilitySettings,
-                  child: const Text('去开启', style: TextStyle(fontSize: 12, fontWeight: FontWeight.w800)),
+                  child: Text(on ? '去重开' : '去开启', style: const TextStyle(fontSize: 12, fontWeight: FontWeight.w800)),
                 ),
             ],
           ),
-          if (!on) ...[
+          if (running && _a11y.otherEdition) ...[
             const SizedBox(height: 2),
             Text(
-              '在「已下载的应用 / 已安装的服务」里打开「橙团记账 · 截屏记账」。\n'
-              '打不开或列表里没有：到应用信息页，点右上角 ⋮ →「允许受限制的设置」（有的手机叫「解除限制」），再回来开启。',
+              '旧版橙团的无障碍也还开着，两个名字一样。旧版已经不记账了，可以到系统设置里把它的关掉，免得弹出来的是旧版的团子。',
+              key: const ValueKey('screenshot-other-edition'),
               style: small,
             ),
+          ],
+          if (!running) ...[
+            const SizedBox(height: 2),
+            Text(_accessibilityHelp, key: const ValueKey('screenshot-accessibility-help'), style: small),
             Wrap(
               spacing: 4,
               children: [
@@ -963,6 +1008,8 @@ class _ScreenshotCaptureSettingsPageState
                       Text(
                         !_osSupported
                             ? '这台手机用不了截屏记账'
+                            : _stalled
+                            ? '截屏记账没在运行'
                             : _capturing
                             ? '截屏记账已就绪'
                             : _stopped
@@ -978,6 +1025,8 @@ class _ScreenshotCaptureSettingsPageState
                       Text(
                         !_osSupported
                             ? '系统低于 Android 11，无法悬浮截屏'
+                            : _stalled
+                            ? '无障碍开着，服务却没连上，照下面的办法重新连一次'
                             : _capturing
                             ? '到支持的应用里打开账单页就会出现悬浮球'
                             : _stopped

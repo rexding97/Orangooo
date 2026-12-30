@@ -597,6 +597,54 @@ void main() {
     await tester.runAsync(shutdown);
   });
 
+  testWidgets('无障碍开着但服务没在运行：首页也提示，点了去看怎么恢复', (tester) async {
+    await loadTestFonts();
+    tester.view.physicalSize = const Size(780, 1688);
+    tester.view.devicePixelRatio = 2.0;
+    addTearDown(tester.view.reset);
+    await tester.runAsync(boot);
+    submitted = false;
+    pending = [];
+    var connected = false;
+    final calls = <String>[];
+    messenger.setMockMethodCallHandler(channel, (call) async {
+      calls.add(call.method);
+      return switch (call.method) {
+        'isCaptureEnabled' => true,
+        'isAccessibilityEnabled' => true,
+        'getAccessibilityState' => <String, Object?>{'enabled': true, 'connected': connected, 'other': false, 'maker': 'google'},
+        'consumePendingCapture' => <Object?>[],
+        _ => null,
+      };
+    });
+    final settle = pumper(tester);
+
+    await tester.pumpWidget(UncontrolledProviderScope(container: container, child: const ChengtuanApp()));
+    await settle();
+    // App 刚起来时服务可能还在连，先不提示；过两秒还没连上才算。
+    expect(find.byKey(const ValueKey('home-capture-stopped')), findsNothing);
+    await tester.pump(const Duration(seconds: 2));
+    await settle();
+    expect(find.textContaining('截屏记账没在运行'), findsOneWidget);
+
+    await tester.tap(find.byKey(const ValueKey('home-capture-stopped')));
+    await settle();
+    expect(calls, isNot(contains('openAccessibilitySettings')));
+    // 到了截屏记账的设置页（测试机不是安卓，页面只有一句说明）；该怎么恢复写在那一页上。
+    expect(find.textContaining('截屏记账目前只支持 Android 手机'), findsOneWidget);
+
+    // 照着做完服务连上了；回到首页提示就没了。
+    connected = true;
+    await tester.binding.handlePopRoute();
+    await settle();
+    tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.resumed);
+    await settle();
+    expect(find.byKey(const ValueKey('home-capture-stopped')), findsNothing);
+
+    await tester.pumpWidget(const SizedBox());
+    await tester.runAsync(shutdown);
+  });
+
   testWidgets('点开那一笔直接到确认页，关掉就回到刚才的应用', (tester) async {
     await loadTestFonts();
     tester.view.physicalSize = const Size(780, 1688);

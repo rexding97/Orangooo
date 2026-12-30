@@ -59,6 +59,8 @@ class AppChannels(private val app: Application, messenger: BinaryMessenger) {
             when (call.method) {
                 "isAccessibilityEnabled" ->
                     result.success(AutoBillAccessibilityService.isAccessibilityEnabled(app))
+                "getAccessibilityState" ->
+                    result.success(AutoBillAccessibilityService.accessibilityState(app))
                 "openAppDetailsSettings" -> {
                     try {
                         app.startActivity(

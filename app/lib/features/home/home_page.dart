@@ -278,8 +278,8 @@ class _HomePageState extends ConsumerState<HomePage>
   /// 截屏记账：原生侧点「确定」后拉起 App 时的待处理截图路径。
   StreamSubscription<CaptureSignal>? _captureSignals;
   bool _checkingCapture = false;
-  /// 截屏记账开着，系统里的无障碍却关了（不少手机会在后台关掉）。
-  bool _captureStopped = false;
+  /// 截屏记账开着却用不了：系统里的无障碍关了（不少手机会在后台关掉），或者开着但服务没在运行。
+  _CaptureTrouble? _captureTrouble;
 
   @override
   void initState() {
@@ -384,8 +384,20 @@ class _HomePageState extends ConsumerState<HomePage>
 
   Future<void> _checkCaptureStopped() async {
     final service = ref.read(screenshotCaptureServiceProvider);
-    final stopped = await service.isCaptureEnabled() && !await service.isAccessibilityEnabled();
-    if (mounted && stopped != _captureStopped) setState(() => _captureStopped = stopped);
+    Future<_CaptureTrouble?> look() async {
+      if (!await service.isCaptureEnabled()) return null;
+      final a11y = await service.getAccessibilityState();
+      return !a11y.enabled ? _CaptureTrouble.off : a11y.stalled ? _CaptureTrouble.stalled : null;
+    }
+
+    var now = await look();
+    if (now == _CaptureTrouble.stalled) {
+      // App 刚起来、刚在系统里打开的那一两秒服务还在连，等一下再看一次才算数。
+      await Future<void>.delayed(const Duration(seconds: 2));
+      if (!mounted) return;
+      now = await look();
+    }
+    if (mounted && now != _captureTrouble) setState(() => _captureTrouble = now);
   }
 
   /// 检查悬浮截屏和从其他应用分享进来的图片；AI 可用时自动开始识别。
@@ -587,7 +599,7 @@ class _HomePageState extends ConsumerState<HomePage>
                         ),
                       ),
                     ..._reviewNotices(context),
-                    if (_captureStopped)
+                    if (_captureTrouble case final trouble?)
                       SliverToBoxAdapter(
                         child: Padding(
                           padding: const EdgeInsets.fromLTRB(16, 4, 16, 8),
@@ -596,8 +608,15 @@ class _HomePageState extends ConsumerState<HomePage>
                             children: [
                               GestureDetector(
                                 key: const ValueKey('home-capture-stopped'),
-                                onTap: () => ref.read(screenshotCaptureServiceProvider).openAccessibilitySettings(),
-                                child: const NoticeBox('截屏记账被系统关掉了，点这里重新打开无障碍', tone: NoticeTone.warning),
+                                onTap: () => trouble == _CaptureTrouble.off
+                                    ? ref.read(screenshotCaptureServiceProvider).openAccessibilitySettings()
+                                    : context.push(AppRoutes.settingsScreenshotCapture),
+                                child: NoticeBox(
+                                  trouble == _CaptureTrouble.off
+                                      ? '截屏记账被系统关掉了，点这里重新打开无障碍'
+                                      : '截屏记账没在运行，团子不会弹；点这里看怎么恢复',
+                                  tone: NoticeTone.warning,
+                                ),
                               ),
                               TextButton(
                                 key: const ValueKey('home-capture-stopped-off'),
@@ -2603,4 +2622,13 @@ class _MonthArrow extends StatelessWidget {
       ),
     );
   }
+}
+
+/// 截屏记账开着却用不了的两种情况。
+enum _CaptureTrouble {
+  /// 系统里的无障碍被关掉了。
+  off,
+
+  /// 无障碍开着，服务却没在运行。
+  stalled,
 }

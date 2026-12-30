@@ -223,7 +223,7 @@ open class AutoBillAccessibilityService : AccessibilityService() {
                 .edit()
                 .putBoolean(KEY_ALWAYS_SHOW, alwaysShow)
                 .apply()
-            instance?.onSettingsChanged()
+            tell("改「始终显示」") { it.onSettingsChanged() }
         }
 
         fun getAutoHideSeconds(context: Context): Int {
@@ -237,7 +237,7 @@ open class AutoBillAccessibilityService : AccessibilityService() {
                 .edit()
                 .putInt(KEY_AUTO_HIDE_SECONDS, normalized)
                 .apply()
-            instance?.onSettingsChanged()
+            tell("改自动收起的时间") { it.onSettingsChanged() }
         }
 
         /** 悬浮团子的样子：大小（dp）、不透明度（%）、中心点在屏幕上的位置（%，没动过就没有）。 */
@@ -269,7 +269,7 @@ open class AutoBillAccessibilityService : AccessibilityService() {
                     putFloat(KEY_POS_Y, y.coerceIn(0, 100) / 100f)
                 }
             }.apply()
-            instance?.onBubbleLookChanged()
+            tell("改团子的样子") { it.onBubbleLookChanged() }
         }
 
         fun diagnosticsSnapshot(context: Context): Map<String, Any> {
@@ -309,7 +309,7 @@ open class AutoBillAccessibilityService : AccessibilityService() {
 
         fun setWatchingShots(context: Context, on: Boolean) {
             context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE).edit().putBoolean(KEY_WATCH_SHOTS, on).apply()
-            instance?.watchShots()
+            tell("改「系统截图后问我」") { it.watchShots() }
         }
 
         fun autoShowManualPage(context: Context, id: Long): Boolean =
@@ -350,28 +350,63 @@ open class AutoBillAccessibilityService : AccessibilityService() {
             }
         }
 
-        /** 无障碍服务是否已在系统设置里开启。 */
-        fun isAccessibilityEnabled(context: Context): Boolean {
+        /** 系统设置里开着的无障碍服务。 */
+        private fun enabledServices(context: Context): List<ComponentName> {
             val enabled = try {
                 Settings.Secure.getInt(context.contentResolver, Settings.Secure.ACCESSIBILITY_ENABLED, 0) == 1
             } catch (_: Exception) {
                 false
             }
-            if (!enabled) return false
+            if (!enabled) return emptyList()
             val services = try {
                 Settings.Secure.getString(context.contentResolver, Settings.Secure.ENABLED_ACCESSIBILITY_SERVICES)
             } catch (_: Exception) {
                 null
-            } ?: return false
-            val expected = ComponentName(context, AutoBillAccessibilityService::class.java)
-            val splitter = TextUtils.SimpleStringSplitter(':')
-            splitter.setString(services)
-            while (splitter.hasNext()) {
-                val name = splitter.next()
-                val cn = ComponentName.unflattenFromString(name) ?: continue
-                if (cn == expected) return true
+            } ?: return emptyList()
+            return AccessibilityNames.parse(services).map { (pkg, cls) -> ComponentName(pkg, cls) }
+        }
+
+        /** 无障碍服务是否已在系统设置里开启。开着不等于在运行，见 [accessibilityState]。 */
+        fun isAccessibilityEnabled(context: Context): Boolean =
+            ComponentName(context, AutoBillAccessibilityService::class.java) in enabledServices(context)
+
+        /**
+         * 无障碍现在到底是什么情况，设置页照着它说该怎么办：
+         * - enabled：系统设置里开着；
+         * - connected：服务真的在运行。开着却没在运行，多半是后台被系统清掉了，要关掉再开一次；
+         * - other：开着的是另一个橙团（换包名前的旧版），两个在系统里名字一样，容易开错；
+         * - restricted：这个安装包被系统当成侧载应用，要先解除限制才开得了；查不出来就没有这一项。
+         */
+        fun accessibilityState(context: Context): Map<String, Any> = buildMap {
+            val on = enabledServices(context)
+            val mine = AutoBillAccessibilityService::class.java.name
+            put("enabled", ComponentName(context, AutoBillAccessibilityService::class.java) in on)
+            put("connected", instance != null)
+            put("other", AccessibilityNames.otherEdition(on.map { it.packageName to it.className }, context.packageName, mine))
+            restrictedSettings(context)?.let { put("restricted", it) }
+            put("maker", Build.MANUFACTURER.orEmpty().lowercase())
+        }
+
+        /** 安卓 13 起，侧载的应用开无障碍之前要用户先在应用信息里放行。只读自己的状态，查不出来返回 null。 */
+        private fun restrictedSettings(context: Context): Boolean? {
+            if (Build.VERSION.SDK_INT < Build.VERSION_CODES.TIRAMISU) return false
+            return try {
+                val ops = context.getSystemService(android.app.AppOpsManager::class.java)
+                val mode = ops.unsafeCheckOpNoThrow("android:access_restricted_settings", android.os.Process.myUid(), context.packageName)
+                AccessibilityNames.restricted(mode)
+            } catch (_: Exception) {
+                null
             }
-            return false
+        }
+
+        /** 设置已经存下了；正在运行的服务照着改时出了岔子，不算没设成，记下来给设置页的诊断看。 */
+        private fun tell(what: String, change: (AutoBillAccessibilityService) -> Unit) {
+            val service = instance ?: return
+            try {
+                change(service)
+            } catch (e: Exception) {
+                diagLastError = "$what：${e.javaClass.simpleName} ${e.message ?: ""}".take(180)
+            }
         }
 
         fun isCaptureEnabled(context: Context): Boolean {
@@ -385,7 +420,7 @@ open class AutoBillAccessibilityService : AccessibilityService() {
                 .edit()
                 .putBoolean(KEY_ENABLED, enabled)
                 .apply()
-            instance?.onEnabledChanged()
+            tell(if (enabled) "启用截屏记账" else "停用截屏记账") { it.onEnabledChanged() }
         }
 
         /**
@@ -404,7 +439,7 @@ open class AutoBillAccessibilityService : AccessibilityService() {
                 .edit()
                 .putBoolean(KEY_OCR_ONLY, enabled)
                 .apply()
-            instance?.onOcrModeChanged()
+            tell("改页面识别方式") { it.onOcrModeChanged() }
         }
 
         /** 从其他应用分享进来的图片和悬浮截屏走同一条路；还有没取走的就另算一组，各记各的。 */

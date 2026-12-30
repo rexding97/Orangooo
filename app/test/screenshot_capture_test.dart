@@ -46,6 +46,12 @@ class _FakeScreenshotCaptureService extends ScreenshotCaptureService {
   @override
   Future<bool> isAccessibilityEnabled() async => accessibilityOn;
 
+  /// 不设就照 [accessibilityOn]：开着就算在运行。
+  AccessibilityState? state;
+  @override
+  Future<AccessibilityState> getAccessibilityState() async =>
+      state ?? AccessibilityState(enabled: accessibilityOn, connected: accessibilityOn);
+
   @override
   Future<bool> isCaptureEnabled() async => captureEnabled;
 
@@ -274,7 +280,166 @@ void main() {
     });
   });
 
+  group('无障碍到底是什么情况', () {
+    test('开着、在不在运行、是不是旧版、有没有被限制，都分得清', () async {
+      messenger.setMockMethodCallHandler(channel, (call) async {
+        if (call.method != 'getAccessibilityState') return null;
+        return <String, Object?>{'enabled': true, 'connected': false, 'other': true, 'restricted': true, 'maker': 'vivo'};
+      });
+      final state = await ScreenshotCaptureService(channel).getAccessibilityState();
+      expect((state.enabled, state.connected, state.otherEdition, state.restricted, state.maker), (true, false, true, true, 'vivo'));
+      expect(state.stalled, isTrue);
+      expect(state.working, isFalse);
+    });
+
+    test('查不出有没有被限制时不乱说', () async {
+      messenger.setMockMethodCallHandler(channel, (call) async {
+        if (call.method != 'getAccessibilityState') return null;
+        return <String, Object?>{'enabled': false, 'connected': false, 'other': false, 'maker': 'google'};
+      });
+      final state = await ScreenshotCaptureService(channel).getAccessibilityState();
+      expect(state.restricted, isNull);
+      expect(state.stalled, isFalse);
+    });
+
+    test('原生层没有这个方法时，照旧只看开没开', () async {
+      var on = true;
+      messenger.setMockMethodCallHandler(channel, (call) async => call.method == 'isAccessibilityEnabled' ? on : null);
+      final service = ScreenshotCaptureService(channel);
+      expect((await service.getAccessibilityState()).working, isTrue);
+      on = false;
+      final off = await service.getAccessibilityState();
+      expect((off.enabled, off.stalled), (false, false));
+    });
+  });
+
   group('ScreenshotCaptureSettingsPage', () {
+    Future<_FakeScreenshotCaptureService> open(WidgetTester tester, _FakeScreenshotCaptureService fake) async {
+      SharedPreferences.setMockInitialValues({});
+      final prefs = await SharedPreferences.getInstance();
+      await tester.pumpWidget(
+        ProviderScope(
+          overrides: [
+            screenshotCaptureServiceProvider.overrideWithValue(fake),
+            sharedPreferencesProvider.overrideWithValue(prefs),
+          ],
+          child: MaterialApp(
+            theme: buildAppTheme(themeSpecById('cream-strawberry')),
+            home: const ScreenshotCaptureSettingsPage(),
+          ),
+        ),
+      );
+      // 开着却没连上时，页面会等一下再看一次。
+      await tester.pump(const Duration(milliseconds: 1300));
+      await tester.pumpAndSettle();
+      return fake;
+    }
+
+    String help(WidgetTester tester) =>
+        tester.widget<Text>(find.byKey(const ValueKey('screenshot-accessibility-help'))).data!;
+
+    testWidgets('权限都开了却用不了：无障碍开着但服务没在运行，要说出来', (tester) async {
+      final fake = await open(
+        tester,
+        _FakeScreenshotCaptureService()
+          ..accessibilityOn = true
+          ..state = const AccessibilityState(enabled: true, connected: false),
+      );
+
+      expect(find.text('截屏记账已就绪'), findsNothing, reason: '团子不会弹，不能说就绪');
+      expect(find.text('截屏记账没在运行'), findsOneWidget);
+      expect(find.text('无障碍开着，但没在运行'), findsOneWidget);
+      expect(help(tester), contains('关掉，再打开一次'));
+      expect(help(tester), contains('自启动'));
+      expect(find.text('去重开'), findsOneWidget);
+
+      // 开关记的是用户要不要用，照样能关能开。
+      final sw = find.byKey(const ValueKey('screenshot-capture-switch'));
+      expect(tester.widget<Switch>(sw).value, isTrue);
+      expect(tester.widget<Switch>(sw).onChanged, isNotNull);
+
+      await tester.tap(find.byKey(const ValueKey('screenshot-open-app-details')));
+      await tester.pumpAndSettle();
+      expect(fake.openAppDetailsCalls, 1);
+      expect(find.textContaining('再回来把无障碍关掉重开一次'), findsOneWidget);
+
+      // 在系统里关掉重开，服务连上了。
+      fake.state = const AccessibilityState(enabled: true, connected: true);
+      tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.resumed);
+      await tester.pumpAndSettle();
+      expect(find.text('截屏记账已就绪'), findsOneWidget);
+      expect(find.text('无障碍已开启'), findsOneWidget);
+      expect(find.byKey(const ValueKey('screenshot-accessibility-help')), findsNothing);
+    });
+
+    testWidgets('刚开好的那一两秒服务还在连：不吓人', (tester) async {
+      final fake = _FakeScreenshotCaptureService()
+        ..accessibilityOn = true
+        ..state = const AccessibilityState(enabled: true, connected: false);
+      SharedPreferences.setMockInitialValues({});
+      final prefs = await SharedPreferences.getInstance();
+      await tester.pumpWidget(
+        ProviderScope(
+          overrides: [
+            screenshotCaptureServiceProvider.overrideWithValue(fake),
+            sharedPreferencesProvider.overrideWithValue(prefs),
+          ],
+          child: MaterialApp(
+            theme: buildAppTheme(themeSpecById('cream-strawberry')),
+            home: const ScreenshotCaptureSettingsPage(),
+          ),
+        ),
+      );
+      await tester.pump(const Duration(milliseconds: 300));
+      fake.state = const AccessibilityState(enabled: true, connected: true);
+      await tester.pump(const Duration(milliseconds: 1000));
+      await tester.pumpAndSettle();
+      expect(find.text('无障碍开着，但没在运行'), findsNothing);
+      expect(find.text('截屏记账已就绪'), findsOneWidget);
+    });
+
+    testWidgets('换包名后开着的是旧版的无障碍：说清楚要开哪一个', (tester) async {
+      final fake = await open(
+        tester,
+        _FakeScreenshotCaptureService()
+          ..captureEnabled = false
+          ..state = const AccessibilityState(otherEdition: true),
+      );
+      expect(find.text('无障碍没开启'), findsOneWidget);
+      expect(help(tester), contains('开着的是旧版橙团的无障碍'));
+      expect(help(tester), contains('列表里有两个'));
+
+      // 新版的也开好了，旧版的还开着：提醒一句。
+      fake
+        ..accessibilityOn = true
+        ..state = const AccessibilityState(enabled: true, connected: true, otherEdition: true);
+      tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.resumed);
+      await tester.pumpAndSettle();
+      expect(find.text('无障碍已开启'), findsOneWidget);
+      expect(find.byKey(const ValueKey('screenshot-other-edition')), findsOneWidget);
+    });
+
+    testWidgets('被系统当成受限制的应用：先说怎么放行；vivo 说它自己的叫法', (tester) async {
+      await open(
+        tester,
+        _FakeScreenshotCaptureService()
+          ..captureEnabled = false
+          ..state = const AccessibilityState(restricted: true, maker: 'xiaomi'),
+      );
+      expect(help(tester), contains('直接开会被系统拦下'));
+      expect(help(tester), contains('先去无障碍里点一次橙团'));
+
+      await tester.pumpWidget(const SizedBox());
+      await open(
+        tester,
+        _FakeScreenshotCaptureService()
+          ..captureEnabled = false
+          ..state = const AccessibilityState(maker: 'vivo'),
+      );
+      expect(help(tester), contains('解除限制'));
+      expect(help(tester), contains('保持限制'));
+    });
+
     testWidgets('显示状态、跳转无障碍设置并切换开关', (tester) async {
       final fake = _FakeScreenshotCaptureService();
       SharedPreferences.setMockInitialValues({});

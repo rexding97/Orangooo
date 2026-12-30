@@ -65,6 +65,17 @@ class ScreenshotCaptureService {
     }
   }
 
+  /// 无障碍在系统里开没开、服务是不是真的在运行、有没有开错成旧版、是不是被系统限制着。
+  Future<AccessibilityState> getAccessibilityState() async {
+    final raw = await _quiet<Map<Object?, Object?>>('getAccessibilityState');
+    // 老的原生层没有这个方法：只知道开没开，当它在运行。
+    if (raw == null) {
+      final on = await isAccessibilityEnabled();
+      return AccessibilityState(enabled: on, connected: on);
+    }
+    return AccessibilityState.fromMap(raw);
+  }
+
   Future<void> openAccessibilitySettings() async {
     try {
       await _channel.invokeMethod<void>('openAccessibilitySettings');
@@ -360,6 +371,46 @@ class ScreenshotCaptureService {
     });
     return _signals.stream;
   }
+}
+
+/// 无障碍现在的情况。系统设置里开着不等于在运行：后台被清掉、刚升级完，都可能开着却没连上。
+class AccessibilityState {
+  const AccessibilityState({
+    this.enabled = false,
+    this.connected = false,
+    this.otherEdition = false,
+    this.restricted,
+    this.maker = '',
+  });
+
+  factory AccessibilityState.fromMap(Map<Object?, Object?> m) => AccessibilityState(
+    enabled: m['enabled'] == true,
+    connected: m['connected'] == true,
+    otherEdition: m['other'] == true,
+    restricted: m['restricted'] as bool?,
+    maker: '${m['maker'] ?? ''}',
+  );
+
+  /// 系统设置里开着。
+  final bool enabled;
+
+  /// 服务真的在运行。
+  final bool connected;
+
+  /// 系统里开着的是另一个橙团（换包名前的旧版），两个名字一样。
+  final bool otherEdition;
+
+  /// 系统把这个安装包当成侧载应用限制着，要先放行才开得了；查不出来是 null。
+  final bool? restricted;
+
+  /// 手机厂商，小写；各家解除限制的叫法不一样。
+  final String maker;
+
+  /// 能用：开着，也连上了。
+  bool get working => enabled && connected;
+
+  /// 开着却没在运行。
+  bool get stalled => enabled && !connected;
 }
 
 /// 「系统截图后问我」的开关和相册权限。

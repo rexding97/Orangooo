@@ -550,7 +550,9 @@ void main() {
     expect(state(), before);
 
     await disk.reopen();
-    expect((await disk.rows('PRAGMA user_version')).single.values.single, 14);
+    expect((await disk.rows('PRAGMA user_version')).single.values.single, disk.db.schemaVersion);
+    expect(await disk.rows('SELECT 1 FROM moments'), isEmpty);
+    expect(await disk.rows('SELECT 1 FROM bills WHERE excluded = 0 AND main_uuid IS NULL'), hasLength(2));
     expect(await disk.rows('SELECT 1 FROM bills WHERE account_id IS NOT NULL'), isNotEmpty);
     expect(await disk.rows('SELECT 1 FROM refunds'), hasLength(1));
     expect(await disk.rows('SELECT 1 FROM attachments'), hasLength(1));

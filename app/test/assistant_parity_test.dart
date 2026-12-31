@@ -28,6 +28,13 @@ const _byAssistant = {
   'batchSetCategory': 'bill.batch_update',
   'batchSetMember': 'bill.batch_update',
   'batchSetReimbursement': 'bill.batch_update',
+  // 不计入收支、主从账单、从回收站放回：config.update 里 bill. 开头的几样，写法在 config.get 的 bills 里。
+  'setExcluded': 'config:bill.exclude',
+  'linkSubBills': 'config:bill.link',
+  'unlinkSubBills': 'config:bill.unlink',
+  'restoreBills': 'config:bill.restore',
+  // 待核对的不要了：进回收站留三天。
+  'discard': 'app.run:pending.drop',
   'updateReimbursement': 'reimburse.update',
   'addRefund': 'refund.create',
   'updateRefund': 'refund.update',
@@ -61,6 +68,15 @@ const _byAssistant = {
   'updateGoal': 'config:savings.update',
   'deleteGoal': 'config:savings.delete',
   'addEntry': 'config:savings.deposit',
+  // 时光
+  'createMoment': 'config:moment.add',
+  'updateMoment': 'config:moment.update',
+  'deleteMoment': 'config:moment.delete',
+  'createEvent': 'config:event.add',
+  'renameEvent': 'config:event.rename',
+  'deleteEvent': 'config:event.delete',
+  'attach': 'config:event.attach',
+  'detach': 'config:event.detach',
   'deleteEntry': 'config:savings.entry_delete',
   'createItem': 'config:item.add',
   'updateItem': 'config:item.update',
@@ -122,6 +138,20 @@ const _byFile = {
   'books': {'handoff_page.dart': ''},
   'export': {'handoff_page.dart': ''},
   'pending': {'home_page.dart': '', 'ai_import_page.dart': ''},
+  // 首页多选合并已经记下的账单；核对清单里合并的是还没记下的草稿，助手用 pending.merge。
+  'merge': {
+    'batch_more_actions.dart': 'config:bill.merge',
+    'bill_review_page.dart': 'app.run:pending.merge',
+    // 其余几处是把几个监听合在一起、把文字样式叠起来。
+    'settings_page.dart': '',
+    'new_ledger_page.dart': '',
+    'ledger_entries.dart': '',
+    'sync_mode_page.dart': '',
+    'journal_widgets.dart': '',
+    'diagnostics_page.dart': '',
+  },
+  // 生理期是私人健康记录，只由本人填写；助手只管把页面打开，内容不经过它。
+  'setString': {'period_store.dart': 'page:生理期'},
   'create': {
     'new_ledger_page.dart': 'app.run:ledger.create',
     // 其他几处是建临时文件夹、建网络连接。
@@ -141,6 +171,8 @@ const _byFile = {
 
 /// 最后一步要人来做：助手打开页面，说清点哪里。值是页面名和原因。
 const _byHuman = {
+  'shareCaptureLog': ('截屏记账', '发给谁要人选'),
+  'clearCaptureLog': ('截屏记账', '查团子为什么没弹用的运行记录，留不留由人定'),
   'install': ('版本更新', '装不装由系统问用户'),
   'addAttachments': ('账单', '图片要人选'),
   'setImages': ('首页', '图片要人选，从「待核对」里点开那一笔'),
@@ -180,6 +212,7 @@ const _byHuman = {
   'requestNotification': ('设备直连设置', '系统权限要人点'),
   'openBatterySettings': ('设备直连设置', '系统权限要人点'),
   'openAccessibilitySettings': ('截屏记账', '系统权限要人点'),
+  'openOverlaySettings': ('截屏记账', '系统权限要人点'),
   'openAppDetailsSettings': ('截屏记账', '系统权限要人点'),
   'askSilentTrash': ('截屏记账', '系统权限要人点'),
   'saveConfig': ('网盘自动备份', '网盘密码不经过 AI'),
@@ -188,6 +221,7 @@ const _byHuman = {
   'downloadSnapshot': ('网盘自动备份', '恢复会覆盖数据'),
   'restoreImages': ('网盘自动备份', '恢复会覆盖数据'),
   'saveIconPng': ('分类', '自己上传的图标要人选图'),
+  'restoreTrashed': ('回收站', '不要了的识别连着截图，只在这部手机上，放不放回去由本人点'),
 };
 
 /// 不是「能做的事」：界面自己的状态、撤销上一步、跟着别的操作一起发生的。
@@ -203,7 +237,7 @@ const _notActions = {
   // 悬浮卡片上记下以后，把截图留到下次打开 App 再移走。
   'later', 'flushLater',
   // 撤销刚做的
-  'restoreAttachment', 'restoreDeletions',
+  'restoreAttachment', 'restoreDeletions', 'setMainUuids', 'undo',
   // 保存前只比较表单打开时的记录。
   'checkEditSource',
   // 打开「系统截图后问我」、头一次删截图时顺带问的那一句
@@ -212,7 +246,7 @@ const _notActions = {
   'markNoticesRead', 'markUpdateSeen', 'skipNewer',
   'learnFromSavedBillId', 'record', 'markConflictsSeen',
   // 启动、等待、只是看，或和集合操作同名
-  'add', 'bill', 'merge',
+  'add', 'bill',
   'init', 'visit', 'cancel', 'close', 'delete', 'push', 'refresh', 'leave', 'start', 'send', 'watch',
   'ensureOriginal', 'fetchOriginal', 'writeFile', 'plan', 'following', 'setState', 'openUrl', 'saveImageToAlbum',
   'complete', 'inspect', 'setInt', 'saveFileFromPath',
@@ -280,7 +314,8 @@ void main() {
     ], isEmpty, reason: '同名的方法要按文件说清楚');
 
     final configDos = File('lib/ai/agent_config_actions.dart').readAsStringSync() +
-        File('lib/ai/agent_config_more.dart').readAsStringSync();
+        File('lib/ai/agent_config_more.dart').readAsStringSync() +
+        File('lib/ai/agent_config_bills.dart').readAsStringSync();
     bool exists(String how) => switch (how.split(':')) {
       ['config', final what] => configDos.contains("case '$what':"),
       ['setting', final key] => assistantSettings.any((s) => s.key == key),
@@ -309,7 +344,8 @@ void main() {
   test('config.update 支持的每一种改动，都在提示词或写法说明里告诉了 AI', () async {
     // 只写了代码、没告诉 AI，等于没有。
     final code = File('lib/ai/agent_config_actions.dart').readAsStringSync() +
-        File('lib/ai/agent_config_more.dart').readAsStringSync();
+        File('lib/ai/agent_config_more.dart').readAsStringSync() +
+        File('lib/ai/agent_config_bills.dart').readAsStringSync();
     final dos = {
       for (final m in RegExp(r"'((?:category|tag|account|budget|recurring|savings|item|item_type|word)\.\w+)'").allMatches(code))
         m[1]!,

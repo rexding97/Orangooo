@@ -22,6 +22,7 @@ import '../../data/database/app_database.dart';
 import '../../data/database/tables.dart';
 import '../../data/providers.dart';
 import '../../data/repositories/models.dart';
+import '../../data/repositories/moment_repository.dart';
 import '../add_bill/add_bill_page.dart';
 import '../add_bill/widgets/ai_remember_row.dart';
 import '../add_bill/widgets/amount_review_card.dart';
@@ -31,6 +32,7 @@ import '../home/widgets/bill_card.dart' show CategoryIconBox;
 import '../image_viewer/fullscreen_image_viewer.dart';
 import '../ledgers/ledger_widgets.dart';
 import '../ledgers/ledger_writable.dart';
+import '../time/moment_editor.dart';
 import 'ai_sent_sheet.dart';
 import 'refund_target_picker_page.dart';
 
@@ -93,6 +95,18 @@ class _BillReviewPageState extends ConsumerState<BillReviewPage> {
   // ---------------------------------------------------------------------------
   // 改
   // ---------------------------------------------------------------------------
+
+  /// 这一条其实不是账单：带着它的图去写一条时光。存好了这笔就不记账，其他几笔照常核对。
+  Future<void> _keepAsMoment(ReviewEntry e) async {
+    final saved = await Navigator.of(context).push<MomentSaved>(
+      MaterialPageRoute(
+        builder: (_) => MomentEditor(day: DateUtils.dateOnly(DateTime.now()), initialImages: e.imagePaths),
+      ),
+    );
+    if (saved == null || !mounted) return;
+    _setSkip([e], true);
+    showAppSnack(context, saved.kind == MomentRepository.collect ? '已放进收藏，这笔不记账' : '已收进时光，这笔不记账');
+  }
 
   void _setSkip(Iterable<ReviewEntry> list, bool skip) {
     _review.setSkip(list, skip);
@@ -375,7 +389,7 @@ class _BillReviewPageState extends ConsumerState<BillReviewPage> {
           '这 ${_review.entries.length} 笔都不要了？',
           style: TextStyle(fontSize: 17, fontWeight: FontWeight.w800, color: c.text),
         ),
-        content: Text('还没记到账本里，丢掉后要重新截图识别。', style: TextStyle(fontSize: 13, color: c.text2)),
+        content: Text('还没记到账本里。丢掉后在回收站里留三天，可以找回来；过后就要重新截图识别。', style: TextStyle(fontSize: 13, color: c.text2)),
         actions: [
           TextButton(
             onPressed: () => Navigator.of(ctx).pop(false),
@@ -394,7 +408,7 @@ class _BillReviewPageState extends ConsumerState<BillReviewPage> {
     final jobs = ref.read(aiJobsProvider.notifier);
     final navigator = Navigator.of(context);
     for (final job in widget.jobs) {
-      jobs.remove(job.id);
+      jobs.discard(job.id);
     }
     navigator.pop();
   }
@@ -456,6 +470,12 @@ class _BillReviewPageState extends ConsumerState<BillReviewPage> {
                                     tone: NoticeTone.warning,
                                   ),
                                 ),
+                              for (final job in widget.jobs)
+                                if (job.unreadNotice case final n when n.isNotEmpty)
+                                  Padding(
+                                    padding: const EdgeInsets.only(top: 8),
+                                    child: NoticeBox(n, key: ValueKey('ai-unread-images-${job.id}'), tone: NoticeTone.warning),
+                                  ),
                               if (first.isNotEmpty) _sectionTitle(c, '先看这 ${first.length} 笔'),
                               for (final e in first)
                                 Padding(
@@ -840,7 +860,15 @@ class _BillReviewPageState extends ConsumerState<BillReviewPage> {
           _line(c, Icons.check_circle_rounded, '金额核对过了', c.successInk),
         if (issue == null && !d.amountConfirmed)
           if (d.amountCheck?.notBill case final doubt?)
-            _line(c, Icons.info_outline_rounded, doubt.message, c.warningInk, _skipLink(c, e)),
+            _line(c, Icons.info_outline_rounded, doubt.message, c.warningInk, Row(
+              mainAxisSize: MainAxisSize.min,
+              children: [
+                // 有图才谈得上收进时光；只有文字的草稿没东西可收。
+                if (e.imagePaths.isNotEmpty)
+                  _link(c, 'review-keep-moment-${_id(e)}', '收进时光', () => _keepAsMoment(e)),
+                _skipLink(c, e),
+              ],
+            )),
         ?switch (issue) {
           ReviewIssue.amount => _amountIssue(c, e, order),
           ReviewIssue.category => _categoryIssue(c, e),

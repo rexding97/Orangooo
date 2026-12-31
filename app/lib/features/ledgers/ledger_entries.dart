@@ -52,6 +52,7 @@ class LedgerEntries extends StatelessWidget {
       const LedgerEntry('settings-import-file', Icons.upload_file_outlined, '导入账单',
           route: '${AppRoutes.assistant}?import=1'),
       const LedgerEntry('settings-backup', Icons.backup_outlined, '备份恢复', route: AppRoutes.settingsBackup),
+      const LedgerEntry('settings-trash', Icons.delete_sweep_outlined, '回收站', route: AppRoutes.settingsTrash),
       ...more,
     ],
   );

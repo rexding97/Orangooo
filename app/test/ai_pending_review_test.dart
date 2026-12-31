@@ -9,6 +9,7 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:material_ui/material_ui.dart';
 import 'package:path/path.dart' as p;
 import 'package:shared_preferences/shared_preferences.dart';
+import 'package:chengtuan_ledger/data/repositories/moment_repository.dart';
 import 'package:chengtuan_ledger/ai/ai_draft_store.dart';
 import 'package:chengtuan_ledger/ai/ai_import_job.dart';
 import 'package:chengtuan_ledger/ai/ai_preferences.dart';
@@ -414,6 +415,37 @@ void main() {
     expect(find.text('记下 1 笔'), findsOneWidget);
   });
 
+  testWidgets('不像账单的那一条可以收进时光：图跟过去，这笔不记，其他几笔照常', (tester) async {
+    final app = await _app(tester, jobs: [
+      [
+        _draft('三明治', 1500),
+        {
+          ..._draft('橙子抱枕', 2350, images: [0]),
+          'amount_check': {
+            'issues': [
+              {'level': 'warn', 'code': 'not_bill', 'message': '可能不是账单：一张生活照', 'field': 'bill'},
+            ],
+          },
+        },
+      ],
+    ]);
+    await tester.tap(_key('ai-pending'));
+    await _App.settle(tester);
+    expect(find.text('记下 2 笔'), findsOneWidget);
+    await tester.tap(find.text('收进时光'));
+    await _App.settle(tester);
+    await tester.enterText(_key('moment-body'), '团子的新抱枕');
+    await tester.tap(_key('moment-save-top'));
+    await _App.until(tester, () => _key('moment-save-top').evaluate().isEmpty);
+    await _App.settle(tester);
+    // 回到清单：那一条标成不记，剩下一笔照常能记。
+    expect(find.text('记下 1 笔'), findsOneWidget);
+    final moments = (await tester.runAsync(() => MomentRepository(app.db).getMoments()))!;
+    expect(moments.single.moment.body, '团子的新抱枕');
+    expect(moments.single.images, hasLength(1));
+    expect((await tester.runAsync(() => app.db.select(app.db.bills).get()))!, isEmpty);
+  });
+
   testWidgets('同一笔截了两次：后面那条默认不记，照样记也行', (tester) async {
     final app = await _app(tester, jobs: [
       [_draft('手冲咖啡', 1990)],
@@ -493,7 +525,7 @@ void main() {
     await tester.tap(_key('review-row-$id-0'));
     await _App.settle(tester);
     expect(find.text('第 2 笔 · 共 3 笔'), findsOneWidget);
-    expect(find.text('更多：优惠、退款、报销'), findsOneWidget);
+    expect(find.text('更多：优惠、退款、报销、不计入收支'), findsOneWidget);
     await tester.enterText(find.widgetWithText(TextField, '三明治'), '鸡蛋三明治');
     await tester.testTextInput.receiveAction(TextInputAction.done);
     FocusManager.instance.primaryFocus?.unfocus();

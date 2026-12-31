@@ -59,6 +59,8 @@ class AppChannels(private val app: Application, messenger: BinaryMessenger) {
             when (call.method) {
                 "isAccessibilityEnabled" ->
                     result.success(AutoBillAccessibilityService.isAccessibilityEnabled(app))
+                "getAccessibilityState" ->
+                    result.success(AutoBillAccessibilityService.accessibilityState(app))
                 "openAppDetailsSettings" -> {
                     try {
                         app.startActivity(
@@ -72,6 +74,17 @@ class AppChannels(private val app: Application, messenger: BinaryMessenger) {
                         result.error("open_failed", e.message, null)
                     }
                 }
+                "openOverlaySettings" -> result.success(
+                    try {
+                        app.startActivity(
+                            Intent(Settings.ACTION_MANAGE_OVERLAY_PERMISSION, Uri.parse("package:${app.packageName}"))
+                                .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK),
+                        )
+                        true
+                    } catch (_: Exception) {
+                        false
+                    },
+                )
                 "openAccessibilitySettings" -> {
                     try {
                         app.startActivity(
@@ -119,6 +132,12 @@ class AppChannels(private val app: Application, messenger: BinaryMessenger) {
                 }
                 "getCaptureDiagnostics" ->
                     result.success(AutoBillAccessibilityService.diagnosticsSnapshot(app))
+                "getCaptureLog" -> result.success(CaptureLog.text(app))
+                "shareCaptureLog" -> result.success(CaptureLog.share(app))
+                "clearCaptureLog" -> {
+                    CaptureLog.clear(app)
+                    result.success(null)
+                }
                 "getTriggerRules" ->
                     result.success(AutoBillAccessibilityService.getTriggerRulesForUi(app))
                 "removeTriggerRule" -> {
@@ -203,7 +222,12 @@ class AppChannels(private val app: Application, messenger: BinaryMessenger) {
                             result.success(
                                 rows.map { mapOf("text" to it.text, "box" to listOf(it.left, it.top, it.right, it.bottom)) },
                             )
-                        }.onFailure { e -> result.error("ocr_failed", e.message ?: "OCR 失败", null) }
+                        }.onFailure { e ->
+                            val reason = LocalOcr.reasonOf(e)
+                            val (w, h) = LocalOcr.sizeOf(path)
+                            CaptureLog.add(app, "认图出错：$reason，图 $w×$h，${e.javaClass.simpleName}")
+                            result.error(reason, e.message ?: "OCR 失败", null)
+                        }
                     }
                 }
                 else -> result.notImplemented()

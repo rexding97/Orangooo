@@ -43,6 +43,7 @@ var allowedTables = map[string]bool{
 	"ai_profiles":     true,
 	"ai_rules":        true,
 	"ai_memories":     true,
+	"moments":         true,
 }
 
 var (

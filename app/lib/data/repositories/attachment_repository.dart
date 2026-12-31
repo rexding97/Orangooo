@@ -227,6 +227,8 @@ class AttachmentRepository {
           ..where((i) => i.id.equals(owner) & i.deletedAt.isNull())).getSingleOrNull() != null,
       AttachmentOwnerType.savingsGoal => await (db.select(db.savingsGoals)
           ..where((g) => g.id.equals(owner) & g.deletedAt.isNull())).getSingleOrNull() != null,
+      AttachmentOwnerType.moment => await (db.select(db.moments)
+          ..where((m) => m.id.equals(owner) & m.deletedAt.isNull())).getSingleOrNull() != null,
     };
     if (!alive) return false;
     await _setDeleted(row, null);

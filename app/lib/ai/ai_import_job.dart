@@ -414,6 +414,21 @@ class AiJob {
   /// 认出了账单但没认出金额的笔数。
   int zeroAmountDrafts = 0;
 
+  /// 没认成字、跳过了的图：第几张（从 0 数）→ 原因。
+  Map<int, String> unread = const {};
+
+  /// 跳过了哪几张、为什么，给用户看；没有跳过的是空的。
+  String get unreadNotice => unread.isEmpty ? '' : '${unreadReason(unread)}，没有识别';
+
+  /// 「第 2、7 张打不开；第 3 张认字出错了」。
+  static String unreadReason(Map<int, String> unread) {
+    final by = <String, List<int>>{};
+    for (final MapEntry(key: i, value: code) in unread.entries) {
+      (by[LocalOcrService.reason(code)] ??= []).add(i + 1);
+    }
+    return [for (final MapEntry(key: why, value: at) in by.entries) '第 ${at.join('、')} 张$why'].join('；');
+  }
+
   /// 实际发给 AI 的截图文字，一张图一段，给用户查看；只在内存里，不写进文件。
   List<String> sent = const [];
 
@@ -515,6 +530,7 @@ class AiJobsController extends Notifier<List<AiJob>> {
   /// 读回上次还没确认的草稿。
   Future<void> _restore() async {
     if (_disposed) return;
+    _store!.purgeExpiredTrash();
     for (final (:key, :json) in _store!.readAll()) {
       try {
         if (json['pending'] == true) {
@@ -653,6 +669,9 @@ class AiJobsController extends Notifier<List<AiJob>> {
       ..parked = true
       ..stored = true
       ..zeroAmountDrafts = json['zero_amount_drafts'] as int? ?? 0
+      ..unread = {
+        for (final MapEntry(:key, :value) in (json['unread'] as Map? ?? const {}).entries) int.parse('$key'): '$value',
+      }
       ..savedBillIds = {
         ...(json['saved_bill_ids'] as List? ?? const []).cast<int>(),
         for (final MapEntry(key: i, value: id) in done.entries)
@@ -709,6 +728,7 @@ class AiJobsController extends Notifier<List<AiJob>> {
         'images': [for (final path in job.imagePaths) p.basename(path)],
         'originals': [for (final o in job.originals) o?.toJson()],
         'zero_amount_drafts': job.zeroAmountDrafts,
+        if (job.unread.isNotEmpty) 'unread': {for (final e in job.unread.entries) '${e.key}': e.value},
         'saved_bill_ids': job.savedBillIds.toList(),
         'unassigned': job.unassigned ?? const [],
         'drafts': [for (final d in drafts) d.toJson(drafts)],
@@ -855,6 +875,7 @@ class AiJobsController extends Notifier<List<AiJob>> {
     job.errorCode = '';
     job.errorMessage = '';
     job.ocrImages = const [];
+    job.unread = const {};
     job.drafts = null;
     job.unassigned = null;
     job.draftUnsaved = false;
@@ -867,8 +888,14 @@ class AiJobsController extends Notifier<List<AiJob>> {
     _pump();
   }
 
-  /// 取消（识别中）或丢弃（已完成）任务。
-  void remove(int id) {
+  /// 用完了（已经记下、收进了时光）的任务，不留底。
+  void remove(int id) => _drop(id, keep: false);
+
+  /// 用户不要了（放弃、丢弃、取消识别、全都不要）：截图和认出来的内容挪进回收站，
+  /// 留 [AiDraftStore.trashKeep] 这么久，期间能用 [restoreTrashed] 放回待核对。
+  void discard(int id) => _drop(id, keep: true);
+
+  void _drop(int id, {required bool keep}) {
     final job = byId(id);
     if (job == null) return;
     job._generation++;
@@ -876,12 +903,62 @@ class AiJobsController extends Notifier<List<AiJob>> {
     job._api?.close();
     job._api = null;
     _tracked.remove(job);
-    _forget(job);
+    if (keep) {
+      try {
+        _store!.trash(job._key);
+      } catch (_) {
+        _forget(job);
+      }
+    } else {
+      _forget(job);
+    }
     state = [
       for (final j in state)
         if (j.id != id) j,
     ];
     _pump();
+  }
+
+  /// 核对时选了不记的那几条，单独在回收站里留一份（截图跟着复制一份）。
+  /// 返回它在回收站里的名字；这次保存被撤销时用 [deleteTrashed] 删掉，免得放回来变成两份。
+  String? trashSkipped(AiJob job, List<AiDraftState> skipped) {
+    if (skipped.isEmpty || !job.stored || _disposed) return null;
+    try {
+      return _store!.trashCopy(job._key, {
+        'mode': job.mode.name,
+        'images': [for (final path in job.imagePaths) p.basename(path)],
+        'originals': [for (final o in job.originals) o?.toJson()],
+        // 放回来时是待核对的样子，不再带着「不记」。
+        'drafts': [for (final d in skipped) d.toJson(skipped)..remove('skip')],
+      });
+    } catch (_) {
+      return null;
+    }
+  }
+
+  /// 回收站里的识别草稿，最近丢的在前；过期的这时候清掉。
+  List<TrashedDraft> trashed({DateTime? now}) {
+    try {
+      return _store?.readTrash(now: now) ?? const [];
+    } catch (_) {
+      return const [];
+    }
+  }
+
+  /// 从回收站放回待核对；已经不在了返回 false。
+  Future<bool> restoreTrashed(String key) async {
+    await restored;
+    if (_disposed || _store!.restoreTrashed(key) == null) return false;
+    await (restored = _restore());
+    return true;
+  }
+
+  void deleteTrashed(String key) {
+    try {
+      _store?.deleteTrashed(key);
+    } catch (_) {
+      // 删不掉的过期后会再清一次。
+    }
   }
 
   void setViewing(int id, bool viewing) {
@@ -937,8 +1014,14 @@ class AiJobsController extends Notifier<List<AiJob>> {
     final singleBill =
         job.mode == AiImportMode.single || (drafts.length == 1 && drafts.first.type != 'refund');
     if (singleBill && drafts.isNotEmpty) {
-      drafts.first.imageIndexes = [...drafts.first.imageIndexes, ...unassigned];
-      unassigned.clear();
+      // 没认成字的可能是另一笔，用户没说都是同一笔就不并，免得跟着记下、原图被移走。
+      bool apart(int i) => job.mode != AiImportMode.single && job.unread.containsKey(i);
+      drafts.first.imageIndexes = [
+        ...drafts.first.imageIndexes,
+        for (final i in unassigned)
+          if (!apart(i)) i,
+      ];
+      unassigned.removeWhere((i) => !apart(i));
     }
     for (final d in drafts) {
       d.amountShots = AmountShot.of(d.amountCheck, rows);
@@ -1002,6 +1085,7 @@ class AiJobsController extends Notifier<List<AiJob>> {
       // 1) 手机本地 OCR：图片不出手机，只把文字交给 AI。
       List<String>? localTexts;
       final rows = <List<OcrRow>>[];
+      final unread = <int, String>{};
       if (paths.isNotEmpty) {
         final texts = <String>[];
         var anySuccess = false;
@@ -1012,12 +1096,17 @@ class AiJobsController extends Notifier<List<AiJob>> {
             job.progressText = '正在本地识别文字 ${i + 1} / ${paths.length}';
             job.progressValue = paths.isEmpty ? 0 : (i + 1) / paths.length;
           });
-          final List<OcrRow>? t;
-          try {
-            t = await LocalOcrService.recognize(paths[i]);
-          } on PlatformException {
-            // 出错和「图里没字」要分开：当成没字就会把没遮挡的原图传给服务器。
-            throw AiImportException('第 ${i + 1} 张图认字出错了，图片没有发出去，请重试', code: 'ocr_failed');
+          List<OcrRow>? t;
+          for (var again = true; ; again = false) {
+            try {
+              t = await LocalOcrService.recognize(paths[i]);
+            } on PlatformException catch (e) {
+              if (_stale(job, gen)) return;
+              // 内存一时不够的，再试一次可能就过了。
+              if (again && e.code != LocalOcrService.unreadable) continue;
+              unread[i] = e.code;
+            }
+            break;
           }
           if (_stale(job, gen)) return;
           if (t != null) anySuccess = true;
@@ -1028,6 +1117,11 @@ class AiJobsController extends Notifier<List<AiJob>> {
         if (anySuccess && anyNonEmpty) localTexts = texts;
       }
       if (_stale(job, gen)) return;
+      job.unread = unread;
+      // 出错和「图里没字」要分开：当成没字就会把没遮挡的原图传给服务器。
+      AiImportException ocrFailed() =>
+          AiImportException('${AiJob.unreadReason(unread)}，图片没有发出去，请重试或换一张', code: 'ocr_failed');
+      if (unread.isNotEmpty && localTexts == null) throw ocrFailed();
 
       final identity = ref.read(ledgerIdentityProvider);
       // 2) 组装 context（分类/标签/账户/成员/hints + 模式 + AI 偏好/规则/记忆）。
@@ -1082,6 +1176,7 @@ class AiJobsController extends Notifier<List<AiJob>> {
           );
         } else {
           // 回退：非 Android 或本地 OCR 不可用时压缩上传图片，由服务端 OCR。
+          if (unread.isNotEmpty) throw ocrFailed();
           final uploads = <AiUploadImage>[];
           for (var i = 0; i < paths.length; i++) {
             _update(job, gen, () {

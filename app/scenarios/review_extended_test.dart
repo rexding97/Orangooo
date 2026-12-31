@@ -129,15 +129,23 @@ void main() {
         (await db.customSelect(sql).getSingle()).data.values.single;
     expect(await scalar('PRAGMA integrity_check'), 'ok');
     expect(await db.customSelect('PRAGMA foreign_key_check').get(), isEmpty);
-    expect(await scalar('PRAGMA user_version'), 14);
-    for (final entry in {'bills': 2, 'refunds': 1, 'attachments': 1}.entries) {
+    expect(await scalar('PRAGMA user_version'), db.schemaVersion);
+    for (final entry in {'bills': 2, 'refunds': 1, 'attachments': 1, 'moments': 0}.entries) {
       expect(await scalar('SELECT COUNT(*) FROM ${entry.key}'), entry.value);
     }
     expect(
-      await scalar(
-        "SELECT COUNT(*) FROM sqlite_master WHERE type='trigger' AND name LIKE 'trg_p2p_%'",
-      ),
-      57,
+      await scalar('SELECT COUNT(*) FROM bills WHERE excluded = 0 AND main_uuid IS NULL'),
+      2,
+    );
+    final triggers = await db.customSelect(
+      "SELECT name FROM sqlite_master WHERE type='trigger' AND name GLOB 'trg_p2p_*'",
+    ).get();
+    expect(
+      triggers.map((row) => row.read<String>('name')),
+      unorderedEquals([
+        for (final table in AppDatabase.syncTables)
+          for (final op in ['insert', 'update', 'delete']) 'trg_p2p_${table}_$op',
+      ]),
     );
   });
   test('Y16 删除首账媒体后清理该账的备份状态', () async {

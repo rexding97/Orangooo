@@ -89,6 +89,9 @@ class FakeSyncBackend {
   /// 下一次推送在服务端收下之前先跑一遍，模拟「上传途中又改了账」。
   Future<void> Function()? duringPush;
 
+  /// 这台服务器还不认识的表。和真服务端一样，一批里有一条就整批退回。
+  Set<String> unknownTables = {};
+
   /// 一页最多给几条；第几次拉取时断网。
   int? pageLimit;
   int? failPullAt;
@@ -198,6 +201,9 @@ class FakeSyncBackend {
   PushResult push(List<SyncRecord> incoming) {
     _ensureOnline();
     pushCalls++;
+    if (incoming.any((r) => unknownTables.contains(r.table))) {
+      throw const SyncException('invalid_record', statusCode: 400);
+    }
     final accepted = <String>[];
     final rejected = <SyncRecord>[];
     for (final record in incoming) {

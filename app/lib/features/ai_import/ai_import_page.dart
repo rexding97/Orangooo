@@ -19,7 +19,9 @@ import '../../core/widgets/candy_widgets.dart';
 import '../../data/providers.dart';
 import '../add_bill/add_bill_page.dart';
 import '../add_bill/widgets/amount_review_card.dart';
+import '../ledgers/ledger_writable.dart';
 import '../settings/ai_server_gate.dart';
+import '../time/moment_editor.dart';
 import 'ai_sent_sheet.dart';
 import 'bill_review_page.dart';
 
@@ -195,7 +197,7 @@ class _AiImportPageState extends ConsumerState<AiImportPage> {
   void _cancel() {
     if (_closing) return;
     _closing = true;
-    _jobs.remove(_job!.id);
+    _jobs.discard(_job!.id);
     if (mounted) Navigator.of(context).pop();
   }
 
@@ -243,6 +245,7 @@ class _AiImportPageState extends ConsumerState<AiImportPage> {
             },
             duplicates: d.duplicates,
             unreadDrafts: job.zeroAmountDrafts,
+            unreadImages: job.unreadNotice,
             // 有几笔已经先存下了就不能整批重来，会记重。
             canSplit: job.mode == AiImportMode.auto && _paths.length > 1 && job.savedBillIds.isEmpty,
             canKeep: true,
@@ -270,13 +273,14 @@ class _AiImportPageState extends ConsumerState<AiImportPage> {
       Navigator.of(context).pop();
       return;
     }
-    _jobs.remove(job.id);
     final id = savedId;
     if (id == null) {
-      // 在记一笔页面选了「放弃」：这次识别结果不要了。
+      // 在记一笔页面选了「放弃」：这次识别结果不要了，在回收站里留三天。
+      _jobs.discard(job.id);
       Navigator.of(context).pop();
       return;
     }
+    _jobs.remove(job.id);
     final bill = await ref.read(billRepositoryProvider).getBill(id);
     // 留一份 AI 原始草稿：用户当场或以后改了哪里，每日总结能对比出来。
     try {
@@ -497,7 +501,33 @@ class _AiImportPageState extends ConsumerState<AiImportPage> {
     );
   }
 
+  /// 这几张图不是账单：带着它们去写一条时光。存好了这次识别就不留了，回到时光页。
+  Future<void> _keepAsMoment() async {
+    final job = _job;
+    if (job == null) return;
+    final saved = await Navigator.of(context).push<MomentSaved>(
+      MaterialPageRoute(
+        builder: (_) => MomentEditor(day: DateUtils.dateOnly(DateTime.now()), initialImages: job.imagePaths),
+      ),
+    );
+    if (saved == null || !mounted) return;
+    _jobs.remove(job.id);
+    context.go('${AppRoutes.home}?tab=time');
+  }
+
+  /// 「收进时光」：只读的账本里不给。
+  Widget? _keepButton(AppColors c, {required bool primary}) {
+    if (_job == null || ref.watch(ledgerReadOnlyReasonProvider) != null) return null;
+    const icon = Icon(Icons.auto_stories_rounded, size: 18);
+    const label = Text('收进时光');
+    return primary
+        ? FilledButton.icon(key: const ValueKey('ai-keep-moment'), onPressed: _keepAsMoment, icon: icon, label: label)
+        : OutlinedButton.icon(key: const ValueKey('ai-keep-moment'), onPressed: _keepAsMoment, icon: icon, label: label);
+  }
+
   Widget _buildError(AppColors c) {
+    // 图里一个字都没有，多半是生活照而不是截图。
+    final photo = _errorCode == 'no_text' ? _keepButton(c, primary: true) : null;
     return Center(
       child: Padding(
         padding: const EdgeInsets.symmetric(horizontal: 32),
@@ -543,7 +573,18 @@ class _AiImportPageState extends ConsumerState<AiImportPage> {
               ),
             ],
             const SizedBox(height: 16),
-            if (const {'not_logged_in', 'unauthorized', 'needs_consent'}.contains(_errorCode))
+            if (photo != null) ...[
+              Text('如果这是生活照，可以直接收进时光。', textAlign: TextAlign.center,
+                  style: TextStyle(fontSize: 12, color: c.text2, height: 1.5)),
+              const SizedBox(height: 8),
+              photo,
+              const SizedBox(height: 6),
+              OutlinedButton(
+                key: const ValueKey('ai-retry-button'),
+                onPressed: _runRecognize,
+                child: const Text('重试'),
+              ),
+            ] else if (const {'not_logged_in', 'unauthorized', 'needs_consent'}.contains(_errorCode))
               FilledButton(
                 key: const ValueKey('ai-server-setup'),
                 onPressed: () async {
@@ -690,7 +731,24 @@ class _AiImportPageState extends ConsumerState<AiImportPage> {
             textAlign: TextAlign.center,
             style: TextStyle(fontSize: 14, fontWeight: FontWeight.w700, color: c.text2),
           ),
+          if (_job?.unreadNotice case final n? when n.isNotEmpty)
+            Padding(
+              padding: const EdgeInsets.fromLTRB(32, 8, 32, 0),
+              child: Text(
+                n,
+                key: const ValueKey('ai-unread-images'),
+                textAlign: TextAlign.center,
+                style: TextStyle(fontSize: 12, color: c.text2),
+              ),
+            ),
           const SizedBox(height: 14),
+          if (unread == 0)
+            if (_keepButton(c, primary: true) case final keep?) ...[
+              Text('不是账单的话，可以收进时光。', style: TextStyle(fontSize: 12, color: c.text2)),
+              const SizedBox(height: 8),
+              keep,
+              const SizedBox(height: 6),
+            ],
           OutlinedButton.icon(
             key: const ValueKey('ai-empty-retry'),
             onPressed: _runRecognize,

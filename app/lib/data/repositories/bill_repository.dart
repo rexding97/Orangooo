@@ -68,6 +68,14 @@ class BillDeletion {
 }
 
 /// 账单读写。净额统一通过 [computeNetAmountCents] 计算：原金额 − 累计退款 − 已报销金额。
+/// 主从关联做不成的原因，直接给用户看。
+class BillLinkError extends StateError {
+  BillLinkError(super.message);
+
+  @override
+  String toString() => message;
+}
+
 class BillRepository {
   BillRepository(this.db);
 
@@ -100,6 +108,7 @@ class BillRepository {
     String? recurringOccurrence,
     int originalAmountCents = 0,
     int discountAmountCents = 0,
+    bool excluded = false,
   }) async {
     if (amountCents <= 0) {
       throw ArgumentError.value(amountCents, 'amountCents', '金额必须大于 0');
@@ -138,6 +147,8 @@ class BillRepository {
               recurringOccurrence: Value(recurringOccurrence),
               originalAmount: Value(original),
               discountAmount: Value(discount),
+              // 转账本来就不算收支，不用标。
+              excluded: Value(excluded && type != BillType.transfer),
               createdAt: now,
               updatedAt: now,
               deviceId: Value(db.deviceId),
@@ -197,6 +208,7 @@ class BillRepository {
     List<int>? tagIds,
     int? originalAmountCents,
     int? discountAmountCents,
+    bool? excluded,
   }) async {
     if (amountCents <= 0) {
       throw ArgumentError.value(amountCents, 'amountCents', '金额必须大于 0');
@@ -240,6 +252,7 @@ class BillRepository {
           memberId: Value(memberId),
           originalAmount: Value(original),
           discountAmount: Value(discount),
+          excluded: Value((excluded ?? current.excluded) && type != BillType.transfer),
           updatedAt: Value(now),
           rev: Value(current.rev + 1),
         ),
@@ -248,6 +261,121 @@ class BillRepository {
         await _replaceBillTags(id, tagIds, now);
       }
     });
+  }
+
+  // ---------------------------------------------------------------------------
+  // 不计入收支、主从账单
+  // ---------------------------------------------------------------------------
+
+  /// 标成「不计入收支」或改回来。返回真正改了的那几笔：本来就是这样的、转账、已删的都不动。
+  Future<List<int>> setExcluded(Iterable<int> ids, bool excluded) => db.transaction(() async {
+    final wanted = ids.toSet();
+    if (wanted.isEmpty) return const <int>[];
+    final rows = await (db.select(db.bills)
+          ..where((b) => b.deletedAt.isNull() & b.id.isIn(wanted) & b.excluded.equals(!excluded) &
+              b.type.equalsValue(BillType.transfer).not()))
+        .get();
+    final now = DateTime.now();
+    for (final bill in rows) {
+      await (db.update(db.bills)..where((b) => b.id.equals(bill.id))).write(
+        BillsCompanion(excluded: Value(excluded), updatedAt: Value(now), rev: Value(bill.rev + 1)),
+      );
+    }
+    return [for (final bill in rows) bill.id];
+  });
+
+  /// 把 [subIds] 挂到主账单 [mainId] 下面。只有一层：主账单自己不能是别人的从账单，带着从账单的也不能再挂到别处。
+  /// 已经挂在这笔下面的不动。返回每笔改之前挂在谁下面（没有就是 null），撤销时照着放回去。
+  Future<Map<int, String?>> linkSubBills(int mainId, Iterable<int> subIds) => db.transaction(() async {
+    final main = await getBill(mainId);
+    if (main == null) throw BillLinkError('主账单不在了');
+    if (await _liveMain(main) != null) throw BillLinkError('这笔自己是从账单，不能再带从账单');
+    final wanted = subIds.toSet();
+    if (wanted.contains(mainId)) throw BillLinkError('不能把账单关联到它自己');
+    final subs = await (db.select(db.bills)..where((b) => b.deletedAt.isNull() & b.id.isIn(wanted))).get();
+    if (subs.length != wanted.length) throw BillLinkError('有账单不在了，重新选一下');
+    final busy = await _subCounts([for (final s in subs) s.uuid]);
+    if (busy.isNotEmpty) throw BillLinkError('选的账单里有带着从账单的，先解除它的关联');
+    final before = <int, String?>{};
+    final now = DateTime.now();
+    // 主账单自己还留着一个已经失效的关联（原来的主账单删了）：清掉，免得那笔找回来以后变成两层。
+    if (main.mainUuid != null) {
+      before[main.id] = main.mainUuid;
+      await (db.update(db.bills)..where((b) => b.id.equals(main.id))).write(
+        BillsCompanion(mainUuid: const Value(null), updatedAt: Value(now), rev: Value(main.rev + 1)),
+      );
+    }
+    for (final sub in subs) {
+      if (sub.mainUuid == main.uuid) continue;
+      before[sub.id] = sub.mainUuid;
+      await (db.update(db.bills)..where((b) => b.id.equals(sub.id))).write(
+        BillsCompanion(mainUuid: Value(main.uuid), updatedAt: Value(now), rev: Value(sub.rev + 1)),
+      );
+    }
+    return before;
+  });
+
+  /// 解除关联，各自变回独立的账单。返回每笔原来挂在谁下面。
+  Future<Map<int, String?>> unlinkSubBills(Iterable<int> subIds) => setMainUuids({for (final id in subIds) id: null});
+
+  /// 照 [mainUuids] 逐笔写主账单的 uuid（null 是没有）。撤销关联用；不检查层级，值来自之前的记录。
+  Future<Map<int, String?>> setMainUuids(Map<int, String?> mainUuids) => db.transaction(() async {
+    if (mainUuids.isEmpty) return const <int, String?>{};
+    final rows = await (db.select(db.bills)..where((b) => b.deletedAt.isNull() & b.id.isIn(mainUuids.keys))).get();
+    final before = <int, String?>{};
+    final now = DateTime.now();
+    for (final bill in rows) {
+      final to = mainUuids[bill.id];
+      if (bill.mainUuid == to) continue;
+      before[bill.id] = bill.mainUuid;
+      await (db.update(db.bills)..where((b) => b.id.equals(bill.id))).write(
+        BillsCompanion(mainUuid: Value(to), updatedAt: Value(now), rev: Value(bill.rev + 1)),
+      );
+    }
+    return before;
+  });
+
+  /// 这笔主账单带着的从账单，按时间从早到晚。
+  Future<List<BillListItem>> getSubBills(int mainId) async {
+    final main = await getBill(mainId);
+    if (main == null || await _liveMain(main) != null) return const [];
+    final subs = await (db.select(db.bills)
+          ..where((b) => b.deletedAt.isNull() & b.mainUuid.equals(main.uuid))
+          ..orderBy([(b) => OrderingTerm.asc(b.occurredAt), (b) => OrderingTerm.asc(b.id)]))
+        .get();
+    return _buildItems(subs);
+  }
+
+  /// 一笔账单的主从关联；账单不在了返回 null。
+  Future<BillLinks?> getBillLinks(int billId) async {
+    final bill = await getBill(billId);
+    if (bill == null) return null;
+    final self = (await _buildItems([bill])).single;
+    return BillLinks(self: self, subs: self.isMain ? await getSubBills(billId) : const []);
+  }
+
+  Stream<BillLinks?> watchBillLinks(int billId) => watchWithTableUpdates(db, () => getBillLinks(billId));
+
+  /// [bill] 挂着的主账单。主账单删了、还没同步到、或者自己也挂在别处（多台手机各关联各的会这样），都当作没有。
+  Future<Bill?> _liveMain(Bill bill) async {
+    final uuid = bill.mainUuid;
+    if (uuid == null || uuid == bill.uuid) return null;
+    return (db.select(db.bills)
+          ..where((b) => b.deletedAt.isNull() & b.uuid.equals(uuid) & b.mainUuid.isNull())
+          ..limit(1))
+        .getSingleOrNull();
+  }
+
+  /// [uuids] 里哪些账单下面挂着从账单、各有几笔。
+  Future<Map<String, int>> _subCounts(List<String> uuids) async {
+    if (uuids.isEmpty) return const {};
+    final count = db.bills.id.count();
+    final rows = await (db.selectOnly(db.bills)
+          ..addColumns([db.bills.mainUuid, count])
+          ..where(db.bills.deletedAt.isNull() & db.bills.mainUuid.isIn(uuids))
+          ..groupBy([db.bills.mainUuid]))
+        .get();
+    return {for (final r in rows) r.read(db.bills.mainUuid)!: r.read(count) ?? 0};
   }
 
   /// 设置账单的报销状态。已报销时可填报销金额（默认等于账单金额，可只报一部分）、
@@ -503,6 +631,22 @@ class BillRepository {
     }
     return restored;
   });
+
+  /// 回收站：[since] 以后删掉的账单，最近删的在前。更早删的还在库里，只是不再列出来。
+  Future<List<DeletedBill>> getDeletedBills({required DateTime since}) async {
+    final rows = await (db.select(db.bills)
+          ..where((b) => b.deletedAt.isBiggerOrEqualValue(since))
+          ..orderBy([(b) => OrderingTerm.desc(b.deletedAt), (b) => OrderingTerm.desc(b.id)]))
+        .get();
+    if (rows.isEmpty) return const [];
+    final categories = {for (final c in await db.select(db.categories).get()) c.id: c};
+    return [for (final b in rows) DeletedBill(bill: b, category: categories[b.categoryId])];
+  }
+
+  Stream<List<DeletedBill>> watchDeletedBills({DateTime Function()? now}) => watchWithTableUpdates(
+    db,
+    () => getDeletedBills(since: (now ?? DateTime.now)().subtract(recycleBinKeep)),
+  );
 
   /// 按删除清单恢复；之后又恢复过、再删过或改过的记录不动。返回恢复了几笔账单。
   Future<int> restoreDeletions(Iterable<BillDeletion> deletions) => db.transaction(() async {
@@ -968,8 +1112,17 @@ class BillRepository {
           (refundedByBill[refund.billId] ?? 0) + refund.amount;
     }
 
+    int netOf(Bill bill, int refunded) => computeNetAmountCents(
+      amountCents: bill.amount,
+      refundedCents: refunded,
+      reimbursedCents: _reimbursedOf(bill),
+    );
+    final links = await _linksOf(bills, categoryById);
+
     return bills.map((bill) {
       final refunded = refundedByBill[bill.id] ?? 0;
+      final net = netOf(bill, refunded);
+      final subs = links.subs[bill.uuid] ?? const <(Bill, int)>[];
       return BillListItem(
         bill: bill,
         category: bill.categoryId == null ? null : categoryById[bill.categoryId],
@@ -977,13 +1130,64 @@ class BillRepository {
         tags: tagsByBill[bill.id] ?? const [],
         attachments: attachmentsByBill[bill.id] ?? const [],
         refundedCents: refunded,
-        netAmountCents: computeNetAmountCents(
-          amountCents: bill.amount,
-          refundedCents: refunded,
-          reimbursedCents: _reimbursedOf(bill),
-        ),
+        netAmountCents: net,
+        main: links.mains[bill.mainUuid],
+        subCount: subs.length,
+        groupNetCents: subs.isEmpty
+            ? 0
+            : [(bill, refunded), ...subs].fold(0, (sum, it) {
+                final (b, r) = it;
+                if (b.excluded || b.type == BillType.transfer) return sum;
+                return b.type == bill.type ? sum + netOf(b, r) : sum - netOf(b, r);
+              }),
       );
     }).toList();
+  }
+
+  /// 这一批账单的主从关联：从账单挂在谁下面，主账单带着哪些（连同各自退了多少）。
+  /// 只认一层、两头都还在的关联，见 [_liveMain]。
+  Future<({Map<String?, MainBillRef> mains, Map<String, List<(Bill, int)>> subs})> _linksOf(
+    List<Bill> bills,
+    Map<int, Category> categoryById,
+  ) async {
+    final wantMains = {for (final b in bills) ?b.mainUuid};
+    final mains = <String?, MainBillRef>{};
+    if (wantMains.isNotEmpty) {
+      final rows = await (db.select(db.bills)
+            ..where((b) => b.deletedAt.isNull() & b.mainUuid.isNull() &
+                (wantMains.length > 10000 ? const Constant(true) : b.uuid.isIn(wantMains))))
+          .get();
+      for (final main in rows) {
+        if (wantMains.contains(main.uuid)) {
+          mains[main.uuid] = (id: main.id, title: billDisplayTitle(main, categoryById[main.categoryId]));
+        }
+      }
+    }
+    // 自己挂着别人的不算主账单，哪怕有账单指着它；和 [_liveMain] 同一条规矩。
+    final mayLead = {for (final b in bills) if (b.mainUuid == null) b.uuid};
+    final subs = <String, List<(Bill, int)>>{};
+    if (mayLead.isNotEmpty) {
+      final rows = await (db.select(db.bills)
+            ..where((b) => b.deletedAt.isNull() &
+                (mayLead.length > 10000 ? b.mainUuid.isNotNull() : b.mainUuid.isIn(mayLead)))
+            ..orderBy([(b) => OrderingTerm.asc(b.occurredAt), (b) => OrderingTerm.asc(b.id)]))
+          .get();
+      final found = [for (final r in rows) if (mayLead.contains(r.mainUuid)) r];
+      if (found.isNotEmpty) {
+        final ids = [for (final r in found) r.id];
+        final refunds = await (db.select(db.refunds)
+              ..where((r) => r.deletedAt.isNull() & _among(r.billId, ids)))
+            .get();
+        final refunded = <int, int>{};
+        for (final r in refunds) {
+          refunded[r.billId] = (refunded[r.billId] ?? 0) + r.amount;
+        }
+        for (final sub in found) {
+          subs.putIfAbsent(sub.mainUuid!, () => []).add((sub, refunded[sub.id] ?? 0));
+        }
+      }
+    }
+    return (mains: mains, subs: subs);
   }
 
   /// 主页列表：账单 + 分类/成员/标签/附件 + 退款合计 + 净额。
@@ -1033,6 +1237,17 @@ class BillRepository {
 
   /// 整本账，搜索页和选原账单时一次读好，再用 [filterBills] 边输边找。
   Future<List<BillListItem>> getAllItems() async => _buildItems(await getBills());
+
+  /// 按全局编号取几笔账单（已删除的不算），新的在前。
+  Future<List<BillListItem>> getItemsByUuids(Iterable<String> uuids) async {
+    final wanted = uuids.toSet().toList();
+    if (wanted.isEmpty) return const [];
+    final bills = await (db.select(db.bills)
+          ..where((b) => b.deletedAt.isNull() & b.uuid.isIn(wanted))
+          ..orderBy([(b) => OrderingTerm.desc(b.occurredAt), (b) => OrderingTerm.desc(b.id)]))
+        .get();
+    return _buildItems(bills);
+  }
 
   /// 退款加报销超过账单金额、等着核对的账单（不限月份，转账不算），新的在前。
   /// 在 SQL 里筛出来，不把全部账单读进内存。

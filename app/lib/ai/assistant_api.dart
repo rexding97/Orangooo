@@ -71,6 +71,7 @@ const Map<String, String> assistantFlagLabels = {
   'discounted': '有优惠',
   'reimburse_pending': '待报销',
   'reimbursed': '已报销',
+  'excluded': '不计入收支',
 };
 
 class AssistantQuery {

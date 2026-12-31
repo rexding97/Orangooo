@@ -9,6 +9,10 @@ import android.os.Handler
 import android.os.Looper
 import java.util.concurrent.Executors
 import java.util.concurrent.TimeUnit
+import kotlin.math.max
+
+/** 图片坏了、没下载完，或者格式手机不认识。 */
+class UnreadableImage : Exception("无法读取图片")
 
 /** 全 App 共用的本机认字：排队在一条后台线程上跑，闲下来就释放内存。 */
 object LocalOcr {
@@ -68,21 +72,41 @@ object LocalOcr {
 
     /** 认一张内存里的图；认完由这里回收。 */
     fun recognizeBitmap(context: Context, bitmap: Bitmap, done: (Result<List<OcrBox>>) -> Unit) =
-        submit(context, done) { bitmap }
+        submit(context, done) { Picture(bitmap) }
 
-    private fun submit(context: Context, done: (Result<List<OcrBox>>) -> Unit, load: () -> Bitmap) {
+    /** 给界面和运行记录用的出错原因。 */
+    fun reasonOf(e: Throwable) = when (e) {
+        is OutOfMemoryError -> "ocr_memory"
+        is UnreadableImage -> "ocr_unreadable"
+        else -> "ocr_failed"
+    }
+
+    /** 图的宽高，只读文件头；读不出来是 0×0。 */
+    fun sizeOf(path: String): Pair<Int, Int> {
+        val o = BitmapFactory.Options().apply { inJustDecodeBounds = true }
+        BitmapFactory.decodeFile(path, o)
+        return max(0, o.outWidth) to max(0, o.outHeight)
+    }
+
+    /** 读进来的图；[scale] 是原图比它大几倍，认出来的位置要乘回去。 */
+    private class Picture(val bitmap: Bitmap, val scale: Float = 1f)
+
+    private fun submit(context: Context, done: (Result<List<OcrBox>>) -> Unit, load: () -> Picture) {
         val app = context.applicationContext
         worker.execute {
             // 图太大内存不够时抛的是 Error，也要告诉调用方，不能让 App 退出。
             val result = runCatching {
-                val bitmap = load()
+                val picture = load()
+                val bitmap = picture.bitmap
                 try {
                     val e = engine ?: OcrEngine(asset(app, "det"), asset(app, "rec"), threads()).also { engine = it }
-                    e.recognize(BitmapPixels(bitmap))
+                    e.recognize(BitmapPixels(bitmap)).map { it.scaled(picture.scale) }
                 } finally {
                     bitmap.recycle()
                 }
             }
+            // 内存不够时把引擎占的也还回去，重试才有机会成。
+            if (result.exceptionOrNull() is OutOfMemoryError) release()
             lastUsed = System.nanoTime()
             worker.schedule(::releaseIfIdle, IDLE_SECONDS, TimeUnit.SECONDS)
             main.post { done(result) }
@@ -91,6 +115,10 @@ object LocalOcr {
 
     private fun releaseIfIdle() {
         if (System.nanoTime() - lastUsed < TimeUnit.SECONDS.toNanos(IDLE_SECONDS)) return
+        release()
+    }
+
+    private fun release() {
         engine?.close()
         engine = null
     }
@@ -101,8 +129,12 @@ object LocalOcr {
     /** 用一半的核，最多 4 个：再多会用到省电小核，反而拖慢。 */
     private fun threads() = (Runtime.getRuntime().availableProcessors() / 2).coerceIn(1, 4)
 
-    private fun decode(path: String): Bitmap {
-        val bitmap = BitmapFactory.decodeFile(path) ?: error("无法读取图片")
+    private fun decode(path: String): Picture {
+        val (width, height) = sizeOf(path)
+        if (width == 0 || height == 0) throw UnreadableImage()
+        val options = BitmapFactory.Options().apply { inSampleSize = OcrLayout.shrinkBy(width, height) }
+        val bitmap = BitmapFactory.decodeFile(path, options) ?: throw UnreadableImage()
+        val scale = width.toFloat() / bitmap.width
         // 相机照片常常是横着存的，靠方向标记转正；截图没有这个标记。
         val degrees = when (
             runCatching { ExifInterface(path).getAttributeInt(ExifInterface.TAG_ORIENTATION, 0) }.getOrDefault(0)
@@ -110,11 +142,11 @@ object LocalOcr {
             ExifInterface.ORIENTATION_ROTATE_90 -> 90f
             ExifInterface.ORIENTATION_ROTATE_180 -> 180f
             ExifInterface.ORIENTATION_ROTATE_270 -> 270f
-            else -> return bitmap
+            else -> return Picture(bitmap, scale)
         }
         val turned = Bitmap.createBitmap(bitmap, 0, 0, bitmap.width, bitmap.height, Matrix().apply { postRotate(degrees) }, true)
         if (turned !== bitmap) bitmap.recycle()
-        return turned
+        return Picture(turned, scale)
     }
 
     private class BitmapPixels(private val bitmap: Bitmap) : OcrPixels {

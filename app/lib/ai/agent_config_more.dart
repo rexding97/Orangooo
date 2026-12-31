@@ -1,6 +1,6 @@
 part of 'agent_config_actions.dart';
 
-/// 存取钱、物品全流程、遮挡词：校验、执行、撤销。
+/// 存取钱、物品全流程、遮挡词、时光记录：校验、执行、撤销。
 const Set<String> _moreChanges = {
   'savings.deposit',
   'savings.withdraw',
@@ -11,7 +11,17 @@ const Set<String> _moreChanges = {
   'item.use',
   'word.add',
   'word.remove',
+  'moment.add',
+  'moment.update',
+  'moment.delete',
+  'event.add',
+  'event.rename',
+  'event.delete',
+  'event.attach',
+  'event.detach',
 };
+
+const _moods = {'', '开心', '平静', '期待', '疲惫', '低落'};
 
 const _itemTexts = {'brand': '品牌', 'spec': '规格', 'unit': '单位', 'channel': '购买渠道', 'location': '存放位置'};
 
@@ -80,6 +90,55 @@ Map<String, dynamic> _normalizeMore(String doName, Map<String, dynamic> map) {
         'date': _optionalDateText(map['date'], '日期'),
         'note': '${map['note'] ?? ''}'.trim(),
       };
+    case 'moment.add':
+    case 'moment.update':
+      final add = doName == 'moment.add';
+      final out = <String, dynamic>{'do': doName};
+      if (!add) out['moment_id'] = _requirePositiveInt(map['moment_id'], 'moment_id');
+      if (map['date'] != null) out['date'] = _requireDateText(map['date'], '日期');
+      for (final k in const ['title', 'body', 'mood']) {
+        if (add || map.containsKey(k)) out[k] = '${map[k] ?? ''}'.trim();
+      }
+      if (add && map['kind'] != null) {
+        if (!MomentRepository.entryKinds.contains(map['kind'])) {
+          throw const AgentActionException('kind 只能是 note（时光）或 collect（收藏），不写就是时光');
+        }
+        out['kind'] = map['kind'];
+      }
+      if (out['mood'] != null && !_moods.contains(out['mood'])) {
+        throw const AgentActionException('mood 只能是 开心、平静、期待、疲惫、低落，或留空');
+      }
+      if ('${out['title'] ?? ''}'.characters.length > 40) throw const AgentActionException('标题最多 40 个字');
+      if ('${out['body'] ?? ''}'.length > MomentRepository.maxBody) {
+        throw const AgentActionException('正文最多 ${MomentRepository.maxBody} 个字');
+      }
+      if (add && [out['title'], out['body'], out['mood']].every((v) => v == '')) {
+        throw const AgentActionException('title、body、mood 至少写一样');
+      }
+      if (!add && out.length == 2) throw const AgentActionException('没有要修改的内容');
+      return out;
+    case 'moment.delete':
+      return {'do': doName, 'moment_id': _requirePositiveInt(map['moment_id'], 'moment_id')};
+    case 'event.add':
+      return {'do': doName, 'name': _eventName(map['name'])};
+    case 'event.rename':
+      return {'do': doName, 'event': _requireText(map['event'], '这件事的名字'), 'name': _eventName(map['name'])};
+    case 'event.delete':
+      return {'do': doName, 'event': _requireText(map['event'], '这件事的名字')};
+    case 'event.attach':
+    case 'event.detach':
+      List<int> ids(String key) {
+        final raw = map[key];
+        if (raw == null) return const [];
+        if (raw is! List) throw AgentActionException('$key 要写成数组');
+        return {for (final v in raw) _requirePositiveInt(v, key)}.toList();
+      }
+      final bills = ids('bill_ids'), moments = ids('moment_ids');
+      if (bills.isEmpty && moments.isEmpty) throw const AgentActionException('bill_ids 和 moment_ids 至少写一样');
+      return {
+        'do': doName, 'event': _requireText(map['event'], '这件事的名字'),
+        'bill_ids': bills, 'moment_ids': moments,
+      };
     default:
       final word = _requireText(map['word'], '遮挡词');
       if (AiPrivateWords.clean([word]).isEmpty) {
@@ -87,6 +146,23 @@ Map<String, dynamic> _normalizeMore(String doName, Map<String, dynamic> map) {
       }
       return {'do': doName, 'word': word};
   }
+}
+
+String _eventName(Object? raw) {
+  final name = _requireText(raw, '这件事的名字');
+  if (name.characters.length > 40) throw const AgentActionException('名字最多 40 个字');
+  return name;
+}
+
+String _eventCounts(EventDetail e) => e.isEmpty
+    ? '空的'
+    : [if (e.bills.isNotEmpty) '${e.bills.length} 笔账单', if (e.moments.isNotEmpty) '${e.moments.length} 条时光'].join('、');
+
+/// 确认卡片上的一行：有标题用标题，没有就用正文开头。
+String _momentLine(Moment m) {
+  final text = m.title.isNotEmpty ? m.title : m.body.replaceAll(RegExp(r'\s+'), ' ');
+  final short = text.characters.length > 24 ? '${text.characters.take(24)}…' : text;
+  return [if (short.isNotEmpty) short, if (m.mood.isNotEmpty) m.mood].join(' · ');
 }
 
 /// 只给了日期时用当天中午，没给用现在。
@@ -146,6 +222,143 @@ Future<void> _applyMore(
         '删除',
       ));
       undo({'id': id, 'uuid': entry.uuid, 'rev': entry.rev + 1, 'goal': entry.goalId});
+      return;
+
+    case 'moment.add':
+      final member = await (db.select(db.members)
+            ..where((m) => m.deletedAt.isNull())
+            ..orderBy([(m) => OrderingTerm.desc(m.isDefault), (m) => OrderingTerm.asc(m.id)])
+            ..limit(1))
+          .getSingleOrNull();
+      final at = _momentOf(change['date']);
+      final id = await MomentRepository(db).createMoment(
+        ledgerId: ledgerId,
+        memberId: member?.id,
+        occurredAt: at,
+        title: change['title'] as String,
+        body: change['body'] as String,
+        mood: change['mood'] as String,
+        kind: change['kind'] as String? ?? MomentRepository.note,
+      );
+      final made = (await MomentRepository(db).getMoment(id))!.moment;
+      result.diff.add(AgentDiffLine(
+        made.kind == MomentRepository.collect ? '放进收藏' : '写进时光', '', '${occurrenceDateKey(at)} ${_momentLine(made)}',
+      ));
+      undo({'id': id, 'uuid': made.uuid, 'rev': made.rev});
+      return;
+
+    case 'moment.update':
+    case 'moment.delete':
+      final id = change['moment_id'] as int;
+      final repo = MomentRepository(db);
+      final current = await repo.getMoment(id);
+      if (current == null) throw AgentActionException('没有 $id 这条时光记录，先 config.get 看 moments');
+      final old = current.moment;
+      if (doName == 'moment.delete') {
+        await repo.deleteMoment(id, expected: current);
+        result.diff.add(AgentDiffLine('删除时光', '${occurrenceDateKey(old.occurredAt)} ${_momentLine(old)}', '删除'));
+        undo({'id': id, 'uuid': old.uuid, 'rev': old.rev + 1, 'images': [for (final a in current.images) a.id]});
+        return;
+      }
+      final day = change['date'] == null ? null : _parseStoredDate(change['date']);
+      await repo.updateMoment(
+        id: id,
+        expected: current,
+        // 只换日期，原来的时刻留着，同一天几条的先后才不变。
+        occurredAt: day == null
+            ? old.occurredAt
+            : DateTime(day.year, day.month, day.day, old.occurredAt.hour, old.occurredAt.minute, old.occurredAt.second),
+        title: change['title'] as String? ?? old.title,
+        body: change['body'] as String? ?? old.body,
+        mood: change['mood'] as String? ?? old.mood,
+        imageCount: current.images.length,
+      );
+      final now = (await repo.getMoment(id))!.moment;
+      result.diff.add(AgentDiffLine(
+        '修改时光',
+        '${occurrenceDateKey(old.occurredAt)} ${_momentLine(old)}',
+        '${occurrenceDateKey(now.occurredAt)} ${_momentLine(now)}',
+      ));
+      undo({
+        'id': id, 'uuid': old.uuid, 'rev': now.rev,
+        'old': {'at': old.occurredAt.millisecondsSinceEpoch, 'title': old.title, 'body': old.body, 'mood': old.mood},
+      });
+      return;
+
+    case 'event.add':
+      final repo = EventRepository(db);
+      final name = change['name'] as String;
+      if ((await repo.getEvents()).any((e) => e.event.title == name)) {
+        throw AgentActionException('已经有「$name」这件事了，往里圈东西用 event.attach');
+      }
+      final id = await repo.createEvent(ledgerId: ledgerId, name: name);
+      final made = (await repo.getEvent(id))!.event;
+      result.diff.add(AgentDiffLine('新建一件事', '', name));
+      undo({'id': id, 'uuid': made.uuid, 'rev': made.rev});
+      return;
+
+    case 'event.rename':
+    case 'event.delete':
+    case 'event.attach':
+    case 'event.detach':
+      final repo = EventRepository(db);
+      final name = change['event'] as String;
+      final detail = (await repo.getEvents()).where((e) => e.event.title == name).firstOrNull;
+      if (detail == null) throw AgentActionException('没有「$name」这件事，先 config.get 看 moments 里的 events');
+      final event = detail.event;
+      if (doName == 'event.rename') {
+        final to = change['name'] as String;
+        await repo.renameEvent(event.id, to);
+        result.diff.add(AgentDiffLine('一件事改名', name, to));
+        undo({'id': event.id, 'uuid': event.uuid, 'rev': event.rev + 1, 'old': name});
+        return;
+      }
+      if (doName == 'event.delete') {
+        final links = [for (final l in await repo.getLinks(event.id)) l.uuid];
+        await repo.deleteEvent(event.id);
+        result.diff.add(AgentDiffLine('拆掉一件事', '$name（${_eventCounts(detail)}）', '账单和时光都留着'));
+        undo({'id': event.id, 'uuid': event.uuid, 'rev': event.rev + 1, 'links': links});
+        return;
+      }
+      final bills = <String>[];
+      for (final billId in (change['bill_ids'] as List).cast<int>()) {
+        final bill = await (db.select(db.bills)..where((b) => b.id.equals(billId) & b.deletedAt.isNull()))
+            .getSingleOrNull();
+        if (bill == null) throw AgentActionException('没有 $billId 这笔账单');
+        bills.add(bill.uuid);
+      }
+      final moments = <String>[];
+      for (final momentId in (change['moment_ids'] as List).cast<int>()) {
+        // getMoment 只认时光和收藏，拿一件事或关联的编号来圈会在这里被拒。
+        final moment = (await MomentRepository(db).getMoment(momentId))?.moment;
+        if (moment == null) throw AgentActionException('没有 $momentId 这条时光记录');
+        moments.add(moment.uuid);
+      }
+      final inBills = {for (final b in detail.bills) b.bill.uuid};
+      final inMoments = {for (final m in detail.moments) m.moment.uuid};
+      final attach = doName == 'event.attach';
+      // 圈进去只算原来不在里面的，移出只算原来在里面的，撤销时才不会多动别的。
+      final changedBills = [for (final u in bills) if (inBills.contains(u) != attach) u];
+      final changedMoments = [for (final u in moments) if (inMoments.contains(u) != attach) u];
+      if (changedBills.isEmpty && changedMoments.isEmpty) {
+        throw AgentActionException(attach ? '这些已经都在「$name」里了' : '这些本来就不在「$name」里');
+      }
+      if (attach) {
+        await repo.attach(event.id, billUuids: changedBills, momentUuids: changedMoments);
+      } else {
+        for (final u in changedBills) {
+          await repo.detach(event.id, billUuid: u);
+        }
+        for (final u in changedMoments) {
+          await repo.detach(event.id, momentUuid: u);
+        }
+      }
+      final what = [
+        if (changedBills.isNotEmpty) '${changedBills.length} 笔账单',
+        if (changedMoments.isNotEmpty) '${changedMoments.length} 条时光',
+      ].join('、');
+      result.diff.add(AgentDiffLine('「$name」${attach ? '圈进' : '移出'}', _eventCounts(detail), what));
+      undo({'id': event.id, 'uuid': event.uuid, 'bills': changedBills, 'moments': changedMoments});
       return;
 
     case 'item.add':
@@ -269,6 +482,70 @@ Future<bool> _undoMore(AppDatabase db, Map<String, dynamic> entry) async {
       await (db.update(db.savingsEntries)..where((e) => e.id.equals(id))).write(
         SavingsEntriesCompanion(deletedAt: const Value(null), updatedAt: Value(now), rev: Value(row.rev + 1)),
       );
+      return true;
+    case 'moment.add':
+    case 'moment.update':
+    case 'moment.delete':
+      final deleted = entry['do'] == 'moment.delete';
+      final repo = MomentRepository(db);
+      final row = await repo.getRow(id);
+      if (row == null || row.uuid != entry['uuid']) return false;
+      if ((row.deletedAt != null) != deleted) return false;
+      // 之后又被人或另一部手机改过，撤销会盖掉新内容。
+      if (row.rev != entry['rev']) throw const _UndoBlocked('这条时光后来又改过');
+      if (entry['do'] == 'moment.add') {
+        await repo.deleteMoment(id);
+        return true;
+      }
+      if (deleted) {
+        await repo.restoreMoment(id);
+        for (final image in (entry['images'] as List? ?? const [])) {
+          await AttachmentRepository(db).restoreAttachment((image as num).toInt());
+        }
+        return true;
+      }
+      final old = entry['old'] as Map;
+      final images = await AttachmentRepository(db).getAttachments(AttachmentOwnerType.moment, id);
+      await repo.updateMoment(
+        id: id,
+        occurredAt: DateTime.fromMillisecondsSinceEpoch((old['at'] as num).toInt()),
+        title: old['title'] as String,
+        body: old['body'] as String,
+        mood: old['mood'] as String,
+        imageCount: images.length,
+      );
+      return true;
+    case 'event.add':
+    case 'event.rename':
+    case 'event.delete':
+    case 'event.attach':
+    case 'event.detach':
+      final repo = EventRepository(db);
+      final row = await repo.getRow(id);
+      if (row == null || row.uuid != entry['uuid']) return false;
+      final what = entry['do'] as String;
+      if ((row.deletedAt != null) != (what == 'event.delete')) return false;
+      if (entry.containsKey('rev') && row.rev != entry['rev']) throw const _UndoBlocked('这件事后来又改过');
+      switch (what) {
+        case 'event.add':
+          await repo.deleteEvent(id);
+        case 'event.rename':
+          await repo.renameEvent(id, entry['old'] as String);
+        case 'event.delete':
+          await repo.restoreEvent(id, (entry['links'] as List).cast<String>());
+        default:
+          final bills = (entry['bills'] as List).cast<String>(), moments = (entry['moments'] as List).cast<String>();
+          if (what == 'event.attach') {
+            for (final u in bills) {
+              await repo.detach(id, billUuid: u);
+            }
+            for (final u in moments) {
+              await repo.detach(id, momentUuid: u);
+            }
+          } else {
+            await repo.attach(id, billUuids: bills, momentUuids: moments);
+          }
+      }
       return true;
     case 'item.add':
       final detail = await ItemRepository(db).getItemDetail(id);

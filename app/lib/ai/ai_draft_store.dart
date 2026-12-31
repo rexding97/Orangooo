@@ -3,15 +3,26 @@ import 'dart:io';
 
 import 'package:path/path.dart' as p;
 
-import '../data/ledgers/ledger_storage.dart' show aiDraftsFolder;
+import '../data/ledgers/ledger_storage.dart' show aiDraftsFolder, aiDraftsTrashFolder;
+import '../data/repositories/models.dart' show recycleBinKeep;
+
+/// 回收站里的一次识别：[key] 是它在回收站里的名字，[json] 和没丢之前的 `draft.json` 一样。
+typedef TrashedDraft = ({String key, DateTime at, Map<String, dynamic> json, List<String> images});
 
 /// 还没确认的识别结果，连同截图存在本机，重启 App 也不丢。
 ///
 /// 每次识别一个文件夹：`ai_drafts/<key>/draft.json` 加上原图。
+/// 用户不要了的先挪进 `ai_drafts_trash/`，留 [trashKeep] 这么久，期间能原样放回来。
 class AiDraftStore {
-  AiDraftStore(Directory rootDir) : _dir = Directory(p.join(rootDir.path, aiDraftsFolder));
+  AiDraftStore(Directory rootDir)
+    : _dir = Directory(p.join(rootDir.path, aiDraftsFolder)),
+      _trash = Directory(p.join(rootDir.path, aiDraftsTrashFolder));
+
+  /// 回收站里留多久，和删掉的账单一样。
+  static const trashKeep = recycleBinKeep;
 
   final Directory _dir;
+  final Directory _trash;
 
   Directory _of(String key) => Directory(p.join(_dir.path, key));
   File _json(String key) => File(p.join(_of(key).path, 'draft.json'));
@@ -86,6 +97,119 @@ class AiDraftStore {
 
   void delete(String key) {
     final dir = _of(key);
+    if (dir.existsSync()) dir.deleteSync(recursive: true);
+  }
+
+  // ---------------------------------------------------------------------------
+  // 回收站
+  // ---------------------------------------------------------------------------
+
+  File _trashedAt(Directory dir) => File(p.join(dir.path, 'trashed_at'));
+
+  /// 用户不要了：整个文件夹挪进回收站。没存完整的（没有 draft.json）没什么可找回的，直接删。
+  /// 挪不动（磁盘出错）也直接删，不能让丢掉的东西下次打开又冒出来。
+  void trash(String key, {DateTime? now}) {
+    final dir = _of(key);
+    if (!dir.existsSync()) return;
+    if (!_json(key).existsSync()) return dir.deleteSync(recursive: true);
+    try {
+      _trash.createSync(recursive: true);
+      final to = Directory(p.join(_trash.path, key));
+      if (to.existsSync()) to.deleteSync(recursive: true);
+      final moved = dir.renameSync(to.path);
+      _trashedAt(moved).writeAsStringSync('${(now ?? DateTime.now()).millisecondsSinceEpoch}', flush: true);
+    } on FileSystemException {
+      if (dir.existsSync()) dir.deleteSync(recursive: true);
+    }
+  }
+
+  /// 把一次识别里不记的那几条单独放进回收站：[json] 只含这几条，截图从 [from] 这次识别里复制一份。
+  /// 返回它在回收站里的名字；没放成返回 null。
+  String? trashCopy(String from, Map<String, dynamic> json, {DateTime? now}) {
+    final source = _of(from);
+    if (!source.existsSync()) return null;
+    final at = now ?? DateTime.now();
+    final key = '$from-${at.microsecondsSinceEpoch}';
+    final to = Directory(p.join(_trash.path, key));
+    try {
+      to.createSync(recursive: true);
+      for (final file in source.listSync(followLinks: false).whereType<File>()) {
+        final name = p.basename(file.path);
+        if (name == 'draft.json' || name.endsWith('.tmp')) continue;
+        file.copySync(p.join(to.path, name));
+      }
+      File(p.join(to.path, 'draft.json')).writeAsStringSync(jsonEncode(json), flush: true);
+      _trashedAt(to).writeAsStringSync('${at.millisecondsSinceEpoch}', flush: true);
+      return key;
+    } on FileSystemException {
+      if (to.existsSync()) to.deleteSync(recursive: true);
+      return null;
+    }
+  }
+
+  /// 加载账本时也清理过期的截图。只读丢弃时间，不加载草稿内容。
+  void purgeExpiredTrash() {
+    try {
+      _readTrash(purgeOnly: true);
+    } on FileSystemException {
+      // 回收站不可读不能影响待核对草稿的恢复。
+    }
+  }
+
+  /// 回收站里现在有什么，最近丢的在前。过期的、读不出来的顺手清掉。
+  List<TrashedDraft> readTrash({DateTime? now}) => _readTrash(now: now, purgeOnly: false);
+
+  List<TrashedDraft> _readTrash({DateTime? now, required bool purgeOnly}) {
+    if (!_trash.existsSync()) return const [];
+    final cutoff = (now ?? DateTime.now()).subtract(trashKeep);
+    final out = <TrashedDraft>[];
+    for (final dir in _trash.listSync(followLinks: false).whereType<Directory>()) {
+      try {
+        final at = DateTime.fromMillisecondsSinceEpoch(int.parse(_trashedAt(dir).readAsStringSync().trim()));
+        if (at.isBefore(cutoff)) {
+          dir.deleteSync(recursive: true);
+          continue;
+        }
+        if (purgeOnly) continue;
+        final json = jsonDecode(File(p.join(dir.path, 'draft.json')).readAsStringSync()) as Map<String, dynamic>;
+        out.add((
+          key: p.basename(dir.path),
+          at: at,
+          json: json,
+          images: [for (final n in json['images'] as List? ?? const []) p.join(dir.path, '$n')],
+        ));
+      } catch (_) {
+        if (purgeOnly) continue; // 自动清理只删除能确定已过期的草稿。
+        // 没有时间、没有内容的认不出是什么，留着也找不回来。
+        try {
+          dir.deleteSync(recursive: true);
+        } on FileSystemException {
+          // 删不掉的下次再试。
+        }
+      }
+    }
+    return out..sort((a, b) => b.at.compareTo(a.at));
+  }
+
+  /// 从回收站放回去，变回一份待确认的草稿。返回放回去以后的名字；已经不在了返回 null。
+  String? restoreTrashed(String key) {
+    final dir = Directory(p.join(_trash.path, key));
+    if (!File(p.join(dir.path, 'draft.json')).existsSync()) return null;
+    // 单独放进来的几条用的是新名字；整份丢的用回原来的名字。撞上了就换一个，不盖掉现有的草稿。
+    var name = key.contains('-') ? key.split('-').last : key;
+    while (_of(name).existsSync()) {
+      name = '${int.parse(name) + 1}';
+    }
+    _dir.createSync(recursive: true);
+    final file = _trashedAt(dir);
+    if (file.existsSync()) file.deleteSync();
+    dir.renameSync(_of(name).path);
+    return name;
+  }
+
+  /// 从回收站里彻底删掉。
+  void deleteTrashed(String key) {
+    final dir = Directory(p.join(_trash.path, key));
     if (dir.existsSync()) dir.deleteSync(recursive: true);
   }
 

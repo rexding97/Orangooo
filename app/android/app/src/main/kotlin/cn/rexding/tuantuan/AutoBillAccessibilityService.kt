@@ -140,6 +140,9 @@ open class AutoBillAccessibilityService : AccessibilityService() {
 
         /** 系统截完图等这么久再问：可能还要接着截成长图。 */
         private const val SHOT_ASK_MS = 2_000L
+
+        /** 自己截完这么久以内，系统截图又来了同一屏的，算同一张。 */
+        private const val OWN_TWIN_MS = 5_000L
         private const val SHOT_RETRY_MS = 500L
         private const val SHOT_GIVE_UP_MS = 3 * 60_000L
 
@@ -157,6 +160,10 @@ open class AutoBillAccessibilityService : AccessibilityService() {
         /** 截完图多久内记好，才问「这类页面以后要不要弹」。 */
         private const val LEARN_MS = 10 * 60_000L
         private const val LEAVE_CHECK_MS = 500L
+
+        /** 系统消息晚到这么久才算迟到，记下来。 */
+        private const val LATE_MS = 1_500L
+        private const val HINT_TITLE = "团子提示"
         private const val SYSTEM_UI = "com.android.systemui"
 
         @Volatile
@@ -178,6 +185,11 @@ open class AutoBillAccessibilityService : AccessibilityService() {
         }
 
         fun takeOpenTicket(): String? = openTicket.also { openTicket = null }
+
+        /** 图片是从别的应用分享进来的：没有识别任务（编号是空的），App 取走图片，核对完同样送回刚才的应用。 */
+        fun openForShare() {
+            openTicket = ""
+        }
 
         /** 用户在悬浮卡片上点了「记下」的是哪一次，App 在后台取走。 */
         private var confirmTicket: String? = null
@@ -201,6 +213,19 @@ open class AutoBillAccessibilityService : AccessibilityService() {
         @Volatile private var diagHasMoney = false
         @Volatile private var diagShown = false
         @Volatile private var diagLastError = ""
+
+        /** 团子上次弹出来的时间、一共弹过几次，和最近一次该弹没弹的原因（弹出来就清掉）。 */
+        @Volatile private var diagShownAt = 0L
+        @Volatile private var diagShownCount = 0
+        @Volatile private var diagSkipped = ""
+
+        /** 系统把无障碍的悬浮窗藏掉了。只在内存里，重新连上以后再看一次。 */
+        @Volatile private var overlayHidden = false
+
+        /** 每个应用每种消息各来了几次：只有内容变化、没有窗口切换的手机，收起以后就不会再弹。只在主线程写。 */
+        private val diagEvents = java.util.concurrent.ConcurrentHashMap<String, Int>()
+
+        fun eventCounts(): String = diagEvents.entries.sortedByDescending { it.value }.take(12).joinToString("；") { "${it.key} ${it.value}" }
         @Volatile private var diagOcrCount = 0
         @Volatile private var diagOcrLastDelayMs = 0L
         @Volatile private var diagOcrLastShotMs = 0L
@@ -223,7 +248,7 @@ open class AutoBillAccessibilityService : AccessibilityService() {
                 .edit()
                 .putBoolean(KEY_ALWAYS_SHOW, alwaysShow)
                 .apply()
-            instance?.onSettingsChanged()
+            tell("改「始终显示」") { it.onSettingsChanged() }
         }
 
         fun getAutoHideSeconds(context: Context): Int {
@@ -237,7 +262,7 @@ open class AutoBillAccessibilityService : AccessibilityService() {
                 .edit()
                 .putInt(KEY_AUTO_HIDE_SECONDS, normalized)
                 .apply()
-            instance?.onSettingsChanged()
+            tell("改自动收起的时间") { it.onSettingsChanged() }
         }
 
         /** 悬浮团子的样子：大小（dp）、不透明度（%）、中心点在屏幕上的位置（%，没动过就没有）。 */
@@ -269,7 +294,7 @@ open class AutoBillAccessibilityService : AccessibilityService() {
                     putFloat(KEY_POS_Y, y.coerceIn(0, 100) / 100f)
                 }
             }.apply()
-            instance?.onBubbleLookChanged()
+            tell("改团子的样子") { it.onBubbleLookChanged() }
         }
 
         fun diagnosticsSnapshot(context: Context): Map<String, Any> {
@@ -289,6 +314,11 @@ open class AutoBillAccessibilityService : AccessibilityService() {
                 "shown" to diagShown,
                 "overlayShowing" to (instance?.overlayView != null),
                 "lastError" to diagLastError,
+                "shownAt" to diagShownAt,
+                "shownCount" to diagShownCount,
+                "skipped" to diagSkipped,
+                "overlayHidden" to overlayHidden,
+                "canDrawOverlays" to Settings.canDrawOverlays(context),
                 "ocrCount" to diagOcrCount,
                 "ocrLastDelayMs" to diagOcrLastDelayMs,
                 "ocrLastShotMs" to diagOcrLastShotMs,
@@ -309,7 +339,7 @@ open class AutoBillAccessibilityService : AccessibilityService() {
 
         fun setWatchingShots(context: Context, on: Boolean) {
             context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE).edit().putBoolean(KEY_WATCH_SHOTS, on).apply()
-            instance?.watchShots()
+            tell("改「系统截图后问我」") { it.watchShots() }
         }
 
         fun autoShowManualPage(context: Context, id: Long): Boolean =
@@ -350,29 +380,73 @@ open class AutoBillAccessibilityService : AccessibilityService() {
             }
         }
 
-        /** 无障碍服务是否已在系统设置里开启。 */
-        fun isAccessibilityEnabled(context: Context): Boolean {
+        /** 系统设置里开着的无障碍服务。 */
+        private fun enabledServices(context: Context): List<ComponentName> {
             val enabled = try {
                 Settings.Secure.getInt(context.contentResolver, Settings.Secure.ACCESSIBILITY_ENABLED, 0) == 1
             } catch (_: Exception) {
                 false
             }
-            if (!enabled) return false
+            if (!enabled) return emptyList()
             val services = try {
                 Settings.Secure.getString(context.contentResolver, Settings.Secure.ENABLED_ACCESSIBILITY_SERVICES)
             } catch (_: Exception) {
                 null
-            } ?: return false
-            val expected = ComponentName(context, AutoBillAccessibilityService::class.java)
-            val splitter = TextUtils.SimpleStringSplitter(':')
-            splitter.setString(services)
-            while (splitter.hasNext()) {
-                val name = splitter.next()
-                val cn = ComponentName.unflattenFromString(name) ?: continue
-                if (cn == expected) return true
-            }
-            return false
+            } ?: return emptyList()
+            return AccessibilityNames.parse(services).map { (pkg, cls) -> ComponentName(pkg, cls) }
         }
+
+        /** 无障碍服务是否已在系统设置里开启。开着不等于在运行，见 [accessibilityState]。 */
+        fun isAccessibilityEnabled(context: Context): Boolean =
+            ComponentName(context, AutoBillAccessibilityService::class.java) in enabledServices(context)
+
+        /**
+         * 无障碍现在到底是什么情况，设置页照着它说该怎么办：
+         * - enabled：系统设置里开着；
+         * - connected：服务真的在运行。开着却没在运行，多半是后台被系统清掉了，要关掉再开一次；
+         * - other：开着的是另一个橙团（换包名前的旧版），两个在系统里名字一样，容易开错；
+         * - restricted：这个安装包被系统当成侧载应用，要先解除限制才开得了；查不出来就没有这一项。
+         * - chosen：应用里的「启用截屏记账」有没有动过。换了安装包以后它是全新的、默认关着，
+         *   只在系统里开了无障碍的话团子不会弹，要提醒用户还差这一步。
+         */
+        fun accessibilityState(context: Context): Map<String, Any> = buildMap {
+            val on = enabledServices(context)
+            val mine = AutoBillAccessibilityService::class.java.name
+            put("enabled", ComponentName(context, AutoBillAccessibilityService::class.java) in on)
+            put("connected", instance != null)
+            put("other", AccessibilityNames.otherEdition(on.map { it.packageName to it.className }, context.packageName, mine))
+            restrictedSettings(context)?.let { put("restricted", it) }
+            put("chosen", captureChosen(context))
+            put("maker", Build.MANUFACTURER.orEmpty().lowercase())
+        }
+
+        /** 安卓 13 起，侧载的应用开无障碍之前要用户先在应用信息里放行。只读自己的状态，查不出来返回 null。 */
+        private fun restrictedSettings(context: Context): Boolean? {
+            if (Build.VERSION.SDK_INT < Build.VERSION_CODES.TIRAMISU) return false
+            return try {
+                val ops = context.getSystemService(android.app.AppOpsManager::class.java)
+                val mode = ops.unsafeCheckOpNoThrow("android:access_restricted_settings", android.os.Process.myUid(), context.packageName)
+                AccessibilityNames.restricted(mode)
+            } catch (_: Exception) {
+                null
+            }
+        }
+
+        /** 设置已经存下了；正在运行的服务照着改时出了岔子，不算没设成，记下来给设置页的诊断看。 */
+        private fun tell(what: String, change: (AutoBillAccessibilityService) -> Unit) {
+            val service = instance ?: return
+            service.log("设置：$what")
+            try {
+                change(service)
+            } catch (e: Exception) {
+                diagLastError = "$what：${e.javaClass.simpleName} ${e.message ?: ""}".take(180)
+                service.log("出错：$what ${e.javaClass.simpleName}")
+            }
+        }
+
+        /** 用户在应用里动过「启用截屏记账」没有；没动过和关掉了不一样。 */
+        private fun captureChosen(context: Context): Boolean =
+            context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE).contains(KEY_ENABLED)
 
         fun isCaptureEnabled(context: Context): Boolean {
             val prefs = context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
@@ -385,7 +459,7 @@ open class AutoBillAccessibilityService : AccessibilityService() {
                 .edit()
                 .putBoolean(KEY_ENABLED, enabled)
                 .apply()
-            instance?.onEnabledChanged()
+            tell(if (enabled) "启用截屏记账" else "停用截屏记账") { it.onEnabledChanged() }
         }
 
         /**
@@ -404,7 +478,7 @@ open class AutoBillAccessibilityService : AccessibilityService() {
                 .edit()
                 .putBoolean(KEY_OCR_ONLY, enabled)
                 .apply()
-            instance?.onOcrModeChanged()
+            tell("改页面识别方式") { it.onOcrModeChanged() }
         }
 
         /** 从其他应用分享进来的图片和悬浮截屏走同一条路；还有没取走的就另算一组，各记各的。 */
@@ -527,6 +601,10 @@ open class AutoBillAccessibilityService : AccessibilityService() {
     /** [also] 是同一页先截的、被这张替掉的那几张。 */
     private class ShotFile(val file: File, val print: ShotPrint?, val also: MutableSet<Long> = sortedSetOf())
     private var lastCaptureAt = 0L
+
+    /// 自己刚截的那一张和截的时间：系统截图前后脚也来了同一屏时，只留一张。
+    private var lastOwnCapture: File? = null
+    private var lastOwnCaptureAt = 0L
     private var lastEvaluateAt = 0L
     private var lastOverlayErrorToastAt = 0L
     private var evaluateRunnable: Runnable? = null
@@ -569,13 +647,22 @@ open class AutoBillAccessibilityService : AccessibilityService() {
     private var ocrCachedActivity = ""
     private var ocrCachedText = ""
     private var ocrCachedAt = 0L
+
+    /** 平时用无障碍的悬浮窗，不用另外给权限，付款页上也看得见；被系统藏掉的手机上才换成普通悬浮窗。 */
+    private val usesAppOverlay: Boolean
+        get() = overlayHidden && Settings.canDrawOverlays(this)
+
+    /** 普通悬浮窗不能带着无障碍的凭证加，所以从应用那边拿。 */
     private val windowManager: WindowManager
-        get() = getSystemService(Context.WINDOW_SERVICE) as WindowManager
+        get() = (if (usesAppOverlay) applicationContext else this).getSystemService(Context.WINDOW_SERVICE) as WindowManager
 
     override fun onServiceConnected() {
         super.onServiceConnected()
         instance = this
+        overlayHidden = false
+        log("无障碍连上了，${CaptureLog.setup(this)}")
         configure()
+        logGranted()
         // 重新连接时，上次的悬浮窗已经被系统收走了，这里不清掉会以为还显示着。
         hideOverlay()
         hideHint()
@@ -583,6 +670,8 @@ open class AutoBillAccessibilityService : AccessibilityService() {
         if (job != null || captures.isNotEmpty()) showJob()
         cleanupOldCaptures()
         watchShots()
+        // 只在系统里开了无障碍、应用里的开关还没动过：团子不会弹，当场说一声，不然用户以为都开好了。
+        if (!captureChosen(this)) toast("还差一步：打开橙团记账，在「我的 › 截屏记账」里启用")
     }
 
     /**
@@ -617,11 +706,36 @@ open class AutoBillAccessibilityService : AccessibilityService() {
                 info.notificationTimeout = 100L
                 serviceInfo = info
             }
-        } catch (_: Exception) {
+        } catch (e: Exception) {
+            log("出错：配置无障碍 ${e.javaClass.simpleName}")
         }
     }
 
+    /** 设下去的不一定都生效，记系统实际给的。 */
+    private fun logGranted() {
+        val info = try {
+            serviceInfo
+        } catch (_: Exception) {
+            null
+        } ?: return log("读不到无障碍配置")
+        val can = info.capabilities
+        fun yes(bit: Int) = if (can and bit != 0) "能" else "不能"
+        log(
+            "系统给的：${yes(AccessibilityServiceInfo.CAPABILITY_CAN_RETRIEVE_WINDOW_CONTENT)}读窗口，" +
+                "${yes(AccessibilityServiceInfo.CAPABILITY_CAN_TAKE_SCREENSHOT)}截屏，标志 ${info.flags}，消息种类 ${info.eventTypes}，" +
+                "留意 ${info.packageNames?.size ?: "全部"} 个应用，含微信 ${info.packageNames?.contains("com.tencent.mm") ?: true}",
+        )
+    }
+
+    override fun onUnbind(intent: Intent?): Boolean {
+        log("系统断开了无障碍")
+        CaptureLog.flush()
+        return super.onUnbind(intent)
+    }
+
     override fun onDestroy() {
+        log("无障碍服务结束")
+        CaptureLog.flush()
         mainHandler.removeCallbacksAndMessages(null)
         autoHideRunnable = null
         evaluateRunnable = null
@@ -636,6 +750,79 @@ open class AutoBillAccessibilityService : AccessibilityService() {
         if (instance === this) instance = null
         super.onDestroy()
     }
+
+    /** 记到 [CaptureLog]。不能带屏幕上的文字。 */
+    private fun log(text: String, key: String = text) = CaptureLog.add(this, text, key)
+
+    /** 页面一直在动时每秒会来好几次，窗口只在原因变了时读一遍。 */
+    private fun skip(why: String) {
+        if (diagSkipped != why) skippedWindows = windowsBrief()
+        diagSkipped = why
+        log("没弹：$why。当时的窗口：$skippedWindows", "没弹：$why")
+    }
+    private var skippedWindows = ""
+
+    /** 现在屏幕上有哪些窗口，只有包名、种类和大小。 */
+    private fun windowsBrief(): String = try {
+        windows.joinToString("；") {
+            val at = android.graphics.Rect().also(it::getBoundsInScreen)
+            "${it.root?.packageName ?: "读不出"} 种类${it.type}${if (it.isActive) " 当前" else ""} ${at.width()}x${at.height()}"
+        }
+    } catch (e: Exception) {
+        "读不到窗口 ${e.javaClass.simpleName}"
+    }
+
+    /**
+     * 弹出以后看看是不是真的摆在屏幕上：加成功了不等于看得见。有的手机按应用把无障碍的悬浮窗藏掉，
+     * 不报错，自己看也是显示着，只有系统的窗口列表里没有。连着两次都没有，就换一种悬浮窗，见 [onOverlayHidden]。
+     */
+    private fun checkVisible(view: View) {
+        var missed = 0
+        for (after in longArrayOf(500L, 1_200L, 2_500L)) mainHandler.postDelayed({
+            if (view !== overlayView) return@postDelayed
+            val at = IntArray(2).also(view::getLocationOnScreen)
+            val dm = resources.displayMetrics
+            val shown = view.isAttachedToWindow && view.isShown && view.windowVisibility == View.VISIBLE
+            val all = try {
+                windows
+            } catch (_: Exception) {
+                emptyList()
+            }
+            // 另一种悬浮窗在列表里和别家的分不开，只能按大小找。
+            val listed = all.any {
+                if (!usesAppOverlay) {
+                    it.type == android.view.accessibility.AccessibilityWindowInfo.TYPE_ACCESSIBILITY_OVERLAY && it.title?.toString() != HINT_TITLE
+                } else {
+                    val r = android.graphics.Rect().also(it::getBoundsInScreen)
+                    r.width() == view.width && r.height() == view.height
+                }
+            }
+            log(
+                "团子弹出 ${after}ms 后：自己看${if (shown) "显示着" else "没显示"}，系统窗口里${if (listed) "有" else "没有"}，" +
+                    "位置 ${at[0]},${at[1]} 大小 ${view.width}x${view.height} 透明度 ${view.alpha} 缩放 ${view.scaleX} 屏幕 ${dm.widthPixels}x${dm.heightPixels}" +
+                    if (shown && listed) "" else "。窗口：${windowsBrief()}",
+            )
+            if (usesAppOverlay || !shown || all.isEmpty()) return@postDelayed
+            if (listed) {
+                overlayHidden = false
+            } else if (++missed == 2) {
+                onOverlayHidden()
+            }
+        }, after)
+    }
+
+    /** 无障碍的悬浮窗被系统藏了：有「显示在其他应用上层」就换成普通悬浮窗，没有就告诉用户去开。 */
+    private fun onOverlayHidden() {
+        overlayHidden = true
+        val allowed = Settings.canDrawOverlays(this)
+        log("系统把团子藏起来了，显示在其他应用上层 ${if (allowed) "已允许，换一种悬浮窗" else "没允许"}")
+        if (allowed) return renderOverlay()
+        if (toldHidden) return
+        toldHidden = true
+        // 自己画的小字也是无障碍悬浮窗，一样会被藏，只能用系统的。
+        Toast.makeText(this, "手机把团子藏起来了，打开橙团记账的「截屏记账」设置看怎么开", Toast.LENGTH_LONG).show()
+    }
+    private var toldHidden = false
 
     override fun onInterrupt() {
         // 不需要处理。
@@ -721,7 +908,7 @@ open class AutoBillAccessibilityService : AccessibilityService() {
                     return@Runnable scheduleAutoHide()
                 }
                 if (question == null) rest(listOfNotNull(shownPage), REST_MS)
-                putAway()
+                putAway("没人理，到时间了")
             }
         }
         autoHideRunnable = runnable
@@ -740,6 +927,24 @@ open class AutoBillAccessibilityService : AccessibilityService() {
         null
     }
 
+    /** [pkg] 还在前面：悬浮窗、小窗拿走焦点不算切走，见 [FrontApp]。 */
+    private fun stillFront(pkg: String, active: String? = activePackage()): Boolean = FrontApp.stays(pkg, active, packageName) {
+        val screen = resources.displayMetrics
+        try {
+            windows.filterNot { Build.VERSION.SDK_INT >= Build.VERSION_CODES.O && it.isInPictureInPictureMode }.map {
+                val at = android.graphics.Rect().also(it::getBoundsInScreen)
+                ScreenWindow(
+                    it.root?.packageName?.toString(),
+                    app = it.type == android.view.accessibility.AccessibilityWindowInfo.TYPE_APPLICATION,
+                    active = it.isActive,
+                    small = at.width() < screen.widthPixels * 0.9f || at.height() < screen.heightPixels * 0.7f,
+                )
+            }
+        } catch (_: Exception) {
+            emptyList()
+        }
+    }
+
     private fun watched(pkg: String) = pkg in SUPPORTED_PACKAGES || PageRules.watches(this, pkg)
 
     /** 团子显示着的时候，隔一会儿看看是不是已经离开了那个应用，离开了就收起来。 */
@@ -750,13 +955,13 @@ open class AutoBillAccessibilityService : AccessibilityService() {
             val always = pkg != null && isAlwaysShow(this@AutoBillAccessibilityService) && pkg in SUPPORTED_PACKAGES
             // 空的是正在切换；下拉通知栏不算离开；自己的界面由 onAppVisibleChanged 管。
             val stays = offered || curtainFrom != 0L || pkg == null || pkg == SYSTEM_UI || pkg == packageName ||
-                pkg == (question?.pkg ?: shownPkg) || (always && question == null)
+                stillFront(question?.pkg ?: shownPkg, pkg) || (always && question == null)
             if (stays) {
                 mainHandler.postDelayed(this, LEAVE_CHECK_MS)
                 return
             }
             resting.left()
-            putAway()
+            putAway("离开了 $shownPkg，前面是 $pkg")
             // 切到了另一个支付应用：那边的消息刚才没理，补看一次。
             if (!always && watched(pkg!!)) scheduleEvaluate(pkg)
         }
@@ -772,35 +977,48 @@ open class AutoBillAccessibilityService : AccessibilityService() {
             handleAccessibilityEvent(event)
         } catch (e: Exception) {
             diagLastError = "处理事件异常：${e.javaClass.simpleName} ${e.message ?: ""}".take(180)
+            log("出错：处理事件 ${e.javaClass.simpleName} ${e.stackTrace.firstOrNull() ?: ""}")
         }
     }
 
     private fun handleAccessibilityEvent(event: AccessibilityEvent) {
         if (!isCaptureEnabled(this)) {
-            if (overlayView != null) hideOverlay()
+            if (overlayView != null) hideOverlay("截屏记账没启用")
             return
         }
         val pkg = event.packageName?.toString()
-        if (pkg in SystemShots.uiPackages) return drawCurtain()
+        if (pkg in SystemShots.uiPackages) {
+            // 系统截的图已经摆出来了：预览小窗还在动也不再藏。真进了长截图、编辑界面（它成了当前窗口）才藏。
+            if (offered && activePackage()?.let(SystemShots::isShotUi) != true) return
+            return drawCurtain()
+        }
         if (pkg == null || !watched(pkg)) return
 
         // 记录最近一次事件（只记包名/类型/长度，不存屏幕文字）。
         if (pkg != diagLastPackage) {
             suppressUntilPageChange = false
             currentPageActivity = ""
+            log("开始收到 $pkg 的消息")
         }
         lastEventAt = android.os.SystemClock.uptimeMillis()
         diagLastEventAt = System.currentTimeMillis()
         diagLastPackage = pkg
         diagLastEventType = eventTypeName(event.eventType)
         diagEventCount++
+        diagEvents.merge("$pkg $diagLastEventType", 1, Int::plus)
+        val late = lastEventAt - event.eventTime
+        if (event.eventTime > 0 && late > LATE_MS) log("消息迟到 ${late}ms，橙团可能被系统暂停过或手机很卡", "消息迟到")
 
         // 已经开始截屏、或上一次还在记，悬浮条保持现在的样子，跨页面、跨应用都在。
-        if (busy && holding) return
+        if (busy && holding) {
+            if (overlayView == null) log("没弹：上一笔还没完（${captures.size} 张待确认，${job?.state ?: "没有识别任务"}）")
+            return
+        }
 
         if (event.eventType == AccessibilityEvent.TYPE_WINDOW_STATE_CHANGED) {
             suppressUntilPageChange = false
             currentPageActivity = event.className?.toString() ?: ""
+            log("切换窗口 $pkg ${currentPageActivity.removePrefix(pkg)}")
             ocrCachedActivity = ""
             ocrCachedText = ""
             ocrCachedAt = 0L
@@ -817,9 +1035,20 @@ open class AutoBillAccessibilityService : AccessibilityService() {
             diagTextLength = 0
             diagMatchedKeyword = "（始终显示）"
             diagHasMoney = false
-            if (suppressUntilPageChange || holding) return
+            if (holding) {
+                if (overlayView == null) log("没弹：还有 ${captures.size} 张待确认，${job?.state ?: "没有识别任务"}")
+                return
+            }
+            if (suppressUntilPageChange) {
+                skip("刚收起，换个页面再弹")
+                return
+            }
             // 已经切走的应用还会发来几条消息，别又弹出来。
-            if (activePackage()?.let { it != pkg } == true) return
+            val active = activePackage()
+            if (!stillFront(pkg, active)) {
+                skip("前面是别的窗口（$active）")
+                return
+            }
             diagShown = true
             shownPage = null
             shownPkg = pkg
@@ -948,7 +1177,7 @@ open class AutoBillAccessibilityService : AccessibilityService() {
                 ocrCachedText.isNotEmpty() &&
                 cacheAge < OCR_CACHE_TTL_MS
             if (cacheFresh && evaluateText(pkg, activity, ocrCachedText)) return
-            if (suppressUntilPageChange) return
+            if (suppressUntilPageChange) return log("没认字：刚收起，换个页面再看")
             scheduleOcr(pkg, activity, "", evalStartedAt, ocrPace.wait(now).coerceAtLeast(OCR_SETTLE_MS))
             return
         }
@@ -989,14 +1218,14 @@ open class AutoBillAccessibilityService : AccessibilityService() {
         val runnable = Runnable {
             ocrScheduleRunnable = null
             // 悬浮条已弹出就不再兜底 OCR，避免重复截屏识别；结果上写着金额和店名，也别认成账单。
-            if (!isCaptureEnabled(this) || holding || job?.expanded == true || ocrInFlight) return@Runnable
-            if (!isOcrOnly(this)) {
-                val activePkg = try {
-                    rootInActiveWindow?.packageName?.toString()
-                } catch (_: Exception) {
-                    null
-                }
-                if (activePkg != null && activePkg != pkg) return@Runnable
+            if (ocrInFlight) {
+                log("没认字：上一次还没认完")
+                return@Runnable
+            }
+            if (!isCaptureEnabled(this) || holding || job?.expanded == true) return@Runnable
+            if (!isOcrOnly(this) && !stillFront(pkg)) {
+                log("没认字：已经不在 $pkg 了")
+                return@Runnable
             }
             requestOcr(pkg, activity, baseText, evalStartedAt)
         }
@@ -1008,7 +1237,10 @@ open class AutoBillAccessibilityService : AccessibilityService() {
         if (Build.VERSION.SDK_INT < Build.VERSION_CODES.R) return false
         if (ocrInFlight) return false
         val now = android.os.SystemClock.uptimeMillis()
-        if (now - lastOcrRequestAt < OCR_MIN_INTERVAL_MS) return false
+        if (now - lastOcrRequestAt < OCR_MIN_INTERVAL_MS) {
+            log("没认字：离上一次太近")
+            return false
+        }
         ocrInFlight = true
         lastOcrRequestAt = now
         val requestAt = now
@@ -1056,6 +1288,7 @@ open class AutoBillAccessibilityService : AccessibilityService() {
         } catch (e: Exception) {
             ocrInFlight = false
             diagOcrLastError = "requestOcr 异常：${e.javaClass.simpleName}"
+            log("出错：截图认字 ${e.javaClass.simpleName}")
             return false
         }
     }
@@ -1075,17 +1308,16 @@ open class AutoBillAccessibilityService : AccessibilityService() {
         if (instance !== this) return
         ocrInFlight = false
         if (!isOcrOnly(this)) {
-            val activePkg = try {
-                rootInActiveWindow?.packageName?.toString()
-            } catch (_: Exception) {
-                null
-            }
-            if (activePkg != null && activePkg != pkg) return
+            if (!stillFront(pkg)) return log("认完字时已经不在 $pkg 了")
         }
-        if (currentPageActivity.isNotEmpty() && activity.isNotEmpty() && currentPageActivity != activity) return
+        if (currentPageActivity.isNotEmpty() && activity.isNotEmpty() && currentPageActivity != activity) return log("认完字时已经换了窗口，这次不算")
         val isFirst = ocrFirstRun
         ocrFirstRun = false
         val trimmedOcr = ocrText.trim()
+        log(
+            "认字 $pkg：${trimmedOcr.length} 字，截图 ${shotAt - requestAt}ms，认字 ${(doneAt - prepAt).coerceAtLeast(0)}ms${if (error.isEmpty()) "" else "，$error"}",
+            "认字 $pkg $error",
+        )
         val merged = mergeTexts(baseText, trimmedOcr)
         val verdict = BillPage.judge(merged)
         val matched = verdict.isBill || PageRules.find(this, pkg, activity, BillPage.clean(merged.split('\n'))) != null
@@ -1180,6 +1412,14 @@ open class AutoBillAccessibilityService : AccessibilityService() {
         val show = if (rule != null) !rule.mute else page.expected
         val rests = resting.covers(page.id, System.currentTimeMillis())
         diagShown = show && !rests
+        val end = when {
+            rule?.mute == true -> "不弹，用户说过这类不弹"
+            !show -> "不弹，不像账单"
+            rests -> "不弹，这一页刚收起或拖走过"
+            rule != null -> "该弹，用户教过"
+            else -> "该弹"
+        }
+        log("看了一页 $pkg：${text.length} 字，${verdict.reason.ifEmpty { "没认出账单" }}，$end", "看了一页 $pkg $end")
         if (show && !rests) {
             shownPage = page
             shownPkg = pkg
@@ -1244,7 +1484,9 @@ open class AutoBillAccessibilityService : AccessibilityService() {
     // ---------------------------------------------------------------------------
 
     private fun overlayType(): Int {
-        return if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.LOLLIPOP_MR1) {
+        return if (usesAppOverlay && Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+            WindowManager.LayoutParams.TYPE_APPLICATION_OVERLAY
+        } else if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.LOLLIPOP_MR1) {
             WindowManager.LayoutParams.TYPE_ACCESSIBILITY_OVERLAY
         } else {
             @Suppress("DEPRECATION")
@@ -1320,12 +1562,18 @@ open class AutoBillAccessibilityService : AccessibilityService() {
         try {
             // 系统会把这次连接的凭证写进去；重新连接过的话，旧凭证会被拒绝，团子就再也弹不出来。
             params.token = null
+            params.type = overlayType()
             if (curtainFrom != 0L) view.visibility = View.INVISIBLE
             windowManager.addView(view, params)
             overlayView = view
             mainHandler.removeCallbacks(watchLeaving)
             mainHandler.postDelayed(watchLeaving, LEAVE_CHECK_MS)
             diagLastError = ""
+            diagShownAt = System.currentTimeMillis()
+            diagShownCount++
+            diagSkipped = if (curtainFrom != 0L) "系统正在截图，先藏着" else ""
+            log("弹出（$shownPkg，${if (usesAppOverlay) "普通悬浮窗，" else ""}${job?.state ?: if (captures.isEmpty()) "空闲" else "${captures.size} 张待确认"}${if (curtainFrom != 0L) "，系统在截图先藏着" else ""}）")
+            checkVisible(view)
             view.post {
                 val dm = resources.displayMetrics
                 if (!keepPosition && !overlayDragged) {
@@ -1353,6 +1601,7 @@ open class AutoBillAccessibilityService : AccessibilityService() {
             overlayView = null
             diagShown = false
             diagLastError = "悬浮按钮显示失败：${e.javaClass.simpleName} ${e.message ?: ""}".take(180)
+            log("出错：$diagLastError")
             val now = System.currentTimeMillis()
             if (now - lastOverlayErrorToastAt > 5000) {
                 lastOverlayErrorToastAt = now
@@ -1392,7 +1641,8 @@ open class AutoBillAccessibilityService : AccessibilityService() {
         if (busy) cancelAutoHide() else scheduleAutoHide()
     }
 
-    private fun hideOverlay() {
+    private fun hideOverlay(why: String = "换样子或流程结束") {
+        if (overlayView != null) log("收起：$why")
         cancelAutoHide()
         question = null
         overlayDragged = false
@@ -1650,6 +1900,7 @@ open class AutoBillAccessibilityService : AccessibilityService() {
     private fun setJob(next: CaptureJob?) {
         jobRunnable?.let { mainHandler.removeCallbacks(it) }
         jobRunnable = null
+        if (job?.state != next?.state) log("识别进度：${next?.state ?: "没有任务"}")
         job = next
         if (next == null) return
         val (after, change) = when {
@@ -1680,8 +1931,8 @@ open class AutoBillAccessibilityService : AccessibilityService() {
     }
 
     /** 收起能截图的团子；有让过位的结果就换回它。 */
-    private fun putAway() {
-        hideOverlay()
+    private fun putAway(why: String = "流程结束") {
+        hideOverlay(why)
         val last = waiting ?: return
         waiting = null
         if (appVisible) return
@@ -1692,7 +1943,7 @@ open class AutoBillAccessibilityService : AccessibilityService() {
     private fun showOrRender() = if (overlayView == null) showOverlay() else renderOverlay()
 
     private fun showJob() {
-        if (appVisible) hideOverlay() else showOrRender()
+        if (appVisible) hideOverlay("打开了橙团") else showOrRender()
     }
 
     /** App 那边告诉悬浮团子识别到哪一步了；空的是这次不用管了。 */
@@ -1768,11 +2019,11 @@ open class AutoBillAccessibilityService : AccessibilityService() {
         val current = job
         if (current == null) {
             // 团子是给别的应用用的，不盖在自己上面。
-            if (appVisible && captures.isEmpty()) hideOverlay()
+            if (appVisible && captures.isEmpty()) hideOverlay("打开了橙团")
             return
         }
         if (current.state != CaptureJob.State.WORKING) setJob(null)
-        if (appVisible) hideOverlay() else if (job != null) showJob()
+        if (appVisible) hideOverlay("打开了橙团") else if (job != null) showJob()
     }
 
     private fun openJob() {
@@ -1795,7 +2046,7 @@ open class AutoBillAccessibilityService : AccessibilityService() {
         val now = currentPage()
         waiting = null
         rest(listOfNotNull(shown, now), DONE_MS)
-        hideOverlay()
+        hideOverlay("用户拖走了")
         if (shown == null) return toast("已隐藏悬浮球，换页后会重新出现")
         // 已经翻到别的页面才拖走的，说明不了刚才那类页面该不该弹。
         val labels = if (now != null && now.alike(shown)) PageRules.dismissed(this, shown.pkg, shown.labels) else emptySet()
@@ -2110,14 +2361,33 @@ open class AutoBillAccessibilityService : AccessibilityService() {
         val text = if (isOcrOnly(this) || pkg.isEmpty()) "" else readPageText(pkg)
         // 接着可能要截长图，团子先藏起来，别一屏一屏地拍进去。
         val bubble = bubbleOnScreen()
+        // 团子正摆在这一页上，或者正在一张张截：用户就是来记账的。相册里这张一拿到就摆出来当第一张，
+        // 不等系统的预览消失，也不用再点团子另截一张。
+        val quick = captures.isNotEmpty() || (bubble != null && job == null && question == null)
+        // 手快的时候系统截图和点团子前后脚：自己已经截到同一屏了，系统这张就不要了。
+        val own = lastOwnCapture?.takeIf {
+            it in captures && android.os.SystemClock.uptimeMillis() - lastOwnCaptureAt < OWN_TWIN_MS
+        }
         drawCurtain()
         curtained = null
         val screen = resources.displayMetrics.widthPixels
+        val earlier = shotFiles.keys.filter { it != shot.id }
         watcher.onWorker {
             val path = GalleryImages.copy(this, shot.uri, 0, shot = true) ?: return@onWorker
             if (bubble != null) GalleryImages.cover(File(path), bubble, screen)
             val ready = ShotFile(File(path), ShotPrint.of(File(path)))
-            mainHandler.post { sortShot(shot, ready, pkg, activity, text) }
+            val twin = own != null && ready.print != null && ShotPrint.of(own)?.same(ready.print) == true
+            // 先前那几张里相册已经没有的：用户裁完、编辑完存成了新的这张，原来那张被手机删了（或者是用户自己删的）。
+            val gone = if (earlier.isEmpty()) emptySet() else earlier.toSet() - SystemShots.existing(this, earlier).toSet()
+            mainHandler.post {
+                if (twin && own in captures) {
+                    doneShots.add(shot.id)
+                    discard(ready)
+                    liftCurtain()
+                } else {
+                    sortShot(shot, ready, pkg, activity, text, quick, gone)
+                }
+            }
         }
     }
 
@@ -2139,6 +2409,7 @@ open class AutoBillAccessibilityService : AccessibilityService() {
         if (curtainFrom != 0L || captureInFlight) return
         curtained = bubbleOnScreen()
         curtainFrom = now
+        log("手机在截图，团子先藏起来")
         hideHint()
         overlayView?.visibility = View.INVISIBLE
         mainHandler.removeCallbacks(curtainCheck)
@@ -2147,6 +2418,7 @@ open class AutoBillAccessibilityService : AccessibilityService() {
 
     private fun liftCurtain() {
         mainHandler.removeCallbacks(curtainCheck)
+        if (curtainFrom != 0L) log("截完了，团子放回来")
         curtainFrom = 0L
         curtained = null
         if (!captureInFlight) overlayView?.visibility = View.VISIBLE
@@ -2164,18 +2436,18 @@ open class AutoBillAccessibilityService : AccessibilityService() {
     }
 
     /** 支付类应用里截的都问；别的应用先在本机认一遍字，像账单才问。 */
-    private fun sortShot(shot: SystemShot, ready: ShotFile, pkg: String, activity: String, text: String) {
+    private fun sortShot(shot: SystemShot, ready: ShotFile, pkg: String, activity: String, text: String, quick: Boolean, gone: Set<Long>) {
         val askAt = android.os.SystemClock.uptimeMillis()
         val ask = watched(pkg)
         fun page(boxes: List<OcrBox>?): SeenPage? {
             val best = if (text.length >= OCR_MAX_TEXT_LENGTH) text else boxes?.joinToString("\n") { it.text } ?: return null
             return look(pkg, activity, best).first
         }
-        if (ask) offerSoon(shot, ready, page(null), askAt)
+        if (ask) offerSoon(shot, ready, page(null), askAt, quick, gone)
         LocalOcr.prepare(this, ready.file.path) { boxes ->
             when {
                 ask -> if (text.length < OCR_MAX_TEXT_LENGTH) page(boxes)?.let { note(ready.file, it, "shot") }
-                BillPage.judge(boxes.map { it.text }).isBill -> offerSoon(shot, ready, page(boxes), askAt)
+                BillPage.judge(boxes.map { it.text }).isBill -> offerSoon(shot, ready, page(boxes), askAt, quick, gone)
                 else -> discard(ready)
             }
         }
@@ -2186,24 +2458,42 @@ open class AutoBillAccessibilityService : AccessibilityService() {
         shot.file.delete()
     }
 
-    private fun offerSoon(shot: SystemShot, ready: ShotFile, page: SeenPage?, since: Long) {
+    /**
+     * [quick]：用户摆明了是来记账的（团子正在这一页上），图拿到就摆出来。
+     * 其余情况等一会儿再问，系统的截图界面还开着就接着等：可能还要接着截成长图。
+     */
+    private fun offerSoon(
+        shot: SystemShot, ready: ShotFile, page: SeenPage?, since: Long, quick: Boolean, gone: Set<Long>, again: Boolean = false,
+    ) {
         val waited = android.os.SystemClock.uptimeMillis() - since
+        val delay = when {
+            again -> SHOT_RETRY_MS
+            quick -> 0L
+            else -> (SHOT_ASK_MS - waited).coerceAtLeast(0L)
+        }
         mainHandler.postDelayed({
             when {
                 shots == null || appVisible || waited > SHOT_GIVE_UP_MS || shot.id in doneShots -> discard(ready)
-                // 还在截（长截图的界面开着）、上一笔还在记：等一等。
-                captureInFlight || job?.state == CaptureJob.State.WORKING || shotUiUp(since) ->
-                    offerSoon(shot, ready, page, since)
-                else -> offer(shot, ready, page)
+                // 自己正在截、上一笔还在记：等一等。不赶时间的，长截图的界面开着也等。
+                captureInFlight || job?.state == CaptureJob.State.WORKING || (!quick && shotUiUp(since)) ->
+                    offerSoon(shot, ready, page, since, quick, gone, again = true)
+                else -> offer(shot, ready, page, gone)
             }
-        }, if (waited < SHOT_ASK_MS) SHOT_ASK_MS - waited else SHOT_RETRY_MS)
+        }, delay)
     }
 
-    /** 弹出和点团子截图一样的那一条。同一页先截了普通的、又截了长的，只留长的。 */
-    private fun offer(shot: SystemShot, ready: ShotFile, page: SeenPage?) {
-        val covered = shotFiles.filter { (id, old) -> id == shot.id || (ready.print != null && old.print != null && ready.print.covers(old.print)) }
+    /**
+     * 弹出和点团子截图一样的那一条。同一屏的以用户最后存在相册里的那张为准（[ShotPrint.settle]）：
+     * 接着截成了长图、截完又裁过或编辑过，都换成新的这张；[gone] 是先前摆着、相册里已经没有了的，也让给它。
+     */
+    private fun offer(shot: SystemShot, ready: ShotFile, page: SeenPage?, gone: Set<Long>) {
+        val others = buildMap { for ((id, old) in shotFiles) if (id != shot.id && old.print != null) put(id, old.print) }
+        val (width, height) = screenSize()
+        val verdict = ready.print?.let { ShotPrint.settle(it, others, width, height) }
+        val drop = verdict?.drop.orEmpty() + gone
+        val covered = shotFiles.filterKeys { it == shot.id || it in drop }
         if (covered.isEmpty()) {
-            val longer = shotFiles.values.firstOrNull { old -> ready.print != null && old.print?.covers(ready.print) == true }
+            val longer = verdict?.into?.let(shotFiles::get)
             if (longer != null) {
                 longer.also.add(shot.id)
                 return discard(ready)
@@ -2234,8 +2524,17 @@ open class AutoBillAccessibilityService : AccessibilityService() {
             capturedPages.add(page)
             if (covered.isEmpty()) note(ready.file, page, "shot")
         }
+        // 让用户知道用的是相册里他最后存的那张，不是另截的。
+        if (covered.isNotEmpty()) toast("换成你刚存的这张了")
         liftCurtain()
         showOrRender()
+    }
+
+    /** 整块屏幕有多大，状态栏和导航栏也算：系统截的一张就是这么大。 */
+    private fun screenSize(): Pair<Int, Int> = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+        windowManager.maximumWindowMetrics.bounds.let { it.width() to it.height() }
+    } else {
+        resources.displayMetrics.let { it.widthPixels to it.heightPixels }
     }
 
     private fun homePackage(): String? = packageManager.resolveActivity(
@@ -2260,6 +2559,7 @@ open class AutoBillAccessibilityService : AccessibilityService() {
         }
         captureInFlight = true
         lastCaptureAt = now
+        log("开始截图，已有 ${captures.size} 张")
         cancelAutoHide()
         hideHint()
         // 团子会挡住下面的字，先藏起来；等这一帧真的画完再截。
@@ -2356,6 +2656,8 @@ open class AutoBillAccessibilityService : AccessibilityService() {
                         // 记过的这一页不用再弹。
                         currentPage()?.let { capturedPages.add(it) }
                         captures.add(file)
+                        lastOwnCapture = file
+                        lastOwnCaptureAt = android.os.SystemClock.uptimeMillis()
                         offered = false
                         // 面板上写着张数，不再弹提示：提示会被拍进下一张。
                         showOrRender()
@@ -2544,7 +2846,7 @@ open class AutoBillAccessibilityService : AccessibilityService() {
         ).apply {
             gravity = Gravity.BOTTOM or Gravity.CENTER_HORIZONTAL
             y = dp(120)
-            title = "团子提示"
+            title = HINT_TITLE
         }
         try {
             windowManager.addView(view, params)

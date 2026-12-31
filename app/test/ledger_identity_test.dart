@@ -144,7 +144,7 @@ void main() {
       expect(tester.takeException(), isNull);
     });
 
-    testWidgets('直连账本：按配对的成员显示「我」；状态点、头部和登录页都换成直连的说法', (tester) async {
+    testWidgets('直连账本：按配对的成员显示「我」；状态提示、头部和登录页都换成直连的说法', (tester) async {
       await prepare(tester);
       final backend = FakeBackend(
         LedgerMode.p2p,

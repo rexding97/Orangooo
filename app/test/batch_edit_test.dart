@@ -396,4 +396,81 @@ void main() {
     // 账单列表重新可见，页面不是 AddBillPage。
     expect(find.byType(AddBillPage), findsNothing);
   });
+
+  testWidgets('主页多选：改成不计入收支、设主从、合并，都能撤销', (tester) async {
+    late int billA;
+    late int billB;
+    late int billC;
+    final h = await _pumpApp(tester, prepare: (db) async {
+      billA = await _createBill(db, merchant: '账单A', cents: 1000);
+      billB = await _createBill(db, merchant: '账单B', cents: 2000);
+      billC = await _createBill(db, merchant: '账单C', cents: 3000);
+    });
+    Future<Bill?> row(int id) async {
+      final rows = await (h.db.select(h.db.bills)..where((b) => b.id.equals(id) & b.deletedAt.isNull())).get();
+      return rows.firstOrNull;
+    }
+
+    Future<void> select(List<String> names) async {
+      await tester.longPress(find.text(names.first));
+      await tester.pumpAndSettle();
+      for (final name in names.skip(1)) {
+        await tester.tap(find.text(name));
+        await tester.pumpAndSettle();
+      }
+    }
+
+    Future<void> tapKey(String key) async {
+      await tester.tap(find.byKey(ValueKey(key)));
+      await tester.pumpAndSettle();
+      await _settle(tester);
+    }
+
+    Future<void> undo() async {
+      await tester.tap(find.text('撤销'));
+      await tester.pumpAndSettle();
+      await _settle(tester);
+    }
+
+    // 不计入收支：卡片上有标记，再点「撤销」改回来。
+    await select(['账单A', '账单B']);
+    await tapKey('batch-action-counting');
+    await tapKey('batch-counting-off');
+    expect(find.text('2 笔改成不计入收支了'), findsOneWidget);
+    expect(((await row(billA))!.excluded, (await row(billB))!.excluded, (await row(billC))!.excluded), (true, true, false));
+    expect(find.byKey(ValueKey('bill-card-excluded-$billA')), findsOneWidget);
+    expect(find.textContaining('已选'), findsNothing, reason: '做完退出多选');
+    await undo();
+    expect((await row(billA))!.excluded, isFalse);
+    expect(find.byKey(ValueKey('bill-card-excluded-$billA')), findsNothing);
+
+    // 设主从：从选中的里面挑一笔当主账单。
+    await select(['账单A', '账单B', '账单C']);
+    await tapKey('batch-action-link');
+    await tapKey('batch-link-main-$billC');
+    final mainUuid = (await row(billC))!.uuid;
+    expect(((await row(billA))!.mainUuid, (await row(billB))!.mainUuid, (await row(billC))!.mainUuid), (mainUuid, mainUuid, null));
+    expect(find.byKey(ValueKey('bill-card-main-$billC')), findsOneWidget);
+    expect(find.byKey(ValueKey('bill-card-sub-$billA')), findsOneWidget);
+    await undo();
+    expect((await row(billA))!.mainUuid, isNull);
+    expect(find.byKey(ValueKey('bill-card-main-$billC')), findsNothing);
+
+    // 合并：只选一笔时不让合；两笔相加合成一笔，另一笔不见了；撤销后都回来。
+    await select(['账单A']);
+    await tapKey('batch-action-merge');
+    expect(find.text('至少选两笔才能合并'), findsOneWidget);
+    await tester.tap(find.text('账单B'));
+    await tester.pumpAndSettle();
+    await tapKey('batch-action-merge');
+    expect(find.text('¥30.00'), findsWidgets);
+    await tapKey('batch-merge-3000');
+    expect(find.textContaining('合成了一笔'), findsOneWidget);
+    expect(await row(billA), isNull);
+    expect((await row(billB))!.amount, 3000);
+    expect(find.text('账单A'), findsNothing);
+    await undo();
+    expect(((await row(billA))!.amount, (await row(billB))!.amount), (1000, 2000));
+    expect(find.text('账单A'), findsOneWidget);
+  });
 }

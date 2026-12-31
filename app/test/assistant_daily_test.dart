@@ -1,4 +1,5 @@
 import 'package:chengtuan_ledger/ai/agent_actions.dart';
+import 'package:chengtuan_ledger/ai/agent_config_actions.dart';
 import 'package:chengtuan_ledger/ai/ai_preferences.dart';
 import 'package:chengtuan_ledger/ai/assistant_api.dart';
 import 'package:chengtuan_ledger/data/database/app_database.dart';
@@ -8,8 +9,10 @@ import 'package:chengtuan_ledger/data/repositories/attachment_repository.dart';
 import 'package:chengtuan_ledger/data/repositories/bill_repository.dart';
 import 'package:chengtuan_ledger/data/repositories/budget_repository.dart';
 import 'package:chengtuan_ledger/data/repositories/category_repository.dart';
+import 'package:chengtuan_ledger/data/repositories/event_repository.dart';
 import 'package:chengtuan_ledger/data/repositories/item_repository.dart';
 import 'package:chengtuan_ledger/data/repositories/member_repository.dart';
+import 'package:chengtuan_ledger/data/repositories/moment_repository.dart';
 import 'package:chengtuan_ledger/data/repositories/refund_repository.dart';
 import 'package:chengtuan_ledger/data/repositories/savings_repository.dart';
 import 'package:chengtuan_ledger/data/seed/seed_data.dart';
@@ -143,6 +146,128 @@ void main() {
     expect(await now(), ids);
     await expectLater(executor.prepare(action('bill.images', {'bill_id': id, 'delete': [5]})), fails('一共 4 张'));
     await expectLater(executor.prepare(action('bill.images', {'bill_id': id})), fails('delete 或 first'));
+  });
+
+  test('写进时光、改、删都能撤销；点名要看时光才给，之后被人改过的不撤销', () async {
+    final repo = MomentRepository(db);
+    Future<List<MomentWithImages>> all() => repo.getMoments();
+    final added = await run(config([
+      {'do': 'moment.add', 'date': '2026-12-20', 'title': '', 'body': '带团子去公园', 'mood': '开心'},
+    ]));
+    final made = (await all()).single.moment;
+    expect((made.body, made.mood, made.occurredAt.day, made.memberId != null), ('带团子去公园', '开心', 20, true));
+
+    // 不点名时不把时光发给 AI；点名才给，并带着写法。
+    expect((await read('config.get', {})).keys, isNot(contains('moments')));
+    final data = await read('config.get', {'about': ['moments']});
+    final listed = ((data['moments'] as List).single as Map).cast<String, dynamic>();
+    expect((listed['moment_id'], listed['date'], listed['body']), (made.id, '2026-12-20', '带团子去公园'));
+    expect(data['how'], [configHow['moments']]);
+
+    final changed = await run(config([
+      {'do': 'moment.update', 'moment_id': made.id, 'body': '带团子去公园，喂了小鹿', 'date': '2026-12-21'},
+    ]));
+    final after = (await all()).single.moment;
+    expect((after.body, after.mood, after.occurredAt.day), ('带团子去公园，喂了小鹿', '开心', 21));
+    expect((after.occurredAt.hour, after.occurredAt.minute), (made.occurredAt.hour, made.occurredAt.minute));
+    await executor.undo(changed.undo);
+    expect(((await all()).single.moment.body, (await all()).single.moment.occurredAt.day), ('带团子去公园', 20));
+
+    final removed = await run(config([{'do': 'moment.delete', 'moment_id': made.id}]));
+    expect(await all(), isEmpty);
+    await executor.undo(removed.undo);
+    expect((await all()).single.moment.body, '带团子去公园');
+
+    await expectLater(executor.prepare(config([{'do': 'moment.add', 'title': '', 'body': ' ', 'mood': ''}])), fails('至少写一样'));
+    await expectLater(executor.prepare(config([{'do': 'moment.add', 'body': '野餐', 'mood': '狂喜'}])), fails('mood 只能是'));
+    await expectLater(executor.prepare(config([{'do': 'moment.update', 'moment_id': made.id}])), fails('没有要修改的内容'));
+    await expectLater(run(config([{'do': 'moment.delete', 'moment_id': 9999}])), fails('没有 9999 这条时光记录'));
+
+    // 助手写完以后用户自己又改了：撤销不能把用户的新内容删掉。
+    final current = (await repo.getMoment(made.id))!;
+    await repo.updateMoment(
+      id: made.id, expected: current, occurredAt: current.moment.occurredAt,
+      title: '', body: '用户自己改的', mood: '', imageCount: 0,
+    );
+    await expectLater(executor.undo(added.undo), fails('这条时光后来又改过'));
+    expect((await all()).single.moment.body, '用户自己改的');
+  });
+
+  test('助手能放进收藏，能新建一件事、圈进、移出、改名、拆掉，每一步都能撤销', () async {
+    final moments = MomentRepository(db);
+    final events = EventRepository(db);
+    await run(config([
+      {'do': 'moment.add', 'kind': 'collect', 'title': '成都三日攻略', 'body': '宽窄巷子早上去', 'mood': ''},
+      {'do': 'moment.add', 'date': '2026-12-19', 'title': '', 'body': '带团子看了大熊猫', 'mood': ''},
+    ]));
+    expect([for (final m in await moments.getMoments()) m.moment.body], ['带团子看了大熊猫']);
+    final note = (await moments.getMoments()).single.moment;
+    final taxi = await bill(cents: 3200, at: DateTime(2026, 12, 19, 9), title: '打车');
+    final lunch = await bill(cents: 16800, at: DateTime(2026, 12, 19, 12), title: '午饭');
+
+    final made = await run(config([{'do': 'event.add', 'name': '周六动物园'}]));
+    final attached = await run(config([
+      {'do': 'event.attach', 'event': '周六动物园', 'bill_ids': [taxi, lunch], 'moment_ids': [note.id]},
+    ]));
+    Future<EventDetail> event() async => (await events.getEvents()).single;
+    expect(((await event()).spentCents, (await event()).moments.single.moment.body), (20000, '带团子看了大熊猫'));
+
+    // 查的时候三样都给：时光、收藏、一件事，账单用 id 指。
+    final data = await read('config.get', {'about': ['moments']});
+    expect(((data['collected'] as List).single as Map)['title'], '成都三日攻略');
+    final listed = ((data['events'] as List).single as Map).cast<String, dynamic>();
+    expect((listed['name'], listed['spent_cents']), ('周六动物园', 20000));
+    expect(listed['bill_ids'], unorderedEquals([taxi, lunch]));
+
+    final detached = await run(config([{'do': 'event.detach', 'event': '周六动物园', 'bill_ids': [lunch]}]));
+    expect((await event()).spentCents, 3200);
+    await executor.undo(detached.undo);
+    expect((await event()).spentCents, 20000);
+
+    final renamed = await run(config([{'do': 'event.rename', 'event': '周六动物园', 'name': '动物园的一天'}]));
+    expect((await event()).event.title, '动物园的一天');
+    await executor.undo(renamed.undo);
+    expect((await event()).event.title, '周六动物园');
+
+    final removed = await run(config([{'do': 'event.delete', 'event': '周六动物园'}]));
+    expect(await events.getEvents(), isEmpty);
+    // 拆掉以后账单和时光都还在；撤销后圈着的东西原样回来。
+    expect((await BillRepository(db).getBill(taxi))!.deletedAt, isNull);
+    expect(await moments.getMoments(), hasLength(1));
+    await executor.undo(removed.undo);
+    expect(((await event()).bills.length, (await event()).moments.length), (2, 1));
+
+    // 一件事和它的关联跟时光放在同一张表里，但不能被当成一条时光改掉、删掉。
+    final eventId = (await event()).event.id;
+    final linkUuid = (await events.getLinks(eventId)).first.uuid;
+    final linkId = (await (db.select(db.moments)..where((m) => m.uuid.equals(linkUuid))).getSingle()).id;
+    for (final id in [eventId, linkId]) {
+      expect(await moments.getMoment(id), isNull);
+      await expectLater(run(config([{'do': 'moment.delete', 'moment_id': id}])), fails('没有 $id 这条时光记录'));
+      await expectLater(
+        run(config([{'do': 'moment.update', 'moment_id': id, 'body': '改成别的'}])),
+        fails('没有 $id 这条时光记录'),
+      );
+    }
+    expect(((await event()).event.title, (await event()).bills.length), ('周六动物园', 2));
+
+    await executor.undo(attached.undo);
+    expect((await event()).isEmpty, isTrue);
+    // 这件事建好以后又改过名、拆过又恢复过，最早那次「新建」就不能再撤销了，免得把后来的改动一起抹掉。
+    await expectLater(executor.undo(made.undo), fails('这件事后来又改过'));
+    expect(await events.getEvents(), hasLength(1));
+    // 刚建的、没动过的可以撤销。
+    final fresh = await run(config([{'do': 'event.add', 'name': '搬家'}]));
+    expect(await events.getEvents(), hasLength(2));
+    await executor.undo(fresh.undo);
+    expect([for (final e in await events.getEvents()) e.event.title], ['周六动物园']);
+
+    await expectLater(run(config([{'do': 'event.delete', 'event': '没有的事'}])), fails('没有「没有的事」这件事'));
+    await expectLater(executor.prepare(config([{'do': 'event.attach', 'event': '周六动物园'}])), fails('至少写一样'));
+    await expectLater(
+      executor.prepare(config([{'do': 'moment.add', 'kind': 'event', 'body': '乱写的类型', 'mood': ''}])),
+      fails('kind 只能是'),
+    );
   });
 
   test('存入、取出、删一条记录；取的不能比存的多；都能撤销', () async {
@@ -311,5 +436,65 @@ void main() {
     expect(byName['餐饮'], (4000, 96000));
     expect(byName.length, 2);
     expect(byName.values, contains((6000, 294000)));
+  });
+  test('助手能把账单标成不计入收支、挂成主从、合成一笔、从回收站放回，每一步都要确认、都能撤销', () async {
+    final repo = BillRepository(db);
+    final dinner = await bill(cents: 50000, title: '聚餐');
+    final cake = await bill(cents: 12000, title: '蛋糕');
+    final lent = await bill(cents: 30000, title: '帮同事垫的');
+    Future<Bill> row(int id) async => (await repo.getBill(id))!;
+
+    // 写法在 config.get 的 bills 里，回收站里有什么也在那儿。
+    final how = (await read('config.get', {'about': ['bills']}))['how'] as List;
+    expect(how.single, allOf(contains('bill.exclude'), contains('bill.merge'), contains('bill.link'), contains('bill.restore')));
+
+    // 不计入收支。
+    final excluded = await run(config([{'do': 'bill.exclude', 'bill_ids': [lent, cake], 'excluded': true}]));
+    expect(((await row(lent)).excluded, (await row(cake)).excluded, (await row(dinner)).excluded), (true, true, false));
+    final query = await read('bill.query', {'type': 'expense'});
+    final summary = ((query['ranges'] as List).single as Map)['summary'] as Map;
+    expect((summary['expense'], summary['excluded_count']), ('500.00', 2));
+    await expectLater(
+      run(config([{'do': 'bill.exclude', 'bill_ids': [lent], 'excluded': true}])),
+      fails('本来就不计入收支'),
+    );
+    await executor.undo(excluded.undo);
+    expect(((await row(lent)).excluded, (await row(cake)).excluded), (false, false));
+
+    // 主从账单。
+    final linked = await run(config([{'do': 'bill.link', 'main_id': dinner, 'sub_ids': [cake, lent]}]));
+    final mainUuid = (await row(dinner)).uuid;
+    expect(((await row(cake)).mainUuid, (await row(lent)).mainUuid), (mainUuid, mainUuid));
+    await expectLater(
+      run(config([{'do': 'bill.link', 'main_id': cake, 'sub_ids': [lent]}])),
+      fails('自己是从账单'),
+    );
+    final unlinked = await run(config([{'do': 'bill.unlink', 'bill_ids': [lent]}]));
+    expect((await row(lent)).mainUuid, isNull);
+    await executor.undo(unlinked.undo);
+    expect((await row(lent)).mainUuid, mainUuid);
+    await executor.undo(linked.undo);
+    expect(((await row(cake)).mainUuid, (await row(lent)).mainUuid), (null, null));
+
+    // 合并：合不了的说清原因；合成以后其余的进回收站；撤销原样回来。
+    await expectLater(run(config([{'do': 'bill.merge', 'bill_ids': [dinner]}])), fails('至少写 2 个'));
+    await expectLater(run(config([{'do': 'bill.merge', 'bill_ids': [dinner, 99999]}])), fails('没有 99999 这笔账单'));
+    final merged = await run(config([{'do': 'bill.merge', 'bill_ids': [dinner, cake]}]));
+    expect((await row(dinner)).amount, 62000);
+    expect(await repo.getBill(cake), isNull);
+    var trash = (await read('config.get', {'about': ['bills']}))['trash'] as List;
+    expect([for (final t in trash) (t as Map)['bill_id']], [cake]);
+    await executor.undo(merged.undo);
+    expect(((await row(dinner)).amount, (await row(cake)).amount), (50000, 12000));
+
+    // 从回收站放回：只认三天内删的。
+    await repo.softDeleteBill(lent);
+    trash = (await read('config.get', {'about': ['bills']}))['trash'] as List;
+    expect(((trash.single as Map)['bill_id'], (trash.single as Map)['title']), (lent, '帮同事垫的'));
+    await expectLater(run(config([{'do': 'bill.restore', 'bill_ids': [dinner]}])), fails('回收站里没有'));
+    final restored = await run(config([{'do': 'bill.restore', 'bill_ids': [lent]}]));
+    expect((await row(lent)).amount, 30000);
+    await executor.undo(restored.undo);
+    expect(await repo.getBill(lent), isNull);
   });
 }

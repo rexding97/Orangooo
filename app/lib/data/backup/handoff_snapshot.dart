@@ -13,7 +13,14 @@ import '../media/media_store.dart';
 /// 同机交接专用。调用方须先冻结源账本，验证会话和文件清单，并提供独立的空暂存目录。
 /// 不接受用户选择的文件。新库经调用方登记、核验身份后才允许打开同步。
 abstract final class HandoffSnapshot {
+  // 快照格式定在 v14：旧包只会写这一版，下面每张表的列也按它固定。
   static const _schema = 14;
+  // 之后才有的表不在快照里。接收时必须是空的，交出时有内容就拒绝，不能悄悄丢下。
+  static const _addedLater = {'moments'};
+  // 之后才加的列也不在快照里：接收时取默认值，交出时只要有一行不是默认值就拒绝。右边是「还是默认值」的条件。
+  static const _columnsAddedLater = {
+    'bills': {'excluded': 'excluded = 0', 'main_uuid': 'main_uuid IS NULL'},
+  };
   static const _batchSize = 128;
   static const _sync = 'id uuid created_at updated_at device_id rev deleted_at';
   // 固定每一列的含义与顺序。升级时不能因新增表、列而默认带出新数据。
@@ -304,7 +311,7 @@ abstract final class HandoffSnapshot {
   static Future<void> _checkSchema(AppDatabase db) async {
     final version = (await db.customSelect('PRAGMA user_version').getSingle())
         .read<int>('user_version');
-    if (db.schemaVersion != _schema || version != _schema) {
+    if (db.schemaVersion < _schema || version != db.schemaVersion) {
       throw const FormatException('账本版本不兼容');
     }
     final tables = await db
@@ -312,20 +319,27 @@ abstract final class HandoffSnapshot {
         .get();
     for (final row in tables) {
       final name = row.read<String>('name');
-      if (!name.startsWith('sqlite_') &&
-          name != 'android_metadata' &&
-          !_columns.containsKey(name)) {
-        throw const FormatException('有未识别的账本表');
+      if (name.startsWith('sqlite_') || name == 'android_metadata' || _columns.containsKey(name)) {
+        continue;
+      }
+      if (!_addedLater.contains(name)) throw const FormatException('有未识别的账本表');
+      if ((await db.customSelect('SELECT 1 FROM "$name" LIMIT 1').get()).isNotEmpty) {
+        throw const FormatException('账本里有交接带不走的内容');
       }
     }
     for (final entry in _columns.entries) {
       final info = await db
           .customSelect('PRAGMA table_info("${entry.key}")')
           .get();
-      final fields = entry.value.split(' ');
+      final later = _columnsAddedLater[entry.key] ?? const <String, String>{};
+      final fields = [...entry.value.split(' '), ...later.keys];
       if (fields.length != info.length ||
           !info.every((r) => fields.contains(r.read<String>('name')))) {
         throw FormatException('账本字段不兼容（${entry.key}）');
+      }
+      for (final unchanged in later.values) {
+        final used = await db.customSelect('SELECT 1 FROM "${entry.key}" WHERE NOT ($unchanged) LIMIT 1').get();
+        if (used.isNotEmpty) throw const FormatException('账本里有交接带不走的内容');
       }
     }
   }

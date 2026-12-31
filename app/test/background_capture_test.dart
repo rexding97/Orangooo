@@ -51,6 +51,24 @@ class _Api implements AiImportApi {
   void close() {}
 }
 
+/// 收本机认好的文字，不收图。
+class _TextApi extends _Api implements AiTextRecognitionApi {
+  final texts = <List<String>>[];
+
+  @override
+  bool get supportsTextRecognition => true;
+
+  @override
+  Future<AiRecognizeResponse> recognizeText({
+    required Map<String, dynamic> context,
+    required List<String> texts,
+    bool Function()? isCancelled,
+  }) {
+    this.texts.add(texts);
+    return answer.future;
+  }
+}
+
 class _Factory implements AiImportApiFactory {
   _Factory(this.api);
   final _Api api;
@@ -90,7 +108,7 @@ void main() {
   String? confirming;
   final answers = <Map<Object?, Object?>>[];
 
-  Future<void> boot({bool consent = true}) async {
+  Future<void> boot({bool consent = true, _Api? using}) async {
     SharedPreferences.setMockInitialValues({if (consent) AiServer.trialAllowedKey: true});
     final prefs = await SharedPreferences.getInstance();
     tmp = await Directory.systemTemp.createTemp('bg_capture');
@@ -103,7 +121,7 @@ void main() {
     groups = null;
     submitted = true;
     opened = null;
-    api = _Api();
+    api = using ?? _Api();
     reports.clear();
     returned.clear();
     confirming = null;
@@ -194,8 +212,8 @@ void main() {
   group('没有界面时', () {
     late BackgroundCapture capture;
 
-    Future<void> run({bool consent = true}) async {
-      await boot(consent: consent);
+    Future<void> run({bool consent = true, _Api? using}) async {
+      await boot(consent: consent, using: using);
       capture = BackgroundCapture(ledger: () => (id: 'one', container: container));
       addTearDown(() async {
         capture.dispose();
@@ -534,6 +552,74 @@ void main() {
       expect((job.status, job.errorCode), (AiJobStatus.failed, 'ocr_failed'));
       expect(api.calls, 0);
     });
+
+    group('几张里有一张认不了', () {
+      /// 每张图认几次、结果是什么：文字，或出错原因。
+      late Map<String, List<String>> script;
+      late List<String> read;
+      late _TextApi texts;
+
+      Future<int> begin(Map<String, List<String>> answers) async {
+        script = answers;
+        read = [];
+        LocalOcrService.debugAvailable = true;
+        const ocr = MethodChannel('cn.rexding.chengtuan/ocr');
+        messenger.setMockMethodCallHandler(ocr, (call) async {
+          final name = '${call.arguments}'.split('/').last;
+          final at = int.parse(RegExp(r'\d+').firstMatch(name)![0]!);
+          final key = script.keys.elementAt(at);
+          read.add(key);
+          final left = script[key]!;
+          final now = left.length > 1 ? left.removeAt(0) : left.single;
+          if (now.startsWith('ocr_')) throw PlatformException(code: now);
+          return [
+            if (now.isNotEmpty) {'text': now, 'box': [0, 0, 10, 10]},
+          ];
+        });
+        addTearDown(() {
+          LocalOcrService.debugAvailable = false;
+          messenger.setMockMethodCallHandler(ocr, null);
+        });
+        await run(using: texts = _TextApi());
+        return container.read(aiJobsProvider.notifier).start([
+          for (final (i, _) in answers.keys.indexed)
+            File('assets/demo/demo_1.png').copySync('${tmp.path}/$i.png').path,
+        ]);
+      }
+
+      AiJob job() => container.read(aiJobsProvider).single;
+
+      test('跳过它，其他照常识别；说清哪张、为什么，不并进别的账单，重启还在', () async {
+        await begin({'a': ['实付 9.90'], 'b': ['ocr_unreadable'], 'c': ['ocr_memory']});
+        await until(() => texts.texts.isNotEmpty);
+        expect(texts.texts.single, ['实付 9.90', '', '']);
+        expect(read, ['a', 'b', 'c', 'c'], reason: '打不开的不再试，内存不够的再试一次');
+        api.answer.complete(_response([
+          {'type': 'expense', 'amount_cents': 990, 'merchant': '橙子水果店', 'image_indexes': [0]},
+        ]));
+        await until(() => job().status == AiJobStatus.ready && job().stored);
+        expect(job().unreadNotice, '第 2 张打不开；第 3 张图太大，手机内存不够，没有识别');
+        expect(job().drafts!.single.imageIndexes, [0]);
+        expect(job().unassigned, [1, 2]);
+        expect(api.calls, 0, reason: '原图不能传出去');
+        expect((await reopen()).single.unreadNotice, '第 2 张打不开；第 3 张图太大，手机内存不够，没有识别');
+        await container.read(syncServiceProvider).init(); // 等它连好再收尾。
+      });
+
+      test('再试一次过了，就当没出过错', () async {
+        await begin({'a': ['实付 9.90'], 'b': ['ocr_memory', '实付 5.00']});
+        await until(() => texts.texts.isNotEmpty);
+        expect(texts.texts.single, ['实付 9.90', '实付 5.00']);
+        expect(job().unreadNotice, isEmpty);
+      });
+
+      test('剩下的图里又都没有字：停下来，不改传原图', () async {
+        await begin({'a': [''], 'b': ['ocr_memory']});
+        await until(() => job().status == AiJobStatus.failed);
+        expect(job().errorMessage, startsWith('第 2 张图太大，手机内存不够，图片没有发出去'));
+        expect((api.calls, texts.texts.length), (0, 0));
+      });
+    });
   });
 
   Future<void> Function() pumper(WidgetTester tester) => () async {
@@ -597,6 +683,110 @@ void main() {
     await tester.runAsync(shutdown);
   });
 
+  testWidgets('无障碍开着但服务没在运行：首页也提示，点了去看怎么恢复', (tester) async {
+    await loadTestFonts();
+    tester.view.physicalSize = const Size(780, 1688);
+    tester.view.devicePixelRatio = 2.0;
+    addTearDown(tester.view.reset);
+    await tester.runAsync(boot);
+    submitted = false;
+    pending = [];
+    var connected = false;
+    var other = false;
+    final calls = <String>[];
+    messenger.setMockMethodCallHandler(channel, (call) async {
+      calls.add(call.method);
+      return switch (call.method) {
+        'isCaptureEnabled' => true,
+        'isAccessibilityEnabled' => true,
+        'getAccessibilityState' => <String, Object?>{'enabled': true, 'connected': connected, 'other': other, 'maker': 'google'},
+        'consumePendingCapture' => <Object?>[],
+        _ => null,
+      };
+    });
+    final settle = pumper(tester);
+
+    await tester.pumpWidget(UncontrolledProviderScope(container: container, child: const ChengtuanApp()));
+    await settle();
+    // App 刚起来时服务可能还在连，先不提示；过两秒还没连上才算。
+    expect(find.byKey(const ValueKey('home-capture-stopped')), findsNothing);
+    await tester.pump(const Duration(seconds: 2));
+    await settle();
+    expect(find.textContaining('截屏记账没在运行'), findsOneWidget);
+
+    await tester.tap(find.byKey(const ValueKey('home-capture-stopped')));
+    await settle();
+    expect(calls, isNot(contains('openAccessibilitySettings')));
+    // 到了截屏记账的设置页（测试机不是安卓，页面只有一句说明）；该怎么恢复写在那一页上。
+    expect(find.textContaining('截屏记账目前只支持 Android 手机'), findsOneWidget);
+
+    // 照着做完服务连上了；回到首页提示就没了。
+    connected = true;
+    await tester.binding.handlePopRoute();
+    await settle();
+    tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.resumed);
+    await settle();
+    expect(find.byKey(const ValueKey('home-capture-stopped')), findsNothing);
+
+    // 旧版的无障碍还开着：新版一切正常也要提醒，点了去系统设置关旧版的。
+    other = true;
+    tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.resumed);
+    await settle();
+    expect(find.textContaining('旧版橙团的截屏记账还开着'), findsOneWidget);
+    expect(find.byKey(const ValueKey('home-capture-stopped-off')), findsNothing, reason: '新版的截屏记账没问题，不用问要不要关');
+    await tester.tap(find.byKey(const ValueKey('home-capture-stopped')));
+    await settle();
+    expect(calls, contains('openAccessibilitySettings'));
+
+    await tester.pumpWidget(const SizedBox());
+    await tester.runAsync(shutdown);
+  });
+
+  testWidgets('换安装包后只在系统里开了无障碍：首页说还差一步，去设置页打开开关后提示消失', (tester) async {
+    await loadTestFonts();
+    tester.view.physicalSize = const Size(780, 1688);
+    tester.view.devicePixelRatio = 2.0;
+    addTearDown(tester.view.reset);
+    await tester.runAsync(boot);
+    submitted = false;
+    pending = [];
+    var enabled = false;
+    var chosen = false;
+    messenger.setMockMethodCallHandler(channel, (call) async {
+      return switch (call.method) {
+        'isCaptureEnabled' => enabled,
+        'isAccessibilityEnabled' => true,
+        'getAccessibilityState' => <String, Object?>{'enabled': true, 'connected': true, 'other': false, 'chosen': chosen, 'maker': 'google'},
+        'consumePendingCapture' => <Object?>[],
+        _ => null,
+      };
+    });
+    final settle = pumper(tester);
+
+    await tester.pumpWidget(UncontrolledProviderScope(container: container, child: const ChengtuanApp()));
+    await settle();
+    expect(find.textContaining('截屏记账还差一步'), findsOneWidget);
+    await tester.tap(find.byKey(const ValueKey('home-capture-stopped')));
+    await settle();
+    expect(find.textContaining('截屏记账目前只支持 Android 手机'), findsOneWidget, reason: '到了截屏记账的设置页（测试机不是安卓）');
+
+    // 在设置页打开了开关，回到首页不用等下次打开 App，提示就没了。
+    enabled = true;
+    chosen = true;
+    await tester.binding.handlePopRoute();
+    await settle();
+    expect(find.byKey(const ValueKey('home-capture-stopped')), findsNothing);
+
+    // 用户自己关掉的不算「还差一步」，不催。
+    enabled = false;
+    tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.resumed);
+    await settle();
+    expect(find.byKey(const ValueKey('home-capture-stopped')), findsNothing);
+
+    await tester.pumpWidget(const SizedBox());
+    await tester.runAsync(shutdown);
+  });
+
   testWidgets('点开那一笔直接到确认页，关掉就回到刚才的应用', (tester) async {
     await loadTestFonts();
     tester.view.physicalSize = const Size(780, 1688);
@@ -645,6 +835,40 @@ void main() {
     await tester.pumpWidget(const SizedBox());
     await tester.runAsync(shutdown);
   });
+
+  for (final shared in [true, false]) {
+    testWidgets(shared ? '从别的应用分享进来的图：核对完回到分享过来的那个应用' : '自己打开 App 时接着认上次留下的图：核对完留在 App 里', (tester) async {
+      await loadTestFonts();
+      tester.view.physicalSize = const Size(780, 1688);
+      tester.view.devicePixelRatio = 2.0;
+      addTearDown(tester.view.reset);
+      await tester.runAsync(boot);
+      // 前面的测试可能留下一次没等完的「正在移」，这里等不到它。
+      TrashOriginals.running = Future.value();
+      submitted = false;
+      // 分享进来的没有识别任务，原生那边给的是空编号；自己打开的什么都没有。
+      opened = shared ? '' : null;
+      final settle = pumper(tester);
+      tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.resumed);
+
+      await tester.pumpWidget(UncontrolledProviderScope(container: container, child: const ChengtuanApp()));
+      await settle();
+      api.answer.complete(_response([
+        {'type': 'expense', 'amount_cents': 100, 'title': '甲', 'image_indexes': [0]},
+        {'type': 'expense', 'amount_cents': 200, 'title': '乙', 'image_indexes': <int>[]},
+      ]));
+      await settle();
+      expect(find.byType(AiImportPage), findsOneWidget);
+      expect(returned, isEmpty);
+      await tester.tap(find.byKey(const ValueKey('ai-close-button')));
+      await settle();
+      expect(find.byType(AiImportPage), findsNothing);
+      expect(returned, shared ? [null] : isEmpty);
+
+      await tester.pumpWidget(const SizedBox());
+      await tester.runAsync(shutdown);
+    });
+  }
 
   // 放在最后：它会留下上一个测试里的「正在移」，别的测试等不到。
   testWidgets('卡片上记下的截图，打开 App 时一起移走，只问一次', (tester) async {

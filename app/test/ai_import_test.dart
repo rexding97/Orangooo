@@ -31,6 +31,7 @@ import 'package:chengtuan_ledger/data/providers.dart';
 import 'package:chengtuan_ledger/data/repositories/account_repository.dart';
 import 'package:chengtuan_ledger/data/repositories/attachment_repository.dart';
 import 'package:chengtuan_ledger/data/repositories/bill_repository.dart';
+import 'package:chengtuan_ledger/data/repositories/moment_repository.dart';
 import 'package:chengtuan_ledger/data/repositories/member_repository.dart';
 import 'package:chengtuan_ledger/data/repositories/refund_repository.dart';
 import 'package:chengtuan_ledger/data/repositories/tag_repository.dart';
@@ -410,6 +411,34 @@ void main() {
   setUpAll(() async {
     await loadTestFonts();
     await SvgAssetCache.preload();
+  });
+
+  testWidgets('切到时光或助手点图记，取消选图保留当前页和未发出的文字', (tester) async {
+    final h = await _pumpAiApp(tester, demoImages: const []);
+    Finder entry(String name) => find.byKey(ValueKey(name));
+    await tester.tap(entry('nav-assistant'));
+    await _settle(tester);
+    await tester.enterText(entry('assistant-input'), '昨天的午餐');
+    tester.view.viewInsets = const FakeViewPadding(bottom: 600);
+    addTearDown(tester.view.resetViewInsets);
+    await _settle(tester);
+    expect(tester.getBottomLeft(entry('assistant-input')).dy, lessThanOrEqualTo(544));
+    tester.view.resetViewInsets();
+    await _settle(tester);
+    await tester.tap(entry('home-ai-button'));
+    await _settle(tester);
+    expect(h.picker.pickCalls, 1);
+    expect(find.text('昨天的午餐'), findsOneWidget);
+    await tester.tap(entry('nav-time'));
+    await _settle(tester);
+    await tester.tap(entry('home-ai-button'));
+    await _settle(tester);
+    expect(h.picker.pickCalls, 2);
+    expect(find.byTooltip('上个月'), findsOneWidget);
+    await tester.tap(entry('nav-assistant'));
+    await _settle(tester);
+    expect(find.text('昨天的午餐'), findsOneWidget);
+    expect(find.byType(AiImportPage), findsNothing);
   });
 
   for (final conflict in [false, true]) {
@@ -918,6 +947,58 @@ void main() {
     expect(h.api.calls, 0);
   });
 
+  testWidgets('图记选到没有文字的生活照：可以直接收进时光，照片带过去，不留下待处理的识别', (tester) async {
+    final h = await _pumpAiApp(
+      tester,
+      demoImages: const [1, 2],
+      error: const AiImportException('没认出图片里的文字，换张清楚的截图试试。', code: 'no_text'),
+    );
+    await tester.tap(find.byKey(const ValueKey('nav-time')));
+    await _settle(tester);
+    await tester.tap(find.byKey(const ValueKey('home-ai-button')));
+    final keep = find.byKey(const ValueKey('ai-keep-moment'));
+    await _pumpUntil(tester, () => keep.evaluate().isNotEmpty);
+    await tester.pumpAndSettle();
+    await tester.tap(keep);
+    await _settle(tester);
+    expect(find.text('写一篇'), findsOneWidget);
+    await tester.enterText(find.byKey(const ValueKey('moment-body')), '周末的野餐');
+    await tester.tap(find.byKey(const ValueKey('moment-save-top')));
+    await _pumpUntil(tester, () => find.text('周末的野餐').evaluate().isNotEmpty &&
+        find.byKey(const ValueKey('moment-save-top')).evaluate().isEmpty);
+    await _settle(tester);
+    // 回到时光页，两张照片都跟过来了，没有记成账单。
+    expect(find.byType(AiImportPage), findsNothing);
+    expect(find.byTooltip('上个月'), findsOneWidget);
+    final saved = await tester.runAsync(() => MomentRepository(h.db).getMoments());
+    expect(saved!.single.images, hasLength(2));
+    expect((await tester.runAsync(() => h.db.select(h.db.bills).get()))!, isEmpty);
+    expect(h.container.read(aiJobsProvider), isEmpty);
+  });
+
+  testWidgets('图记没认出账单：也能收进时光；中途放弃则识别结果还在', (tester) async {
+    final h = await _pumpAiApp(
+      tester,
+      demoImages: const [1],
+      response: const AiRecognizeResponse(images: [], drafts: [], unassignedImageIndexes: []),
+    );
+    await tester.tap(find.byKey(const ValueKey('home-ai-button')));
+    final keep = find.byKey(const ValueKey('ai-keep-moment'));
+    await _pumpUntil(tester, () => keep.evaluate().isNotEmpty);
+    await tester.pumpAndSettle();
+    expect(find.text('没认出账单'), findsOneWidget);
+    await tester.tap(keep);
+    await _settle(tester);
+    // 带着照片进来，直接返回也要确认，免得照片白选。
+    await tester.binding.handlePopRoute();
+    await _settle(tester);
+    await tester.tap(find.text('放弃修改'));
+    await _settle(tester);
+    expect(find.byType(AiImportPage), findsOneWidget);
+    expect(h.container.read(aiJobsProvider), hasLength(1));
+    expect((await tester.runAsync(() => MomentRepository(h.db).getMoments()))!, isEmpty);
+  });
+
   testWidgets('AI 导入错误：503 未配置 AI；重试 502 可查看 OCR 原文', (tester) async {
     final h = await _pumpAiApp(
       tester,
@@ -1192,7 +1273,10 @@ void main() {
     expect(bills.where((b) => b.amount == 1800).length, 2);
 
     // 再导入同一张豆浆截图（金额 AI 认错了、时间也没认出）→ 按图片识别为重复。
-    await tester.pumpAndSettle(const Duration(seconds: 5));
+    // 首页同步中团子一直在动，不泵到没有下一帧，按固定步长把提示等过去。
+    for (var i = 0; i < 30; i++) {
+      await tester.pump(const Duration(milliseconds: 200));
+    }
     h.api.response = AiRecognizeResponse(
       images: const [AiOcrImageInfo(index: 0, kind: 'payment', ocrChars: 30)],
       drafts: const [

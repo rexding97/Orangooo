@@ -15,11 +15,14 @@ import '../../data/ledgers/ledger_providers.dart';
 import '../../sync/sync_providers.dart';
 import '../ledgers/ledger_entries.dart';
 import '../ledgers/ledger_widgets.dart';
+import '../period/period_store.dart';
 import 'settings_widgets.dart';
 
 /// “我的”页：上半是正在用的这本账的配置入口，下半是所有账本通用的配置。
 class SettingsPage extends ConsumerStatefulWidget {
-  const SettingsPage({super.key});
+  const SettingsPage({super.key, this.onBack});
+
+  final VoidCallback? onBack;
 
   @override
   ConsumerState<SettingsPage> createState() => _SettingsPageState();
@@ -52,7 +55,7 @@ class _SettingsPageState extends ConsumerState<SettingsPage> {
                 height: 46,
                 child: Row(
                   children: [
-                    CandyIconButton(icon: Icons.chevron_left_rounded, tooltip: '返回', onTap: _back),
+                    CandyIconButton(icon: Icons.chevron_left_rounded, tooltip: '返回', onTap: widget.onBack ?? _back),
                     Expanded(
                       child: Center(
                         child: Text(
@@ -102,6 +105,14 @@ class _SettingsPageState extends ConsumerState<SettingsPage> {
                         title: '主题与外观',
                         subtitle: '当前：$themeName · 6 套主题可切换',
                         onTap: () => context.push(AppRoutes.settingsTheme),
+                      ),
+                      // 私人记录，只在这台手机上，所以放在通用配置里，不跟着账本走。
+                      SettingsMenuRow(
+                        key: const ValueKey('settings-period'),
+                        icon: Icons.water_drop_outlined,
+                        title: '生理期',
+                        subtitle: periodBrief(ref.watch(periodStoreProvider), ref.watch(periodTodayProvider)()),
+                        onTap: () => context.push(AppRoutes.settingsPeriod),
                       ),
                       SettingsMenuRow(
                         key: const ValueKey('settings-import-legacy'),

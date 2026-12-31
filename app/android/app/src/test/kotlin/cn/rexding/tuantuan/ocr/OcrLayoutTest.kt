@@ -57,4 +57,17 @@ class OcrLayoutTest {
         assertTrue(OcrLayout.isFlat(IntArray(1080) { it / 5 }))
         assertFalse(OcrLayout.isFlat(IntArray(1080) { if (it in 500..520) 0 else 0xFFFFFF }))
     }
+
+    @Test
+    fun `又宽又高的图才缩小，截图、长图和普通照片原样读`() {
+        for ((w, h) in listOf(1080 to 2400, 1080 to 60000, 3000 to 4000, 1440 to 30000)) assertEquals(1, OcrLayout.shrinkBy(w, h))
+        assertEquals(2, OcrLayout.shrinkBy(6120, 8160))
+        assertEquals(2, OcrLayout.shrinkBy(8160, 6120))
+        assertEquals(4, OcrLayout.shrinkBy(9000, 12000))
+    }
+
+    @Test
+    fun `缩小认出来的位置换回原图`() {
+        assertEquals(OcrBox(20, 40, 201, 80, "实付款", 0.9f), OcrBox(10, 20, 100, 40, "实付款", 0.9f).scaled(2.01f))
+    }
 }

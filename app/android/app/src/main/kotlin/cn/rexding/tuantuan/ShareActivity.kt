@@ -7,7 +7,7 @@ import android.os.Bundle
 import android.widget.Toast
 
 /**
- * 接收从相册或其他应用分享进来的图片：复制到自己的缓存，再打开 App 走截图记账。
+ * 接收从相册或其他应用分享进来的图片：复制到自己的缓存，再打开 App 走截图记账，核对完回到分享过来的那个应用。
  *
  * 不让 LedgerActivity 直接接：它和后台服务共用一个 Flutter 引擎，分享会在对方的任务里再开一个界面。
  * 对方给的读取权限只在这个界面活着时有效，所以复制完才关。
@@ -33,6 +33,7 @@ class ShareActivity : Activity() {
                 if (paths.isEmpty()) return@runOnUiThread fail()
                 val skipped = uris.size - paths.size
                 if (skipped > 0) toast("有 $skipped 张没收到")
+                AutoBillAccessibilityService.openForShare()
                 startActivity(
                     Intent(this, LedgerActivity::class.java).apply {
                         action = LedgerActivity.ACTION_SCREENSHOT_CAPTURE

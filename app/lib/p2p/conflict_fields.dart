@@ -32,6 +32,16 @@ String conflictTableLabel(String table) => switch (table) {
   'item_types' => '物品类型',
   'item_logs' => '物品记录',
   'ai_profiles' || 'ai_rules' || 'ai_memories' => 'AI 偏好',
+  'moments' => '时光',
+  _ => '其他内容',
+};
+
+// 时光表里放着几种东西，冲突提示要说清是哪一种；不认识的类型不说成时光。
+String _momentLabel(Object? kind) => switch (kind) {
+  null || '' || 'note' => '时光',
+  'collect' => '收藏',
+  'event' => '一件事',
+  'link' => '一件事里圈的一条',
   _ => '其他内容',
 };
 
@@ -39,18 +49,23 @@ String conflictTableLabel(String table) => switch (table) {
 String conflictTitle(ConflictEntry entry) {
   final data = entry.lost.isNotEmpty ? entry.lost : entry.kept;
   String text(String key) => (data[key] ?? '').toString().trim();
-  final name = ['title', 'merchant', 'name', 'text', 'note', 'reason']
+  var name = ['title', 'merchant', 'name', 'text', 'note', 'reason']
       .map(text)
       .firstWhere((v) => v.isNotEmpty, orElse: () => '');
+  // 时光常常没有标题，拿正文开头认它，不把整篇放进一句话里。
+  if (name.isEmpty && text('body').isNotEmpty) {
+    final body = text('body').replaceAll(RegExp(r'\s+'), ' ');
+    name = body.length > 16 ? '${body.substring(0, 16)}…' : body;
+  }
   final amount = data['amount'];
   return [
-    conflictTableLabel(entry.table),
+    entry.table == 'moments' ? _momentLabel(data['kind']) : conflictTableLabel(entry.table),
     if (name.isNotEmpty) name,
     if (amount is num) formatCents(amount.toInt(), withSymbol: true),
   ].join(' · ');
 }
 
-enum _Kind { text, money, time, date, flag, ref, number }
+enum _Kind { text, money, time, date, flag, ref, linked, number }
 
 /// 只列用户看得懂的内容；内部字段（排序、颜色、编号）不显示。
 const Map<String, (String, _Kind)> _fields = {
@@ -62,6 +77,8 @@ const Map<String, (String, _Kind)> _fields = {
   'merchant': ('商家', _Kind.text),
   'name': ('名称', _Kind.text),
   'text': ('内容', _Kind.text),
+  'body': ('正文', _Kind.text),
+  'mood': ('心情', _Kind.text),
   'category_uuid': ('分类', _Kind.ref),
   'tag_uuid': ('标签', _Kind.ref),
   'parent_uuid': ('上级', _Kind.ref),
@@ -75,6 +92,8 @@ const Map<String, (String, _Kind)> _fields = {
   'reimbursed_amount': ('已报销', _Kind.money),
   'reimbursed_at': ('报销时间', _Kind.time),
   'reimburse_note': ('报销备注', _Kind.text),
+  'excluded': ('不计入收支', _Kind.flag),
+  'main_uuid': ('主账单', _Kind.linked),
   'emoji': ('图标', _Kind.text),
   'currency': ('币种', _Kind.text),
   'initial_balance': ('初始余额', _Kind.money),
@@ -148,6 +167,9 @@ String _format(String key, _Kind kind, Object? value, NameOf nameOf) {
     case _Kind.ref:
       // 编号对用户没有意义，查不到名字时如实说。
       return nameOf(text) ?? '已删除的内容';
+    case _Kind.linked:
+      // 账单没有名字可查，只说有没有关联。
+      return '关联了一笔';
     case _Kind.time || _Kind.date:
       final at = DateTime.tryParse(text)?.toLocal();
       if (at == null) return text;

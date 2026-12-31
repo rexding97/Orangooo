@@ -6,8 +6,8 @@ enum BillType { expense, income, transfer }
 /// 分类的收支归属：支出分类与收入分类分开管理。
 enum CategoryKind { expense, income }
 
-/// 图片附件的归属对象（v10 起支持物品和存钱目标）。
-enum AttachmentOwnerType { bill, refund, item, savingsGoal }
+/// 图片附件的归属对象（v10 起支持物品和存钱目标，v15 起支持时光记录）。
+enum AttachmentOwnerType { bill, refund, item, savingsGoal, moment }
 
 /// 报销状态：不报销 / 待报销 / 已报销。已报销金额像退款一样从净额里扣除。
 enum ReimburseStatus { none, pending, done }
@@ -113,6 +113,13 @@ class Bills extends Table with SyncColumns {
   IntColumn get originalAmount => integer().withDefault(const Constant(0))();
   /// 优惠金额（分）；原价 − 优惠金额 = 实付金额。
   IntColumn get discountAmount => integer().withDefault(const Constant(0))();
+
+  // —— v16：不计入收支、主从账单 ——
+  /// 不计入收支：账单照常留着、能搜到，但不算进支出、收入、预算和统计。
+  BoolColumn get excluded => boolean().withDefault(const Constant(false))();
+  /// 主账单的 uuid；自己是主账单、或者没有关联时为空。只有一层：从账单不能再带从账单。
+  /// 故意不做成外键：主账单删了、还没同步到，都当作没有关联，找回来就又连上了。
+  TextColumn get mainUuid => text().nullable()();
 }
 
 /// 标签。
@@ -265,6 +272,26 @@ class ItemLogs extends Table with SyncColumns {
   IntColumn get unitPrice => integer().withDefault(const Constant(0))();
   TextColumn get note => text().withDefault(const Constant(''))();
   DateTimeColumn get occurredAt => dateTime()();
+}
+
+/// 时光记录（v15）：一句话、几张照片或一条收藏都是一条，按发生的那天出现在时光里。
+///
+/// 和账单一样属于账本，随账本同步和备份，账本成员都能看到。图片挂在 [Attachments]
+/// 上（`ownerType = moment`）。当天的账单不存在这里，时光页按天把两边拼在一起。
+class Moments extends Table with SyncColumns {
+  IntColumn get ledgerId => integer().references(Ledgers, #id)();
+  /// 谁记的。成员被删掉以后留空。
+  IntColumn get memberId => integer().nullable().references(Members, #id)();
+  DateTimeColumn get occurredAt => dateTime()();
+  /// note（手写的）。以后的收藏等类型也用这一列区分，不认识的类型按 note 显示。
+  TextColumn get kind => text().withDefault(const Constant('note'))();
+  TextColumn get title => text().withDefault(const Constant(''))();
+  TextColumn get body => text().withDefault(const Constant(''))();
+  TextColumn get mood => text().withDefault(const Constant(''))();
+  /// 从哪来的（应用包名等），手写的为空。
+  TextColumn get source => text().withDefault(const Constant(''))();
+  /// 以后要加的内容先放这里，不必每次都改同步格式。
+  TextColumn get extraJson => text().withDefault(const Constant('{}'))();
 }
 
 /// 待推送队列：任何业务表写入（非远端应用）都会由触发器登记到这里。

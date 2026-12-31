@@ -641,11 +641,18 @@ class BillReview {
       d.refundBillId = billIds[d.refundTo];
     }
     final after = <AiJob, List<AiDraftState>>{};
+    final trashed = <String>[];
     for (final (job, drafts, _) in before) {
       final kept = after[job] = [
         for (final d in drafts)
           if (held.contains(d)) d,
       ];
+      // 自己选了不记的在回收站里留一份；因为像是记过了才跳过的不用留，账本里本来就有。
+      final dropped = [
+        for (final d in drafts)
+          if (!held.contains(d) && !billIds.containsKey(d) && d.skip && d.duplicate == null && d.twin == null) d,
+      ];
+      if (_jobs.trashSkipped(job, dropped) case final key?) trashed.add(key);
       job.savedBillIds.addAll([for (final d in drafts) ?billIds[d]]);
       if (kept.isEmpty) {
         _jobs.finish(job);
@@ -673,6 +680,8 @@ class BillReview {
         await billRepo.batchDeleteBills(created.values);
       });
       undone = true;
+      // 不记的那几条跟着草稿一起回来了，回收站里那份不用留。
+      trashed.forEach(_jobs.deleteTrashed);
       for (final d in relinked) {
         d.refundBillId = null;
       }

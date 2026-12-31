@@ -50,6 +50,9 @@ int overAmountCents(Bill bill, int refundedCents, int reimbursedCents) {
   return over > 0 ? over : 0;
 }
 
+/// 主账单的编号和显示名。
+typedef MainBillRef = ({int id, String title});
+
 /// 主页列表用的账单模型：账单 + 展示所需关联数据 + 净额。
 class BillListItem {
   const BillListItem({
@@ -60,6 +63,9 @@ class BillListItem {
     required this.attachments,
     required this.refundedCents,
     required this.netAmountCents,
+    this.main,
+    this.subCount = 0,
+    this.groupNetCents = 0,
   });
 
   final Bill bill;
@@ -73,6 +79,25 @@ class BillListItem {
 
   /// 原金额 − 累计退款 − 已报销金额（见 [computeNetAmountCents]）。
   final int netAmountCents;
+
+  /// 这笔挂在哪笔主账单下面。没有关联、主账单删了或还没同步到时为空。
+  final MainBillRef? main;
+
+  /// 自己是主账单时，带着几笔从账单。
+  final int subCount;
+
+  /// 主账单连同从账单一共多少：和主账单同方向的为正，反方向的（支出下面挂的收入，比如别人转回来的钱）为负；
+  /// 不计入收支的和转账不算。只在 [subCount] 大于 0 时有意义。
+  final int groupNetCents;
+
+  bool get isMain => subCount > 0;
+  bool get isSub => main != null;
+
+  /// 这笔算不算进收支。标了「不计入收支」的照常留在列表里、能搜到，只是不算钱。
+  bool get counted => !bill.excluded;
+
+  /// 算进支出或收入的金额：不计入的是 0，其余就是净额。合计、统计、预算都用它，卡片上显示的仍是净额。
+  int get countedCents => counted ? netAmountCents : 0;
 
   bool get hasRefund => refundedCents > 0;
 
@@ -109,6 +134,28 @@ class BillListItem {
   /// 前 3 张之外还有多少张（用于 “+N”）。
   int get extraAttachmentCount =>
       attachments.length > 3 ? attachments.length - 3 : 0;
+}
+
+/// 回收站里留多久：删掉的账单、不要了的识别草稿都按这个算。
+const recycleBinKeep = Duration(days: 3);
+
+/// 回收站里的一笔账单。同步过来的删除也算：家人删的，这里一样能找回。
+class DeletedBill {
+  const DeletedBill({required this.bill, required this.category});
+
+  final Bill bill;
+  final Category? category;
+
+  DateTime get deletedAt => bill.deletedAt!;
+  String get title => billDisplayTitle(bill, category);
+}
+
+/// 一笔账单的主从关联：[self] 上有它挂在谁下面、连同从账单的合计；[subs] 是它带着的从账单，按时间从早到晚。
+class BillLinks {
+  const BillLinks({required this.self, this.subs = const []});
+
+  final BillListItem self;
+  final List<BillListItem> subs;
 }
 
 /// 账单详情模型。
@@ -162,6 +209,7 @@ class BillDetail {
 }
 
 /// 月度汇总。支出、收入均按净额统计（净额 = 原金额 − 累计退款 − 已报销金额）。
+/// 标了「不计入收支」的账单只算进 [billCount] 和 [excludedCount]，钱一分不算。
 class MonthSummary {
   const MonthSummary({
     required this.expenseNetCents,
@@ -171,6 +219,7 @@ class MonthSummary {
     this.reimbursedCents = 0,
     this.discountCents = 0,
     this.overCents = 0,
+    this.excludedCount = 0,
   });
 
   static const empty = MonthSummary(
@@ -198,6 +247,9 @@ class MonthSummary {
   /// 本期超出账单金额、没有从净额里扣掉的退款和报销（待核对）。
   final int overCents;
 
+  /// 本期标了「不计入收支」的账单有几笔；它们在 [billCount] 里，不在上面任何一个金额里。
+  final int excludedCount;
+
   int get balanceCents => incomeCents - expenseNetCents;
 }
 
@@ -210,11 +262,17 @@ MonthSummary summarizeBillItems(Iterable<BillListItem> items) {
   var discount = 0;
   var over = 0;
   var count = 0;
+  var excluded = 0;
   for (final item in items) {
     count++;
+    // 退超了照样要提醒核对，和算不算进收支无关。
+    over += item.overCents;
+    if (!item.counted) {
+      excluded++;
+      continue;
+    }
     reimbursed += item.reimbursedCents;
     discount += item.discountCents;
-    over += item.overCents;
     switch (item.bill.type) {
       case BillType.expense:
         expenseNet += item.netAmountCents;
@@ -234,5 +292,6 @@ MonthSummary summarizeBillItems(Iterable<BillListItem> items) {
     reimbursedCents: reimbursed,
     discountCents: discount,
     overCents: over,
+    excludedCount: excluded,
   );
 }

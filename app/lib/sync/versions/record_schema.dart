@@ -5,7 +5,7 @@ import '../sync_engine.dart';
 import '../sync_models.dart';
 import '../sync_time.dart';
 
-enum _T { ref, optRef, text, optText, integer, optInteger, real, flag, date, optDate, oneOf, uuids }
+enum _T { ref, optRef, text, optText, integer, optInteger, real, flag, optFlag, date, optDate, oneOf, uuids }
 
 class _Field {
   const _Field(this.type, {this.table = '', this.values = const {}});
@@ -20,6 +20,9 @@ const _int = _Field(_T.integer);
 const _optInt = _Field(_T.optInteger);
 const _real = _Field(_T.real);
 const _flag = _Field(_T.flag);
+
+/// 后来才加的开关：升级前存下的记录里没有这一项，按没开算，不当成格式错。
+const _optFlag = _Field(_T.optFlag);
 const _date = _Field(_T.date);
 const _optDate = _Field(_T.optDate);
 _Field _ref(String table) => _Field(_T.ref, table: table);
@@ -30,7 +33,7 @@ const _period = _Field(_T.oneOf, values: {'monthly', 'yearly'});
 const _tracking = _Field(_T.oneOf, values: {'count', 'days'});
 const _iconType = _Field(_T.oneOf, values: {'builtin', 'custom'});
 
-/// 对端数据不可信：19 张表每个字段的类型白名单。
+/// 对端数据不可信：20 张表每个字段的类型白名单。
 ///
 /// 本机导出和对端收到的都过一遍 [normalize]，同一份内容得到的结果逐字节相同，
 /// 才能直接比较；多余的字段丢掉，缺字段或类型不对抛 [FormatException]。
@@ -95,6 +98,9 @@ abstract final class RecordSchema {
       'recurring_occurrence': _optText,
       'original_amount': _int,
       'discount_amount': _int,
+      'excluded': _optFlag,
+      // 不当成引用：主账单删了、还没到，这笔照样能写进去，只是当作没有关联。
+      'main_uuid': _optText,
     },
     'bill_tags': {'bill_uuid': _ref('bills'), 'tag_uuid': _ref('tags')},
     'refunds': {
@@ -220,6 +226,18 @@ abstract final class RecordSchema {
       'hit_count': _int,
       'state': _text,
     },
+    'moments': {
+      'ledger_uuid': _ref('ledgers'),
+      'member_uuid': _optRef('members'),
+      'occurred_at': _date,
+      // 类型不设白名单：以后加收藏等类型时，新旧版本之间不必再升一次格式。
+      'kind': _text,
+      'title': _text,
+      'body': _text,
+      'mood': _text,
+      'source': _text,
+      'extra_json': _text,
+    },
   };
 
   static const _maxText = 1 << 20;
@@ -246,7 +264,8 @@ abstract final class RecordSchema {
             data['icon_type'] == 'custom' &&
             !_sha.hasMatch(data['icon_ref'] as String) ||
         r.table == 'categories' && RegExp(r'[/\\]').hasMatch(data['icon_ref'] as String) ||
-        data['parent_uuid'] == r.uuid) {
+        data['parent_uuid'] == r.uuid ||
+        r.table == 'bills' && data['main_uuid'] == r.uuid) {
       throw const FormatException('记录格式不正确');
     }
     return SyncRecord(
@@ -328,6 +347,7 @@ abstract final class RecordSchema {
     _T.optInteger => v == null || _isInt(v) ? v : _bad(),
     _T.real => v is num && v.isFinite ? v.toDouble() : _bad(),
     _T.flag => v is bool ? v : _bad(),
+    _T.optFlag => v == null ? false : v is bool ? v : _bad(),
     _T.date => _dateValue(v),
     _T.optDate => v == null ? null : _dateValue(v),
     _T.oneOf => f.values.contains(v) ? v : _bad(),

@@ -6,6 +6,8 @@ import 'package:go_router/go_router.dart';
 import 'package:material_ui/material_ui.dart';
 
 import 'first_steps.dart';
+import '../assistant/assistant_page.dart';
+import '../settings/settings_page.dart';
 import '../../core/widgets/load_failure.dart';
 import '../../data/cloud_backup/cloud_backup_controller.dart';
 import '../../core/router/app_router.dart';
@@ -35,9 +37,6 @@ import '../../data/repositories/edit_conflict.dart';
 import '../../data/repositories/models.dart';
 import '../../data/repositories/savings_repository.dart';
 import '../../sync/member_label.dart';
-import '../../sync/sync_backend.dart';
-import '../../sync/sync_providers.dart';
-import '../../sync/sync_service.dart';
 import '../../ai/ai_channel.dart';
 import '../../ai/ai_import_job.dart';
 import '../../ai/ai_server.dart';
@@ -52,34 +51,30 @@ import '../settings/ai_server_gate.dart';
 import '../ledgers/ledger_widgets.dart';
 import '../ledgers/ledger_writable.dart';
 import '../ledgers/moved_ledger_banner.dart';
+import '../time/time_page.dart';
 import 'widgets/bill_card.dart';
+import 'widgets/home_sync_header.dart';
+import 'batch_more_actions.dart';
+import 'month_bills.dart';
 
-typedef MonthBillsArg = ({
-  DateTime start,
-  DateTime end,
-  int? memberId,
-  int? tagId,
-});
-
-final monthBillsProvider =
-    StreamProvider.family<List<BillListItem>, MonthBillsArg>((ref, arg) {
-      return ref
-          .watch(billRepositoryProvider)
-          .watchBillList(
-            start: arg.start,
-            end: arg.end,
-            memberId: arg.memberId,
-            tagId: arg.tagId,
-          );
-    });
+export 'month_bills.dart';
 
 /// 金额带符号显示：负数写成「-¥12.00」而不是「¥-12.00」（结余为负很常见）。
 String _money(int cents) => cents < 0
     ? '-${formatCents(-cents, withSymbol: true)}'
     : formatCents(cents, withSymbol: true);
 
+enum HomeTab {
+  bills, time, assistant, me;
+
+  static HomeTab fromName(String? name) =>
+      values.where((tab) => tab.name == name).firstOrNull ?? bills;
+}
+
 class HomePage extends ConsumerStatefulWidget {
-  const HomePage({super.key});
+  const HomePage({super.key, this.tab = HomeTab.bills});
+
+  final HomeTab tab;
 
   @override
   ConsumerState<HomePage> createState() => _HomePageState();
@@ -87,6 +82,55 @@ class HomePage extends ConsumerStatefulWidget {
 
 class _HomePageState extends ConsumerState<HomePage>
     with WidgetsBindingObserver {
+  // 只在第一次进入时构建；切页保留滚动位置、输入框和待发送的文件。
+  late final _visited = {HomeTab.bills, widget.tab};
+
+  void _showTab(HomeTab tab) {
+    if (tab == widget.tab) return;
+    FocusScope.of(context).unfocus();
+    context.go(tab == HomeTab.bills
+        ? AppRoutes.home
+        : '${AppRoutes.home}?tab=${tab.name}');
+  }
+
+  void _backToBills() => _showTab(HomeTab.bills);
+
+  @override
+  void didUpdateWidget(HomePage oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    _visited.add(widget.tab);
+    if (oldWidget.tab == HomeTab.me && widget.tab != HomeTab.me) {
+      unawaited(_checkCaptureStopped());
+    }
+  }
+
+  Widget _pages(Widget bills) {
+    return IndexedStack(
+      index: widget.tab.index,
+      children: [
+        for (final tab in HomeTab.values)
+          if (!_visited.contains(tab))
+            const SizedBox.shrink()
+          else
+            TickerMode(
+              enabled: widget.tab == tab,
+              child: switch (tab) {
+                HomeTab.bills => bills,
+                HomeTab.time => const TimePage(),
+                HomeTab.assistant => Padding(
+                  padding: const EdgeInsets.only(bottom: 24),
+                  child: AssistantPage(
+                    onBack: _backToBills,
+                    active: widget.tab == HomeTab.assistant,
+                  ),
+                ),
+                HomeTab.me => SettingsPage(onBack: _backToBills),
+              },
+            ),
+      ],
+    );
+  }
+
   int? _memberId;
   int? _tagId;
   bool _pendingReimburseOnly = false;
@@ -233,8 +277,8 @@ class _HomePageState extends ConsumerState<HomePage>
   /// 截屏记账：原生侧点「确定」后拉起 App 时的待处理截图路径。
   StreamSubscription<CaptureSignal>? _captureSignals;
   bool _checkingCapture = false;
-  /// 截屏记账开着，系统里的无障碍却关了（不少手机会在后台关掉）。
-  bool _captureStopped = false;
+  /// 截屏记账开着却用不了：系统里的无障碍关了（不少手机会在后台关掉），或者开着但服务没在运行。
+  _CaptureTrouble? _captureTrouble;
 
   @override
   void initState() {
@@ -274,6 +318,7 @@ class _HomePageState extends ConsumerState<HomePage>
     if (ModalRoute.of(context)?.isCurrent != true) {
       Navigator.of(context).popUntil((route) => route.isFirst);
     }
+    _backToBills();
     final t = bill.occurredAt;
     final targetMonth = DateTime(t.year, t.month);
     final cMonth = _currentMonth;
@@ -336,10 +381,38 @@ class _HomePageState extends ConsumerState<HomePage>
     }
   }
 
+  /// 点了首页那条提示：要在系统里弄的去系统设置，要在应用里弄的去截屏记账的设置页，回来再看一次。
+  Future<void> _fixCaptureTrouble(_CaptureTrouble trouble) async {
+    if (trouble == _CaptureTrouble.off || trouble == _CaptureTrouble.otherEdition) {
+      return ref.read(screenshotCaptureServiceProvider).openAccessibilitySettings();
+    }
+    await context.push(AppRoutes.settingsScreenshotCapture);
+    if (mounted) await _checkCaptureStopped();
+  }
+
   Future<void> _checkCaptureStopped() async {
     final service = ref.read(screenshotCaptureServiceProvider);
-    final stopped = await service.isCaptureEnabled() && !await service.isAccessibilityEnabled();
-    if (mounted && stopped != _captureStopped) setState(() => _captureStopped = stopped);
+    Future<_CaptureTrouble?> look() async {
+      final a11y = await service.getAccessibilityState();
+      if (await service.isCaptureEnabled()) {
+        if (!a11y.enabled) return _CaptureTrouble.off;
+        if (a11y.stalled) return _CaptureTrouble.stalled;
+      } else if (a11y.enabled && !a11y.chosen && !a11y.otherEdition) {
+        // 系统里的无障碍开好了，应用里的开关却从没动过（换安装包后是全新的）：团子不会弹。
+        return _CaptureTrouble.oneStepLeft;
+      }
+      // 旧版的无障碍还开着：到了账单页弹出来的是旧版的团子，截了也记不进这里。新版开没开截屏记账都要说。
+      return a11y.otherEdition ? _CaptureTrouble.otherEdition : null;
+    }
+
+    var now = await look();
+    if (now == _CaptureTrouble.stalled) {
+      // App 刚起来、刚在系统里打开的那一两秒服务还在连，等一下再看一次才算数。
+      await Future<void>.delayed(const Duration(seconds: 2));
+      if (!mounted) return;
+      now = await look();
+    }
+    if (mounted && now != _captureTrouble) setState(() => _captureTrouble = now);
   }
 
   /// 检查悬浮截屏和从其他应用分享进来的图片；AI 可用时自动开始识别。
@@ -483,13 +556,18 @@ class _HomePageState extends ConsumerState<HomePage>
 
     // 多选时按系统返回键先退出多选，而不是直接离开主页。
     return PopScope(
-      canPop: !_selecting,
+      canPop: !_selecting && widget.tab == HomeTab.bills,
       onPopInvokedWithResult: (didPop, _) {
-        if (!didPop) _exitSelection();
+        if (didPop) return;
+        if (_selecting) {
+          _exitSelection();
+        } else {
+          _backToBills();
+        }
       },
       child: Scaffold(
         backgroundColor: c.bg,
-        body: SafeArea(
+        body: _pages(SafeArea(
           bottom: false,
           child: Column(
             children: [
@@ -536,7 +614,7 @@ class _HomePageState extends ConsumerState<HomePage>
                         ),
                       ),
                     ..._reviewNotices(context),
-                    if (_captureStopped)
+                    if (_captureTrouble case final trouble?)
                       SliverToBoxAdapter(
                         child: Padding(
                           padding: const EdgeInsets.fromLTRB(16, 4, 16, 8),
@@ -545,9 +623,21 @@ class _HomePageState extends ConsumerState<HomePage>
                             children: [
                               GestureDetector(
                                 key: const ValueKey('home-capture-stopped'),
-                                onTap: () => ref.read(screenshotCaptureServiceProvider).openAccessibilitySettings(),
-                                child: const NoticeBox('截屏记账被系统关掉了，点这里重新打开无障碍', tone: NoticeTone.warning),
+                                onTap: () => _fixCaptureTrouble(trouble),
+                                child: NoticeBox(
+                                  switch (trouble) {
+                                    _CaptureTrouble.off => '截屏记账被系统关掉了，点这里重新打开无障碍',
+                                    _CaptureTrouble.stalled => '截屏记账没在运行，团子不会弹；点这里看怎么恢复',
+                                    _CaptureTrouble.oneStepLeft =>
+                                      '无障碍已经开好了，截屏记账还差一步：点这里，打开「启用截屏记账」',
+                                    _CaptureTrouble.otherEdition =>
+                                      '旧版橙团的截屏记账还开着，弹出来的是旧版的团子，记不进这里。'
+                                          '点这里，把名单里不带「新版」的那个关掉',
+                                  },
+                                  tone: NoticeTone.warning,
+                                ),
                               ),
+                              if (trouble != _CaptureTrouble.otherEdition)
                               TextButton(
                                 key: const ValueKey('home-capture-stopped-off'),
                                 style: TextButton.styleFrom(
@@ -642,15 +732,13 @@ class _HomePageState extends ConsumerState<HomePage>
               ),
             ],
           ),
-        ),
+        )),
         bottomNavigationBar: _selecting && ready
             ? _buildBatchBar(context, items)
             : _HomeBottomBar(
                 onAdd: readOnly == null ? _startAiImport : null,
-                onStats: () => context.push(AppRoutes.stats),
-                onAssistant: () => context.push(AppRoutes.assistant),
-                // 可能在设置里开关了截屏记账，回来重新看一眼。
-                onMe: () => context.push(AppRoutes.settings).then((_) => _checkCaptureStopped()),
+                tab: widget.tab,
+                onSelect: _showTab,
               ),
       ),
     );
@@ -1041,6 +1129,24 @@ class _HomePageState extends ConsumerState<HomePage>
                   onTap: _batchPickReimburse,
                 ),
                 _batchAction(
+                  keyName: 'batch-action-counting',
+                  icon: Icons.calculate_outlined,
+                  label: '计不计入',
+                  onTap: () => _batchMore(batchSetCounting, items),
+                ),
+                _batchAction(
+                  keyName: 'batch-action-merge',
+                  icon: Icons.call_merge_rounded,
+                  label: '合并',
+                  onTap: () => _batchMore(batchMerge, items),
+                ),
+                _batchAction(
+                  keyName: 'batch-action-link',
+                  icon: Icons.account_tree_outlined,
+                  label: '设主从',
+                  onTap: () => _batchMore(batchLink, items),
+                ),
+                _batchAction(
                   keyName: 'batch-action-delete',
                   icon: Icons.delete_outline_rounded,
                   label: '删除',
@@ -1053,6 +1159,15 @@ class _HomePageState extends ConsumerState<HomePage>
         ),
       ),
     );
+  }
+
+  /// 不计入收支、合并、设主从：选中的账单按列表里的顺序交过去，做成了退出多选。
+  Future<void> _batchMore(
+    Future<void> Function(BuildContext, WidgetRef, List<BillListItem>, VoidCallback) action,
+    List<BillListItem> items,
+  ) async {
+    if (_requireSelection().isEmpty) return;
+    await action(context, ref, [for (final it in items) if (_selectedIds.contains(it.bill.id)) it], _exitSelection);
   }
 
   Future<void> _batchPickTags({required bool add}) async {
@@ -1458,60 +1573,10 @@ class _HomePageState extends ConsumerState<HomePage>
       child: Row(
         children: [
           Expanded(
-            child: GestureDetector(
-              key: const ValueKey('home-scroll-top'),
-              behavior: HitTestBehavior.opaque,
-              onTap: _scrollToTop,
-              child: Row(
-                children: [
-                  const ChengtuanLogo(size: 36),
-                  const SizedBox(width: 9),
-                  Expanded(
-                    child: Column(
-                      crossAxisAlignment: CrossAxisAlignment.start,
-                      children: [
-                        // 顶栏按钮多，窄屏 / 大字号时标题缩小、副标题截断，不折行把顶栏撑高。
-                        FittedBox(
-                          fit: BoxFit.scaleDown,
-                          alignment: Alignment.centerLeft,
-                          child: Text(
-                            ref.watch(homeLayoutProvider).title,
-                            maxLines: 1,
-                            style: TextStyle(
-                              fontSize: 18,
-                              fontWeight: FontWeight.w800,
-                              color: c.text,
-                              height: 1.1,
-                              letterSpacing: 0.4,
-                            ),
-                          ),
-                        ),
-                        const SizedBox(height: 3),
-                        ValueListenableBuilder<bool>(
-                          valueListenable: _scrolledDown,
-                          builder: (context, down, _) => Text(
-                            down
-                                ? '点这里回到最上面 ↑'
-                                : [
-                                    friendlyDate(now),
-                                    if (ref.watch(homeLayoutProvider).greeting case final g when g.isNotEmpty) g,
-                                  ].join(' · '),
-                            maxLines: 1,
-                            overflow: TextOverflow.ellipsis,
-                            style: TextStyle(
-                              fontSize: 10,
-                              fontWeight: down
-                                  ? FontWeight.w800
-                                  : FontWeight.w600,
-                              color: down ? c.pInk : c.text2,
-                            ),
-                          ),
-                        ),
-                      ],
-                    ),
-                  ),
-                ],
-              ),
+            child: HomeSyncHeader(
+              now: now,
+              scrolledDown: _scrolledDown,
+              onScrollTop: _scrollToTop,
             ),
           ),
           CandyIconButton(
@@ -1521,10 +1586,14 @@ class _HomePageState extends ConsumerState<HomePage>
             size: 32,
             onTap: () => context.push(AppRoutes.search),
           ),
-          const SizedBox(width: 2),
-          const _SyncDot(),
-          const SizedBox(width: 2),
           const SizedBox(width: 4),
+          CandyIconButton(
+            key: const ValueKey('nav-stats'),
+            icon: Icons.bar_chart_rounded,
+            tooltip: '统计',
+            size: 32,
+            onTap: () => context.push(AppRoutes.stats),
+          ),
           Material(
             color: c.surface,
             shape: StadiumBorder(side: BorderSide(color: c.pLine, width: 1.5)),
@@ -1749,8 +1818,8 @@ class _HomePageState extends ConsumerState<HomePage>
       var expense = 0;
       var income = 0;
       for (final item in dayItems) {
-        if (item.bill.type == BillType.expense) expense += item.netAmountCents;
-        if (item.bill.type == BillType.income) income += item.netAmountCents;
+        if (item.bill.type == BillType.expense) expense += item.countedCents;
+        if (item.bill.type == BillType.income) income += item.countedCents;
       }
       rows.add(_FeedRow.header(day, expense, income));
       for (final item in dayItems) {
@@ -2211,15 +2280,13 @@ class _EmptyState extends StatelessWidget {
 class _HomeBottomBar extends StatelessWidget {
   const _HomeBottomBar({
     required this.onAdd,
-    required this.onStats,
-    required this.onAssistant,
-    required this.onMe,
+    required this.tab,
+    required this.onSelect,
   });
 
   final VoidCallback? onAdd;
-  final VoidCallback onStats;
-  final VoidCallback onAssistant;
-  final VoidCallback onMe;
+  final HomeTab tab;
+  final ValueChanged<HomeTab> onSelect;
 
   @override
   Widget build(BuildContext context) {
@@ -2238,7 +2305,7 @@ class _HomeBottomBar extends StatelessWidget {
       ),
       child: SafeArea(
         top: false,
-        // 导航栏高度固定：字号放大时标签最多放大到 1.15 倍，避免「统计」等字被裁掉。
+        // 导航栏高度固定：字号放大时标签最多放大到 1.15 倍，避免「AI 助手」被裁掉。
         child: MediaQuery.withClampedTextScaling(
           maxScaleFactor: 1.15,
           child: SizedBox(
@@ -2248,31 +2315,33 @@ class _HomeBottomBar extends StatelessWidget {
               crossAxisAlignment: CrossAxisAlignment.end,
               children: [
                 _NavItem(
-                  icon: Icons.home_rounded,
-                  label: '首页',
-                  active: true,
-                  onTap: () {},
+                  key: const ValueKey('nav-bills'),
+                  icon: Icons.receipt_long_outlined,
+                  label: '账单',
+                  active: tab == HomeTab.bills,
+                  onTap: () => onSelect(HomeTab.bills),
                 ),
                 _NavItem(
-                  key: const ValueKey('nav-stats'),
-                  icon: Icons.pie_chart_outline_rounded,
-                  label: '统计',
-                  active: false,
-                  onTap: onStats,
+                  key: const ValueKey('nav-time'),
+                  icon: Icons.auto_stories_outlined,
+                  label: '时光',
+                  active: tab == HomeTab.time,
+                  onTap: () => onSelect(HomeTab.time),
                 ),
                 _NavFab(onTap: onAdd),
                 _NavItem(
                   key: const ValueKey('nav-assistant'),
                   icon: Icons.chat_bubble_outline_rounded,
                   label: 'AI 助手',
-                  active: false,
-                  onTap: onAssistant,
+                  active: tab == HomeTab.assistant,
+                  onTap: () => onSelect(HomeTab.assistant),
                 ),
                 _NavItem(
+                  key: const ValueKey('nav-me'),
                   icon: Icons.person_outline_rounded,
                   label: '我的',
-                  active: false,
-                  onTap: onMe,
+                  active: tab == HomeTab.me,
+                  onTap: () => onSelect(HomeTab.me),
                 ),
               ],
             ),
@@ -2301,26 +2370,37 @@ class _NavItem extends StatelessWidget {
   Widget build(BuildContext context) {
     final c = context.colors;
     final color = active ? c.pInk : c.text2;
-    return InkResponse(
-      onTap: onTap,
-      radius: 32,
-      child: SizedBox(
-        width: 60,
-        height: 56,
-        child: Column(
-          mainAxisAlignment: MainAxisAlignment.center,
-          children: [
-            Icon(icon, size: 22, color: color),
-            const SizedBox(height: 3),
-            Text(
-              label,
-              style: TextStyle(
-                fontSize: 10,
-                fontWeight: FontWeight.w800,
-                color: color,
+    return Semantics(
+      selected: active,
+      button: true,
+      child: InkResponse(
+        onTap: onTap,
+        radius: 32,
+        child: SizedBox(
+          width: 60,
+          height: 56,
+          child: Column(
+            mainAxisAlignment: MainAxisAlignment.center,
+            children: [
+              Container(
+                width: 46, height: 30,
+                decoration: BoxDecoration(
+                  color: active ? c.pTint2 : null,
+                  borderRadius: BorderRadius.circular(16),
+                ),
+                child: Icon(icon, size: 22, color: color),
               ),
-            ),
-          ],
+              const SizedBox(height: 3),
+              Text(
+                label,
+                style: TextStyle(
+                  fontSize: 10,
+                  fontWeight: FontWeight.w800,
+                  color: color,
+                ),
+              ),
+            ],
+          ),
         ),
       ),
     );
@@ -2408,89 +2488,6 @@ class _NavFabState extends State<_NavFab> {
   }
 }
 
-class _SyncDot extends ConsumerWidget {
-  const _SyncDot();
-
-  @override
-  Widget build(BuildContext context, WidgetRef ref) {
-    final c = context.colors;
-    if (ref.watch(p2pLedgerServiceProvider) != null) {
-      final backend = ref.watch(syncBackendProvider);
-      return ListenableBuilder(
-        listenable: backend,
-        builder: (context, _) {
-          final SyncStatus(:phase, :pendingCount) = backend.status;
-          return _dot(
-            context,
-            color: syncPhaseColor(c, phase),
-            label:
-                '设备直连：${syncPhaseLabel(phase)}'
-                '${pendingCount > 0 ? ' · 还有 $pendingCount 条没同步' : ''}',
-            route: AppRoutes.ledgerSyncMode,
-          );
-        },
-      );
-    }
-    final service = ref.watch(syncServiceProvider);
-    return ListenableBuilder(
-      listenable: service,
-      builder: (context, _) => _dot(
-        context,
-        color: switch (service.state) {
-          SyncState.idle => c.success,
-          SyncState.syncing => c.primary,
-          SyncState.offline => c.text2,
-          SyncState.error || SyncState.unauthorized => c.danger,
-          SyncState.notLoggedIn => c.text2.withValues(alpha: 0.35),
-        },
-        label:
-            '服务器同步：${service.stateLabel}'
-            '${service.pendingCount > 0 ? ' · 待推送 ${service.pendingCount} 条' : ''}',
-        route: AppRoutes.ledgerSyncMode,
-      ),
-    );
-  }
-
-  Widget _dot(
-    BuildContext context, {
-    required Color color,
-    required String label,
-    required String route,
-  }) => Tooltip(
-    message: label,
-    child: Semantics(
-      label: label,
-      button: true,
-      child: GestureDetector(
-        key: const ValueKey('home-sync-dot'),
-        behavior: HitTestBehavior.opaque,
-        onTap: () => context.push(route),
-        child: SizedBox(
-          width: 32,
-          height: 32,
-          child: Center(
-            child: Container(
-              width: 9,
-              height: 9,
-              decoration: BoxDecoration(
-                color: color,
-                shape: BoxShape.circle,
-                boxShadow: [
-                  BoxShadow(
-                    color: color.withValues(alpha: 0.35),
-                    blurRadius: 4,
-                    spreadRadius: 1,
-                  ),
-                ],
-              ),
-            ),
-          ),
-        ),
-      ),
-    ),
-  );
-}
-
 class _MonthArrow extends StatelessWidget {
   const _MonthArrow({
     super.key,
@@ -2537,4 +2534,19 @@ class _MonthArrow extends StatelessWidget {
       ),
     );
   }
+}
+
+/// 截屏记账想用却用不了的几种情况。
+enum _CaptureTrouble {
+  /// 系统里的无障碍被关掉了。
+  off,
+
+  /// 无障碍开着，服务却没在运行。
+  stalled,
+
+  /// 无障碍开好了，应用里的「启用截屏记账」还没动过。
+  oneStepLeft,
+
+  /// 换包名前的旧版橙团，它的无障碍还开着。
+  otherEdition,
 }

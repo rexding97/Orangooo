@@ -8,7 +8,8 @@
 | --- | --- | --- |
 | 至少一张有文字 | 手机处理文字并请求模型，不上传图片做 OCR | 同样只提交文字 |
 | 整批无文字或设备不支持 | 上传压缩图片到服务器 OCR，服务器需配置识别组件 | 提示失败，不上传图片 |
-| 认字过程中抛出识别错误 | 停止任务，提示重试，不上传图片 | 同左 |
+| 部分图片认字出错，其余有文字 | 出错的重试一次（打不开的不重试）后跳过，只提交其余图片的文字，提示跳过了哪几张和原因 | 同左 |
+| 有图片认字出错，其余都没有文字 | 停止任务，提示原因和重试，不上传图片 | 同左 |
 
 手机将识别文字与账本上下文脱敏后构造提示词，校验模型回复并生成待核对草稿。图片不会发给语言模型。保存后的附件同步和网盘备份是独立流程，见[隐私说明](privacy.md)。
 
@@ -47,7 +48,7 @@ m49 起，提示词、上下文拼装、脱敏和结果检查都在 App 的 `app
 |---|---|---|
 | `app.get`、`settings.update`、`app.run`、`page.open` | 看状态、改设置、立即执行、打开页面 | `assistant_app.dart`、`assistant_pages.dart`、`agent_app_actions.dart` |
 | `bill.get`、`refund.update`、`refund.delete`、`bill.images` | 看一笔、改退款、调整图片 | `agent_bill_actions.dart` |
-| `config.update` | 分类、标签、账户、预算、周期、存钱目标、物品、隐私词 | `agent_config_actions.dart`、`agent_config_more.dart` |
+| `config.update` | 分类、标签、账户、预算、周期、存钱目标、物品、隐私词、时光记录；账单的不计入收支、主从关联、合并、从回收站放回（`bill.exclude`、`bill.link`、`bill.unlink`、`bill.merge`、`bill.restore`，写法和回收站里有哪些账单在 `config.get` 的 `bills` 里） | `agent_config_actions.dart`、`agent_config_more.dart`、`agent_config_bills.dart` |
 | `app.run` 里的 `theme.*`、`home.update`、`bubble.update`、`app.icon`、`look.reset` | 配颜色、改首页、悬浮团子、桌面图标、恢复原样，写法在 `app.get` 的 `look` 里 | `agent_look_actions.dart` |
 | `app.run` 里的 `icon.draw` | 给分类画图标，写法在 `app.get` 的 `icons` 里 | `agent_icon_actions.dart` |
 | `app.run` 里的 `pending.*` | 改、合并、记下或去掉「待核对」的账，写法在 `app.get` 的 `pending` 里；有待核对的时候，用户消息里会带上一共几笔 | `agent_pending_actions.dart` |

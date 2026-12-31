@@ -14,6 +14,8 @@ import '../../features/home/home_page.dart';
 import '../../features/items/item_detail_page.dart';
 import '../../features/items/item_edit_page.dart';
 import '../../features/items/items_page.dart';
+import '../../features/period/period_page.dart';
+import '../../features/trash/trash_page.dart';
 import '../../features/recurring/recurring_management_page.dart';
 import '../../features/reimbursement/reimbursement_page.dart';
 import '../../features/savings/savings_page.dart';
@@ -80,6 +82,8 @@ abstract final class AppRoutes {
   static const account = '/settings/account';
   static const accountSecurity = '/settings/account/security';
   static const settingsScreenshotCapture = '/settings/screenshot-capture';
+  static const settingsPeriod = '/settings/period';
+  static const settingsTrash = '/settings/trash';
   static const settingsAi = '/settings/ai';
   static const settingsAiChannel = '/settings/ai-channel';
   static const settingsBackup = '/settings/backup';
@@ -134,7 +138,9 @@ final appRouterProvider = Provider<GoRouter>((ref) {
     routes: [
       GoRoute(
         path: AppRoutes.home,
-        builder: (context, state) => const HomePage(),
+        builder: (context, state) => HomePage(
+          tab: HomeTab.fromName(state.uri.queryParameters['tab']),
+        ),
       ),
       GoRoute(
         path: AppRoutes.search,
@@ -347,6 +353,14 @@ final appRouterProvider = Provider<GoRouter>((ref) {
       GoRoute(
         path: AppRoutes.settingsScreenshotCapture,
         builder: (context, state) => const ScreenshotCaptureSettingsPage(),
+      ),
+      GoRoute(
+        path: AppRoutes.settingsPeriod,
+        builder: (context, state) => const PeriodPage(),
+      ),
+      GoRoute(
+        path: AppRoutes.settingsTrash,
+        builder: (context, state) => const TrashPage(),
       ),
       GoRoute(
         path: AppRoutes.settingsCategories,

@@ -42,6 +42,7 @@ class OcrEngine(
     // 模型的输入输出反复用同几块内存。每行字都新开的话，一张图要申请上百 MB，全等系统回收，
     // 内存大的手机会攒到几百 MB。
     private var source = IntArray(0)
+    private val scaler = OcrScaler()
     private var pixels = FloatArray(0)
     private var prob = FloatArray(0)
     private var stack = IntArray(0)
@@ -106,7 +107,7 @@ class OcrEngine(
     private fun detect(image: OcrPixels, top: Int, height: Int, scale: Float): List<OcrBox> {
         val w = max(32, (image.width * scale / 32).roundToInt() * 32)
         val h = max(32, (height * scale / 32).roundToInt() * 32)
-        resize(read(image, 0, top, image.width, height), image.width, height, w, h, blank(3 * w * h), w)
+        scaler.resize(image, 0, top, image.width, height, w, h, blank(3 * w * h), w)
         if (prob.size < w * h) {
             prob = FloatArray(w * h)
             stack = IntArray(w * h)
@@ -129,7 +130,7 @@ class OcrEngine(
         val textWidth = ceil(h * box.width.toFloat() / box.height).toInt().coerceIn(1, REC_MAX_WIDTH)
         // 宽度取 8 的倍数，模型每 8 个像素给出一个字的位置。
         val w = (max(textWidth, REC_MIN_WIDTH) + 7) / 8 * 8
-        resize(read(image, box.left, box.top, box.width, box.height), box.width, box.height, textWidth, h, blank(3 * w * h), w)
+        scaler.resize(image, box.left, box.top, box.width, box.height, textWidth, h, blank(3 * w * h), w)
         val steps = w / 8
         val out = run(recSession, w, h, longArrayOf(1, steps.toLong(), chars.size.toLong()))
         val (text, score) = decode(out, steps, chars.size)
@@ -173,39 +174,6 @@ class OcrEngine(
         private const val BOX_THRESHOLD = 0.5f
         private const val UNCLIP = 1.6f
 
-        /** 双线性缩放到 [dw]×[dh]，按 BGR、-1 到 1 写进模型输入；每行总宽 [stride]，右边留空。 */
-        internal fun resize(src: IntArray, sw: Int, sh: Int, dw: Int, dh: Int, a: FloatArray, stride: Int) {
-            val x0 = IntArray(dw)
-            val x1 = IntArray(dw)
-            val fx = FloatArray(dw)
-            for (x in 0 until dw) {
-                val v = ((x + 0.5f) * sw / dw - 0.5f).coerceIn(0f, sw - 1f)
-                x0[x] = v.toInt()
-                x1[x] = min(x0[x] + 1, sw - 1)
-                fx[x] = v - x0[x]
-            }
-            val plane = stride * dh
-            for (y in 0 until dh) {
-                val v = ((y + 0.5f) * sh / dh - 0.5f).coerceIn(0f, sh - 1f)
-                val top = v.toInt() * sw
-                val bottom = min(v.toInt() + 1, sh - 1) * sw
-                val fy = v - v.toInt()
-                for (x in 0 until dw) {
-                    val c00 = src[top + x0[x]]
-                    val c01 = src[top + x1[x]]
-                    val c10 = src[bottom + x0[x]]
-                    val c11 = src[bottom + x1[x]]
-                    val f = fx[x]
-                    for (c in 0 until 3) {
-                        val s = c * 8
-                        val t = (c00 shr s and 255) * (1 - f) + (c01 shr s and 255) * f
-                        val b = (c10 shr s and 255) * (1 - f) + (c11 shr s and 255) * f
-                        a[c * plane + y * stride + x] = (t * (1 - fy) + b * fy) / 127.5f - 1f
-                    }
-                }
-            }
-        }
-
         /** 把「这里有字」的概率图变成一个个框（左、上、右、下）；看过的点会在 [prob] 里清零。 */
         internal fun textBoxes(prob: FloatArray, w: Int, h: Int, stack: IntArray): List<FloatArray> {
             val out = mutableListOf<FloatArray>()
@@ -245,6 +213,69 @@ class OcrEngine(
                 out += floatArrayOf(l - d, t - d, r + 1 + d, b + 1 + d)
             }
             return out
+        }
+    }
+}
+
+/**
+ * 双线性缩放，按 BGR、-1 到 1 写进模型输入。
+ *
+ * 一次只读用得上的两行：整块读出来的话，6000 像素宽的照片一次要一百多 MB，超过手机给一个应用的上限。
+ */
+internal class OcrScaler {
+    private var upper = IntArray(0)
+    private var lower = IntArray(0)
+
+    /** 把 [image] 里从 ([left], [top]) 开始的 [sw]×[sh] 缩放到 [dw]×[dh]；每行总宽 [stride]，右边留空。 */
+    fun resize(image: OcrPixels, left: Int, top: Int, sw: Int, sh: Int, dw: Int, dh: Int, a: FloatArray, stride: Int) {
+        if (upper.size < sw) {
+            upper = IntArray(sw)
+            lower = IntArray(sw)
+        }
+        val x0 = IntArray(dw)
+        val x1 = IntArray(dw)
+        val fx = FloatArray(dw)
+        for (x in 0 until dw) {
+            val v = ((x + 0.5f) * sw / dw - 0.5f).coerceIn(0f, sw - 1f)
+            x0[x] = v.toInt()
+            x1[x] = min(x0[x] + 1, sw - 1)
+            fx[x] = v - x0[x]
+        }
+        val plane = stride * dh
+        var upperAt = -1
+        var lowerAt = -1
+        for (y in 0 until dh) {
+            val v = ((y + 0.5f) * sh / dh - 0.5f).coerceIn(0f, sh - 1f)
+            val y0 = v.toInt()
+            val y1 = min(y0 + 1, sh - 1)
+            val fy = v - y0
+            if (y0 != upperAt) {
+                if (y0 == lowerAt) {
+                    // 放大时上一次的下面一行就是这次的上面一行。
+                    upper = lower.also { lower = upper }
+                    lowerAt = -1
+                } else {
+                    image.read(left, top + y0, sw, 1, upper)
+                }
+                upperAt = y0
+            }
+            if (y1 != lowerAt) {
+                image.read(left, top + y1, sw, 1, lower)
+                lowerAt = y1
+            }
+            for (x in 0 until dw) {
+                val c00 = upper[x0[x]]
+                val c01 = upper[x1[x]]
+                val c10 = lower[x0[x]]
+                val c11 = lower[x1[x]]
+                val f = fx[x]
+                for (c in 0 until 3) {
+                    val s = c * 8
+                    val t = (c00 shr s and 255) * (1 - f) + (c01 shr s and 255) * f
+                    val b = (c10 shr s and 255) * (1 - f) + (c11 shr s and 255) * f
+                    a[c * plane + y * stride + x] = (t * (1 - fy) + b * fy) / 127.5f - 1f
+                }
+            }
         }
     }
 }

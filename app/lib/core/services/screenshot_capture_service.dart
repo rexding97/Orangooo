@@ -65,6 +65,17 @@ class ScreenshotCaptureService {
     }
   }
 
+  /// 无障碍在系统里开没开、服务是不是真的在运行、有没有开错成旧版、是不是被系统限制着。
+  Future<AccessibilityState> getAccessibilityState() async {
+    final raw = await _quiet<Map<Object?, Object?>>('getAccessibilityState');
+    // 老的原生层没有这个方法：只知道开没开，当它在运行。
+    if (raw == null) {
+      final on = await isAccessibilityEnabled();
+      return AccessibilityState(enabled: on, connected: on);
+    }
+    return AccessibilityState.fromMap(raw);
+  }
+
   Future<void> openAccessibilitySettings() async {
     try {
       await _channel.invokeMethod<void>('openAccessibilitySettings');
@@ -72,6 +83,17 @@ class ScreenshotCaptureService {
       // 非 Android 或测试环境：忽略。
     } on PlatformException {
       // 系统设置打不开时由页面提示用户手动前往。
+    }
+  }
+
+  /// 打开系统的「显示在其他应用上层」页；打不开返回 false。
+  Future<bool> openOverlaySettings() async {
+    try {
+      return await _channel.invokeMethod<bool>('openOverlaySettings') ?? false;
+    } on MissingPluginException {
+      return false;
+    } on PlatformException {
+      return false;
     }
   }
 
@@ -296,6 +318,38 @@ class ScreenshotCaptureService {
     }
   }
 
+  /// 截屏记账的运行记录：什么时候弹出、收起、为什么没弹。只有包名、窗口、时间和原因，不含屏幕文字。
+  Future<String> getCaptureLog() async {
+    try {
+      return await _channel.invokeMethod<String>('getCaptureLog') ?? '';
+    } on MissingPluginException {
+      return '';
+    } on PlatformException {
+      return '';
+    }
+  }
+
+  /// 把运行记录存成文件，打开系统的分享界面；发给谁由用户选。
+  Future<bool> shareCaptureLog() async {
+    try {
+      return await _channel.invokeMethod<bool>('shareCaptureLog') ?? false;
+    } on MissingPluginException {
+      return false;
+    } on PlatformException {
+      return false;
+    }
+  }
+
+  Future<void> clearCaptureLog() async {
+    try {
+      await _channel.invokeMethod<void>('clearCaptureLog');
+    } on MissingPluginException {
+      return;
+    } on PlatformException {
+      return;
+    }
+  }
+
   /// 读取并清空原生侧提交的截屏（没有则返回空列表）。每次点对勾、每次分享是一组。
   Future<List<List<String>>> consumePendingCapture() async {
     try {
@@ -360,6 +414,56 @@ class ScreenshotCaptureService {
     });
     return _signals.stream;
   }
+}
+
+/// 这个 App 的无障碍服务在系统名单里叫什么，和 strings.xml 里的 accessibility_service_label 一致。
+/// 换包名前的旧版叫「橙团记账 · 截屏记账」，不带「新版」。
+const captureServiceName = '橙团记账（新版）· 截屏记账';
+
+/// 无障碍现在的情况。系统设置里开着不等于在运行：后台被清掉、刚升级完，都可能开着却没连上。
+class AccessibilityState {
+  const AccessibilityState({
+    this.enabled = false,
+    this.connected = false,
+    this.otherEdition = false,
+    this.restricted,
+    this.chosen = true,
+    this.maker = '',
+  });
+
+  factory AccessibilityState.fromMap(Map<Object?, Object?> m) => AccessibilityState(
+    enabled: m['enabled'] == true,
+    connected: m['connected'] == true,
+    otherEdition: m['other'] == true,
+    restricted: m['restricted'] as bool?,
+    // 老的原生层不报这一项：当作动过，不多提醒。
+    chosen: m['chosen'] != false,
+    maker: '${m['maker'] ?? ''}',
+  );
+
+  /// 系统设置里开着。
+  final bool enabled;
+
+  /// 服务真的在运行。
+  final bool connected;
+
+  /// 系统里开着的是另一个橙团（换包名前的旧版），两个名字一样。
+  final bool otherEdition;
+
+  /// 系统把这个安装包当成侧载应用限制着，要先放行才开得了；查不出来是 null。
+  final bool? restricted;
+
+  /// 应用里的「启用截屏记账」动过没有。换安装包以后是全新的，只在系统里开了无障碍还不够。
+  final bool chosen;
+
+  /// 手机厂商，小写；各家解除限制的叫法不一样。
+  final String maker;
+
+  /// 能用：开着，也连上了。
+  bool get working => enabled && connected;
+
+  /// 开着却没在运行。
+  bool get stalled => enabled && !connected;
 }
 
 /// 「系统截图后问我」的开关和相册权限。

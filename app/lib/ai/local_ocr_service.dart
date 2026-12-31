@@ -33,6 +33,16 @@ class LocalOcrService {
     }
   }
 
+  /// 图坏了或格式不认识，再试也一样。
+  static const unreadable = 'ocr_unreadable';
+
+  /// 出错原因（[PlatformException.code]）说给用户听，接在「第 n 张」后面。
+  static String reason(String code) => switch (code) {
+    'ocr_memory' => '图太大，手机内存不够',
+    unreadable => '打不开',
+    _ => '认字出错了',
+  };
+
   static List<OcrRow> parseRows(List<Object?>? raw) => [
     for (final r in raw ?? const [])
       if (r case {

@@ -258,6 +258,7 @@ String _briefLine(AiDraftState d, DateTime now) {
 String _briefHint(BillReview review, AiJob job, List<ReviewEntry> all, bool readOnly) {
   if (readOnly) return '这本账现在不能记账';
   if (all.any((e) => e.isRefund)) return '里面有退款，点开看看退到哪笔';
+  if (job.unreadNotice case final n when n.isNotEmpty) return '$n，点开看看';
   if (job.zeroAmountDrafts > 0) return '有 ${job.zeroAmountDrafts} 笔没认出金额，点开看看';
   if (job.unassigned?.isNotEmpty ?? false) return '有截图没对上账单，点开看看';
   for (final e in all) {

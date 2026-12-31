@@ -61,6 +61,7 @@ class _MonthlyBills extends Fake implements BillRepository {
           reimburseNote: '',
           originalAmount: 0,
           discountAmount: 0,
+          excluded: false,
         ),
         category: null,
         member: null,

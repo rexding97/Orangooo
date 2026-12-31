@@ -171,6 +171,8 @@ const _byFile = {
 
 /// 最后一步要人来做：助手打开页面，说清点哪里。值是页面名和原因。
 const _byHuman = {
+  'shareCaptureLog': ('截屏记账', '发给谁要人选'),
+  'clearCaptureLog': ('截屏记账', '查团子为什么没弹用的运行记录，留不留由人定'),
   'install': ('版本更新', '装不装由系统问用户'),
   'addAttachments': ('账单', '图片要人选'),
   'setImages': ('首页', '图片要人选，从「待核对」里点开那一笔'),

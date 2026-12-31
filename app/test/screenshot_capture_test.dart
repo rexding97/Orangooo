@@ -93,6 +93,15 @@ class _FakeScreenshotCaptureService extends ScreenshotCaptureService {
   @override
   Future<Map<String, dynamic>> getCaptureDiagnostics() async => diagnostics;
 
+  int logShares = 0;
+  bool logCleared = false;
+  @override
+  Future<String> getCaptureLog() async => '没弹：刚收起';
+  @override
+  Future<bool> shareCaptureLog() async => ++logShares > 0;
+  @override
+  Future<void> clearCaptureLog() async => logCleared = true;
+
   @override
   Future<List<Map<String, dynamic>>> getTriggerRules() async =>
       List<Map<String, dynamic>>.of(rules);
@@ -643,6 +652,24 @@ void main() {
       await tester.pumpAndSettle();
       expect(find.text('已连接'), findsOneWidget);
       expect(find.textContaining('还没收到支持应用的页面事件'), findsOneWidget);
+      expect(find.text('还没弹出过'), findsOneWidget);
+
+      String? copied;
+      tester.binding.defaultBinaryMessenger.setMockMethodCallHandler(SystemChannels.platform, (call) async {
+        if (call.method == 'Clipboard.setData') copied = (call.arguments as Map)['text'] as String;
+        return null;
+      });
+      addTearDown(() => tester.binding.defaultBinaryMessenger.setMockMethodCallHandler(SystemChannels.platform, null));
+      for (final key in ['share', 'copy', 'clear']) {
+        final button = find.byKey(ValueKey('screenshot-log-$key'));
+        await tester.ensureVisible(button);
+        await tester.pumpAndSettle();
+        await tester.tap(button);
+        await tester.pumpAndSettle();
+      }
+      expect(fake.logShares, 1);
+      expect(copied, '没弹：刚收起');
+      expect(fake.logCleared, isTrue);
     });
 
     testWidgets('非 Android 平台显示仅支持 Android 的说明', (tester) async {

@@ -743,6 +743,26 @@ class _ScreenshotCaptureSettingsPageState
     ];
   }
 
+  Future<void> _copyLog() async {
+    final text = await ref.read(screenshotCaptureServiceProvider).getCaptureLog();
+    if (text.isEmpty) {
+      if (mounted) showAppSnack(context, '没读到记录，请重试');
+      return;
+    }
+    await Clipboard.setData(ClipboardData(text: text));
+    if (mounted) showAppSnack(context, '运行记录已复制');
+  }
+
+  Future<void> _shareLog() async {
+    final ok = await ref.read(screenshotCaptureServiceProvider).shareCaptureLog();
+    if (!ok && mounted) showAppSnack(context, '打不开分享，可以点「复制」');
+  }
+
+  Future<void> _clearLog() async {
+    await ref.read(screenshotCaptureServiceProvider).clearCaptureLog();
+    if (mounted) showAppSnack(context, '运行记录已清空');
+  }
+
   Widget _diagnosticsCard(AppColors c) {
     final connected = _diag['serviceConnected'] == true;
     final eventCount = (_diag['eventCount'] as num?)?.toInt() ?? 0;
@@ -883,13 +903,33 @@ class _ScreenshotCaptureSettingsPageState
           ],
           const SizedBox(height: 6),
           Text(
-            '诊断只显示包名、事件次数、文字长度、命中关键词和 OCR 耗时，不记录屏幕内容。',
+            '团子不弹时：先去要记账的页面停几秒，再回来点「发送运行记录」。'
+            '里面有手机型号、相关设置、应用包名、窗口、时间和原因，没有屏幕上的文字；只存在本机，你发送才会出去。',
             style: TextStyle(
               fontSize: 9.5,
               fontWeight: FontWeight.w600,
               color: c.text2,
               height: 1.45,
             ),
+          ),
+          Wrap(
+            spacing: 4,
+            children: [
+              for (final (key, label, onTap) in [
+                ('share', '发送运行记录', _shareLog),
+                ('copy', '复制', _copyLog),
+                ('clear', '清空', _clearLog),
+              ])
+                TextButton(
+                  key: ValueKey('screenshot-log-$key'),
+                  onPressed: onTap,
+                  style: TextButton.styleFrom(
+                    minimumSize: const Size(0, 36),
+                    padding: const EdgeInsets.symmetric(horizontal: 8),
+                  ),
+                  child: Text(label, style: const TextStyle(fontSize: 11, fontWeight: FontWeight.w800)),
+                ),
+            ],
           ),
         ],
       ),

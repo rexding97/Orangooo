@@ -307,6 +307,38 @@ class ScreenshotCaptureService {
     }
   }
 
+  /// 截屏记账的运行记录：什么时候弹出、收起、为什么没弹。只有包名、窗口、时间和原因，不含屏幕文字。
+  Future<String> getCaptureLog() async {
+    try {
+      return await _channel.invokeMethod<String>('getCaptureLog') ?? '';
+    } on MissingPluginException {
+      return '';
+    } on PlatformException {
+      return '';
+    }
+  }
+
+  /// 把运行记录存成文件，打开系统的分享界面；发给谁由用户选。
+  Future<bool> shareCaptureLog() async {
+    try {
+      return await _channel.invokeMethod<bool>('shareCaptureLog') ?? false;
+    } on MissingPluginException {
+      return false;
+    } on PlatformException {
+      return false;
+    }
+  }
+
+  Future<void> clearCaptureLog() async {
+    try {
+      await _channel.invokeMethod<void>('clearCaptureLog');
+    } on MissingPluginException {
+      return;
+    } on PlatformException {
+      return;
+    }
+  }
+
   /// 读取并清空原生侧提交的截屏（没有则返回空列表）。每次点对勾、每次分享是一组。
   Future<List<List<String>>> consumePendingCapture() async {
     try {

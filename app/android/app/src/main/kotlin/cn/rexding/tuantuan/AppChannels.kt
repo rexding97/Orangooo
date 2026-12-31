@@ -121,6 +121,12 @@ class AppChannels(private val app: Application, messenger: BinaryMessenger) {
                 }
                 "getCaptureDiagnostics" ->
                     result.success(AutoBillAccessibilityService.diagnosticsSnapshot(app))
+                "getCaptureLog" -> result.success(CaptureLog.text(app))
+                "shareCaptureLog" -> result.success(CaptureLog.share(app))
+                "clearCaptureLog" -> {
+                    CaptureLog.clear(app)
+                    result.success(null)
+                }
                 "getTriggerRules" ->
                     result.success(AutoBillAccessibilityService.getTriggerRulesForUi(app))
                 "removeTriggerRule" -> {

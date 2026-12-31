@@ -245,6 +245,7 @@ class _AiImportPageState extends ConsumerState<AiImportPage> {
             },
             duplicates: d.duplicates,
             unreadDrafts: job.zeroAmountDrafts,
+            unreadImages: job.unreadNotice,
             // 有几笔已经先存下了就不能整批重来，会记重。
             canSplit: job.mode == AiImportMode.auto && _paths.length > 1 && job.savedBillIds.isEmpty,
             canKeep: true,
@@ -730,6 +731,16 @@ class _AiImportPageState extends ConsumerState<AiImportPage> {
             textAlign: TextAlign.center,
             style: TextStyle(fontSize: 14, fontWeight: FontWeight.w700, color: c.text2),
           ),
+          if (_job?.unreadNotice case final n? when n.isNotEmpty)
+            Padding(
+              padding: const EdgeInsets.fromLTRB(32, 8, 32, 0),
+              child: Text(
+                n,
+                key: const ValueKey('ai-unread-images'),
+                textAlign: TextAlign.center,
+                style: TextStyle(fontSize: 12, color: c.text2),
+              ),
+            ),
           const SizedBox(height: 14),
           if (unread == 0)
             if (_keepButton(c, primary: true) case final keep?) ...[

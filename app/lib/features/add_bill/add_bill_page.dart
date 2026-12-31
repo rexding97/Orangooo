@@ -94,6 +94,7 @@ class BillPrefill {
     this.originals = const {},
     this.duplicates = const [],
     this.unreadDrafts = 0,
+    this.unreadImages = '',
     this.canSplit = false,
     this.canKeep = false,
     this.amountReview,
@@ -146,6 +147,9 @@ class BillPrefill {
 
   /// 同一批里认出了账单、但没认出金额的笔数。
   final int unreadDrafts;
+
+  /// 同一批里有图没认成字、跳过了：哪几张、为什么。
+  final String unreadImages;
 
   /// 多张截图被 AI 合成了一笔：提示里给一个「拆成多笔」的改判入口。
   final bool canSplit;
@@ -1995,6 +1999,11 @@ class _AddBillPageState extends ConsumerState<AddBillPage> {
           Padding(
             padding: const EdgeInsets.only(top: 8),
             child: NoticeBox('还有 ${p.unreadDrafts} 笔没认出金额', tone: NoticeTone.warning),
+          ),
+        if (p.unreadImages.isNotEmpty)
+          Padding(
+            padding: const EdgeInsets.only(top: 8),
+            child: NoticeBox(p.unreadImages, key: const ValueKey('add-bill-unread-images'), tone: NoticeTone.warning),
           ),
         if (p.canSplit)
           _textLink(

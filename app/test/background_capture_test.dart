@@ -51,6 +51,24 @@ class _Api implements AiImportApi {
   void close() {}
 }
 
+/// 收本机认好的文字，不收图。
+class _TextApi extends _Api implements AiTextRecognitionApi {
+  final texts = <List<String>>[];
+
+  @override
+  bool get supportsTextRecognition => true;
+
+  @override
+  Future<AiRecognizeResponse> recognizeText({
+    required Map<String, dynamic> context,
+    required List<String> texts,
+    bool Function()? isCancelled,
+  }) {
+    this.texts.add(texts);
+    return answer.future;
+  }
+}
+
 class _Factory implements AiImportApiFactory {
   _Factory(this.api);
   final _Api api;
@@ -90,7 +108,7 @@ void main() {
   String? confirming;
   final answers = <Map<Object?, Object?>>[];
 
-  Future<void> boot({bool consent = true}) async {
+  Future<void> boot({bool consent = true, _Api? using}) async {
     SharedPreferences.setMockInitialValues({if (consent) AiServer.trialAllowedKey: true});
     final prefs = await SharedPreferences.getInstance();
     tmp = await Directory.systemTemp.createTemp('bg_capture');
@@ -103,7 +121,7 @@ void main() {
     groups = null;
     submitted = true;
     opened = null;
-    api = _Api();
+    api = using ?? _Api();
     reports.clear();
     returned.clear();
     confirming = null;
@@ -194,8 +212,8 @@ void main() {
   group('没有界面时', () {
     late BackgroundCapture capture;
 
-    Future<void> run({bool consent = true}) async {
-      await boot(consent: consent);
+    Future<void> run({bool consent = true, _Api? using}) async {
+      await boot(consent: consent, using: using);
       capture = BackgroundCapture(ledger: () => (id: 'one', container: container));
       addTearDown(() async {
         capture.dispose();
@@ -533,6 +551,74 @@ void main() {
       final job = container.read(aiJobsProvider).single;
       expect((job.status, job.errorCode), (AiJobStatus.failed, 'ocr_failed'));
       expect(api.calls, 0);
+    });
+
+    group('几张里有一张认不了', () {
+      /// 每张图认几次、结果是什么：文字，或出错原因。
+      late Map<String, List<String>> script;
+      late List<String> read;
+      late _TextApi texts;
+
+      Future<int> begin(Map<String, List<String>> answers) async {
+        script = answers;
+        read = [];
+        LocalOcrService.debugAvailable = true;
+        const ocr = MethodChannel('cn.rexding.chengtuan/ocr');
+        messenger.setMockMethodCallHandler(ocr, (call) async {
+          final name = '${call.arguments}'.split('/').last;
+          final at = int.parse(RegExp(r'\d+').firstMatch(name)![0]!);
+          final key = script.keys.elementAt(at);
+          read.add(key);
+          final left = script[key]!;
+          final now = left.length > 1 ? left.removeAt(0) : left.single;
+          if (now.startsWith('ocr_')) throw PlatformException(code: now);
+          return [
+            if (now.isNotEmpty) {'text': now, 'box': [0, 0, 10, 10]},
+          ];
+        });
+        addTearDown(() {
+          LocalOcrService.debugAvailable = false;
+          messenger.setMockMethodCallHandler(ocr, null);
+        });
+        await run(using: texts = _TextApi());
+        return container.read(aiJobsProvider.notifier).start([
+          for (final (i, _) in answers.keys.indexed)
+            File('assets/demo/demo_1.png').copySync('${tmp.path}/$i.png').path,
+        ]);
+      }
+
+      AiJob job() => container.read(aiJobsProvider).single;
+
+      test('跳过它，其他照常识别；说清哪张、为什么，不并进别的账单，重启还在', () async {
+        await begin({'a': ['实付 9.90'], 'b': ['ocr_unreadable'], 'c': ['ocr_memory']});
+        await until(() => texts.texts.isNotEmpty);
+        expect(texts.texts.single, ['实付 9.90', '', '']);
+        expect(read, ['a', 'b', 'c', 'c'], reason: '打不开的不再试，内存不够的再试一次');
+        api.answer.complete(_response([
+          {'type': 'expense', 'amount_cents': 990, 'merchant': '橙子水果店', 'image_indexes': [0]},
+        ]));
+        await until(() => job().status == AiJobStatus.ready && job().stored);
+        expect(job().unreadNotice, '第 2 张打不开；第 3 张图太大，手机内存不够，没有识别');
+        expect(job().drafts!.single.imageIndexes, [0]);
+        expect(job().unassigned, [1, 2]);
+        expect(api.calls, 0, reason: '原图不能传出去');
+        expect((await reopen()).single.unreadNotice, '第 2 张打不开；第 3 张图太大，手机内存不够，没有识别');
+        await container.read(syncServiceProvider).init(); // 等它连好再收尾。
+      });
+
+      test('再试一次过了，就当没出过错', () async {
+        await begin({'a': ['实付 9.90'], 'b': ['ocr_memory', '实付 5.00']});
+        await until(() => texts.texts.isNotEmpty);
+        expect(texts.texts.single, ['实付 9.90', '实付 5.00']);
+        expect(job().unreadNotice, isEmpty);
+      });
+
+      test('剩下的图里又都没有字：停下来，不改传原图', () async {
+        await begin({'a': [''], 'b': ['ocr_memory']});
+        await until(() => job().status == AiJobStatus.failed);
+        expect(job().errorMessage, startsWith('第 2 张图太大，手机内存不够，图片没有发出去'));
+        expect((api.calls, texts.texts.length), (0, 0));
+      });
     });
   });
 

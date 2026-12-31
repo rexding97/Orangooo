@@ -43,6 +43,26 @@ class OcrEngineTest {
         paid.zipWithNext { a, b -> assertTrue(kotlin.math.abs(b.top - a.top - bill.height) < 12) }
     }
 
+    @Test
+    fun `五千万像素的图一次只读一行，不会一口气要上百 MB`(): Unit = testEngine().use { engine ->
+        var most = 0
+        val by = 6120 / bill.width + 1
+        val big = object : OcrPixels {
+            override val width = bill.width * by
+            override val height = bill.height * by
+            private val row = IntArray(bill.width)
+            override fun read(x: Int, y: Int, w: Int, h: Int, out: IntArray) {
+                most = maxOf(most, w * h)
+                for (r in 0 until h) {
+                    bill.read(0, (y + r) / by, bill.width, 1, row)
+                    for (i in 0 until w) out[r * w + i] = row[(x + i) / by]
+                }
+            }
+        }
+        assertEquals(1, engine.recognize(big).count { it.text == "实付款 ¥15.85" })
+        assertTrue("$most", most <= big.width)
+    }
+
     /** 1.29 起的 ONNX Runtime 自带联网统计，和「认字不联网」的承诺冲突。 */
     @Test
     fun `认字库不带联网统计`() {

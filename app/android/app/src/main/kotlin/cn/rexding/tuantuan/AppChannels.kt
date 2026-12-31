@@ -222,7 +222,12 @@ class AppChannels(private val app: Application, messenger: BinaryMessenger) {
                             result.success(
                                 rows.map { mapOf("text" to it.text, "box" to listOf(it.left, it.top, it.right, it.bottom)) },
                             )
-                        }.onFailure { e -> result.error("ocr_failed", e.message ?: "OCR 失败", null) }
+                        }.onFailure { e ->
+                            val reason = LocalOcr.reasonOf(e)
+                            val (w, h) = LocalOcr.sizeOf(path)
+                            CaptureLog.add(app, "认图出错：$reason，图 $w×$h，${e.javaClass.simpleName}")
+                            result.error(reason, e.message ?: "OCR 失败", null)
+                        }
                     }
                 }
                 else -> result.notImplemented()

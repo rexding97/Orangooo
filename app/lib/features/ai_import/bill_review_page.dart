@@ -470,6 +470,12 @@ class _BillReviewPageState extends ConsumerState<BillReviewPage> {
                                     tone: NoticeTone.warning,
                                   ),
                                 ),
+                              for (final job in widget.jobs)
+                                if (job.unreadNotice case final n when n.isNotEmpty)
+                                  Padding(
+                                    padding: const EdgeInsets.only(top: 8),
+                                    child: NoticeBox(n, key: ValueKey('ai-unread-images-${job.id}'), tone: NoticeTone.warning),
+                                  ),
                               if (first.isNotEmpty) _sectionTitle(c, '先看这 ${first.length} 笔'),
                               for (final e in first)
                                 Padding(

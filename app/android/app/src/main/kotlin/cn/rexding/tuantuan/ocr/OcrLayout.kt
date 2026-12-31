@@ -3,6 +3,7 @@ package cn.rexding.tuantuan.ocr
 import kotlin.math.abs
 import kotlin.math.max
 import kotlin.math.min
+import kotlin.math.roundToInt
 
 /** 一段文字和它在原图里的位置（像素）。 */
 data class OcrBox(
@@ -15,6 +16,13 @@ data class OcrBox(
 ) {
     val width get() = right - left
     val height get() = bottom - top
+
+    fun scaled(by: Float) = if (by == 1f) this else copy(
+        left = (left * by).roundToInt(),
+        top = (top * by).roundToInt(),
+        right = (right * by).roundToInt(),
+        bottom = (bottom * by).roundToInt(),
+    )
 }
 
 /** 图片像素；不直接依赖 Bitmap，电脑上也能跑同一份代码测准确率。 */
@@ -30,6 +38,19 @@ interface OcrPixels {
 object OcrLayout {
     /** 切段找不到空白时，两段重叠的高度。 */
     const val OVERLAP = 200
+
+    /** 超过这么多像素的先缩小再读：原样读进来，5000 万像素的照片要 200 MB，转正时还要再来一份。 */
+    private const val SHRINK_PIXELS = 24_000_000L
+
+    /** 缩小后短边至少留这么多，是找字时宽度的两倍，小票上的小字不受影响。长截图短边小，不会被缩。 */
+    private const val SHRINK_MIN_SIDE = OcrEngine.DET_WIDTH * 2
+
+    /** 读图时按几分之一缩小，1 是不缩。 */
+    fun shrinkBy(width: Int, height: Int): Int {
+        var n = 1
+        while (width.toLong() * height / (n * n) > SHRINK_PIXELS && min(width, height) / (n * 2) >= SHRINK_MIN_SIDE) n *= 2
+        return n
+    }
 
     /**
      * 长图切成几段，返回每段的起止行。优先切在空白处，不会切断字；

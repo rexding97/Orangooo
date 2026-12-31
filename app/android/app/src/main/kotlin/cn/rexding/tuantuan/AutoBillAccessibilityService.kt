@@ -209,6 +209,11 @@ open class AutoBillAccessibilityService : AccessibilityService() {
         @Volatile private var diagHasMoney = false
         @Volatile private var diagShown = false
         @Volatile private var diagLastError = ""
+
+        /** 团子上次弹出来的时间、一共弹过几次，和最近一次该弹没弹的原因（弹出来就清掉）。 */
+        @Volatile private var diagShownAt = 0L
+        @Volatile private var diagShownCount = 0
+        @Volatile private var diagSkipped = ""
         @Volatile private var diagOcrCount = 0
         @Volatile private var diagOcrLastDelayMs = 0L
         @Volatile private var diagOcrLastShotMs = 0L
@@ -297,6 +302,9 @@ open class AutoBillAccessibilityService : AccessibilityService() {
                 "shown" to diagShown,
                 "overlayShowing" to (instance?.overlayView != null),
                 "lastError" to diagLastError,
+                "shownAt" to diagShownAt,
+                "shownCount" to diagShownCount,
+                "skipped" to diagSkipped,
                 "ocrCount" to diagOcrCount,
                 "ocrLastDelayMs" to diagOcrLastDelayMs,
                 "ocrLastShotMs" to diagOcrLastShotMs,
@@ -796,6 +804,24 @@ open class AutoBillAccessibilityService : AccessibilityService() {
         null
     }
 
+    /** [pkg] 还在前面：悬浮窗、小窗拿走焦点不算切走，见 [FrontApp]。 */
+    private fun stillFront(pkg: String, active: String? = activePackage()): Boolean = FrontApp.stays(pkg, active, packageName) {
+        val screen = resources.displayMetrics
+        try {
+            windows.filterNot { Build.VERSION.SDK_INT >= Build.VERSION_CODES.O && it.isInPictureInPictureMode }.map {
+                val at = android.graphics.Rect().also(it::getBoundsInScreen)
+                ScreenWindow(
+                    it.root?.packageName?.toString(),
+                    app = it.type == android.view.accessibility.AccessibilityWindowInfo.TYPE_APPLICATION,
+                    active = it.isActive,
+                    small = at.width() < screen.widthPixels * 0.9f || at.height() < screen.heightPixels * 0.7f,
+                )
+            }
+        } catch (_: Exception) {
+            emptyList()
+        }
+    }
+
     private fun watched(pkg: String) = pkg in SUPPORTED_PACKAGES || PageRules.watches(this, pkg)
 
     /** 团子显示着的时候，隔一会儿看看是不是已经离开了那个应用，离开了就收起来。 */
@@ -806,7 +832,7 @@ open class AutoBillAccessibilityService : AccessibilityService() {
             val always = pkg != null && isAlwaysShow(this@AutoBillAccessibilityService) && pkg in SUPPORTED_PACKAGES
             // 空的是正在切换；下拉通知栏不算离开；自己的界面由 onAppVisibleChanged 管。
             val stays = offered || curtainFrom != 0L || pkg == null || pkg == SYSTEM_UI || pkg == packageName ||
-                pkg == (question?.pkg ?: shownPkg) || (always && question == null)
+                stillFront(question?.pkg ?: shownPkg, pkg) || (always && question == null)
             if (stays) {
                 mainHandler.postDelayed(this, LEAVE_CHECK_MS)
                 return
@@ -877,9 +903,17 @@ open class AutoBillAccessibilityService : AccessibilityService() {
             diagTextLength = 0
             diagMatchedKeyword = "（始终显示）"
             diagHasMoney = false
-            if (suppressUntilPageChange || holding) return
+            if (holding) return
+            if (suppressUntilPageChange) {
+                diagSkipped = "刚收起，换个页面再弹"
+                return
+            }
             // 已经切走的应用还会发来几条消息，别又弹出来。
-            if (activePackage()?.let { it != pkg } == true) return
+            val active = activePackage()
+            if (!stillFront(pkg, active)) {
+                diagSkipped = "前面是别的窗口（$active）"
+                return
+            }
             diagShown = true
             shownPage = null
             shownPkg = pkg
@@ -1051,12 +1085,7 @@ open class AutoBillAccessibilityService : AccessibilityService() {
             // 悬浮条已弹出就不再兜底 OCR，避免重复截屏识别；结果上写着金额和店名，也别认成账单。
             if (!isCaptureEnabled(this) || holding || job?.expanded == true || ocrInFlight) return@Runnable
             if (!isOcrOnly(this)) {
-                val activePkg = try {
-                    rootInActiveWindow?.packageName?.toString()
-                } catch (_: Exception) {
-                    null
-                }
-                if (activePkg != null && activePkg != pkg) return@Runnable
+                if (!stillFront(pkg)) return@Runnable
             }
             requestOcr(pkg, activity, baseText, evalStartedAt)
         }
@@ -1135,12 +1164,7 @@ open class AutoBillAccessibilityService : AccessibilityService() {
         if (instance !== this) return
         ocrInFlight = false
         if (!isOcrOnly(this)) {
-            val activePkg = try {
-                rootInActiveWindow?.packageName?.toString()
-            } catch (_: Exception) {
-                null
-            }
-            if (activePkg != null && activePkg != pkg) return
+            if (!stillFront(pkg)) return
         }
         if (currentPageActivity.isNotEmpty() && activity.isNotEmpty() && currentPageActivity != activity) return
         val isFirst = ocrFirstRun
@@ -1386,6 +1410,9 @@ open class AutoBillAccessibilityService : AccessibilityService() {
             mainHandler.removeCallbacks(watchLeaving)
             mainHandler.postDelayed(watchLeaving, LEAVE_CHECK_MS)
             diagLastError = ""
+            diagShownAt = System.currentTimeMillis()
+            diagShownCount++
+            diagSkipped = if (curtainFrom != 0L) "系统正在截图，先藏着" else ""
             view.post {
                 val dm = resources.displayMetrics
                 if (!keepPosition && !overlayDragged) {

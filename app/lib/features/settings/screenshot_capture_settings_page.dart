@@ -754,6 +754,19 @@ class _ScreenshotCaptureSettingsPageState
     final shown = _diag['shown'] == true;
     final overlay = _diag['overlayShowing'] == true;
     final error = _diag['lastError']?.toString() ?? '';
+    final shownAt = (_diag['shownAt'] as num?)?.toInt() ?? 0;
+    final shownCount = (_diag['shownCount'] as num?)?.toInt() ?? 0;
+    final skipped = _diag['skipped']?.toString() ?? '';
+    // 看这一页时团子本来就会收起来，只写「未显示」会让人以为从没弹过。
+    final overlayText = [
+      if (overlay)
+        '当前显示中'
+      else if (shownCount > 0)
+        '上次弹出 ${_clock(shownAt)}（共 $shownCount 次）'
+      else
+        '还没弹出过',
+      if (skipped.isNotEmpty) '最近没弹：$skipped',
+    ].join(' · ');
     final ocrCount = (_diag['ocrCount'] as num?)?.toInt() ?? 0;
     final ocrShot = (_diag['ocrLastShotMs'] as num?)?.toInt() ?? 0;
     final ocrPrep = (_diag['ocrLastPrepMs'] as num?)?.toInt() ?? 0;
@@ -816,7 +829,7 @@ class _ScreenshotCaptureSettingsPageState
             _DiagRow(c: c, label: '页面检测', value: detectText),
           _DiagRow(c: c, label: '页面识别方式', value: _ocrOnly ? '仅本地 OCR（不读页面节点）' : '文字优先 + OCR 兜底（默认）'),
           _DiagRow(c: c, label: '本机 OCR', value: ocrText),
-          _DiagRow(c: c, label: '悬浮按钮', value: overlay ? '当前显示中' : '未显示'),
+          _DiagRow(c: c, label: '悬浮按钮', value: overlayText),
           _DiagRow(
             c: c,
             label: '自动隐藏',

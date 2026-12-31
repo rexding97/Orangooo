@@ -27,16 +27,18 @@ class LogRing(private val max: Int) {
         trim()
     }
 
-    fun add(at: String, text: String, key: String = text) {
+    /** 返回是不是新的一条；并进上一条的算 false。 */
+    fun add(at: String, text: String, key: String = text): Boolean {
         val prev = items.lastOrNull()
         if (prev?.key == key) {
             prev.text = text
             prev.last = at
             prev.times++
-            return
+            return false
         }
         items.addLast(Item(at, key, text, at, 1))
         trim()
+        return true
     }
 
     fun clear() {
@@ -58,23 +60,41 @@ class LogRing(private val max: Int) {
  * 只记应用包名、窗口、时间和原因。屏幕上的文字、金额、店名、教过的页面标题都不能写进来。
  */
 object CaptureLog {
-    private const val MAX = 500
+    private const val MAX = 800
     private const val FILE = "capture_log.txt"
-    private const val SAVE_AFTER_MS = 1_500L
+    private const val SAVE_AFTER_MS = 300L
+
+    /** 只是次数变了的不急着存，页面一直在动时省得不停写文件。 */
+    private const val SAVE_REPEAT_MS = 15_000L
 
     private val ring = LogRing(MAX)
     private val clock = SimpleDateFormat("MM-dd HH:mm:ss.SSS", Locale.US)
     private val worker = Executors.newSingleThreadScheduledExecutor()
     private var file: File? = null
     private var saving = false
+    private var savingLater = false
 
     @Synchronized
     fun add(context: Context, text: String, key: String = text) {
         open(context)
-        ring.add(clock.format(Date()), text.take(400), key)
-        if (saving) return
-        saving = true
-        worker.schedule(::save, SAVE_AFTER_MS, TimeUnit.MILLISECONDS)
+        val fresh = ring.add(clock.format(Date()), text.take(400), key)
+        if (saving || (!fresh && savingLater)) return
+        if (fresh) saving = true else savingLater = true
+        worker.schedule({ save(fresh) }, if (fresh) SAVE_AFTER_MS else SAVE_REPEAT_MS, TimeUnit.MILLISECONDS)
+    }
+
+    /** 马上存：服务要结束了，进程可能跟着没。 */
+    fun flush() = save(null)
+
+    /** 橙团的版本和相关设置，每次连上都记一遍：导出时看到的是现在的，不一定是出问题那会儿的。 */
+    fun setup(context: Context): String {
+        val info = context.packageManager.getPackageInfo(context.packageName, 0)
+        @Suppress("DEPRECATION")
+        val code = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) info.longVersionCode else info.versionCode.toLong()
+        fun yes(v: Boolean) = if (v) "是" else "否"
+        return "橙团 ${info.versionName}（$code），启用 ${yes(AutoBillAccessibilityService.isCaptureEnabled(context))}，" +
+            "始终显示 ${yes(AutoBillAccessibilityService.isAlwaysShow(context))}，仅本地 OCR ${yes(AutoBillAccessibilityService.isOcrOnly(context))}，" +
+            "${AutoBillAccessibilityService.getAutoHideSeconds(context)} 秒收起，系统截图后问 ${yes(AutoBillAccessibilityService.isWatchingShots(context))}"
     }
 
     @Synchronized
@@ -119,11 +139,12 @@ object CaptureLog {
         }
     }
 
-    private fun save() {
-        val (to, lines) = synchronized(this) {
-            saving = false
-            (file ?: return) to ring.lines()
-        }
+    @Synchronized
+    private fun save(fresh: Boolean?) {
+        if (fresh == true) saving = false
+        if (fresh == false) savingLater = false
+        val to = file ?: return
+        val lines = ring.lines()
         try {
             val tmp = File(to.path + ".tmp")
             tmp.writeText(lines.joinToString("\n"))
@@ -133,9 +154,6 @@ object CaptureLog {
     }
 
     private fun head(context: Context): List<String> {
-        val info = context.packageManager.getPackageInfo(context.packageName, 0)
-        @Suppress("DEPRECATION")
-        val code = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) info.longVersionCode else info.versionCode.toLong()
         val state = AutoBillAccessibilityService.accessibilityState(context)
         val diag = AutoBillAccessibilityService.diagnosticsSnapshot(context)
         fun yes(v: Any?) = when (v) { true -> "是"; false -> "否"; else -> "查不出" }
@@ -146,13 +164,12 @@ object CaptureLog {
         }
         return listOf(
             "橙团截屏记账运行记录 ${clock.format(Date())}",
-            "橙团 ${info.versionName}（$code）${context.packageName}",
+            "${setup(context)}，团子 ${AutoBillAccessibilityService.bubbleLook(context)}",
             "手机 ${Build.MANUFACTURER} ${Build.MODEL}，安卓 ${Build.VERSION.RELEASE}（${Build.VERSION.SDK_INT}），${Build.DISPLAY}",
             "无障碍：系统里开着 ${yes(state["enabled"])}，在运行 ${yes(state["connected"])}，被限制 ${yes(state["restricted"])}，旧版也开着 ${yes(state["other"])}",
-            "启用截屏记账 ${yes(diag["captureEnabled"])}，始终显示 ${yes(diag["alwaysShow"])}，仅本地 OCR ${yes(AutoBillAccessibilityService.isOcrOnly(context))}，" +
-                "${diag["autoHideSeconds"]} 秒收起，系统截图后问 ${yes(AutoBillAccessibilityService.isWatchingShots(context))}，团子 ${AutoBillAccessibilityService.bubbleLook(context)}",
             "不受电池优化限制 ${yes(saver)}",
             "这次运行：事件 ${diag["eventCount"]} 次，弹出 ${diag["shownCount"]} 次，最近错误：${diag["lastError"].toString().ifEmpty { "无" }}",
+            "各种消息：${AutoBillAccessibilityService.eventCounts().ifEmpty { "一次都没收到" }}",
         ) + exits(context)
     }
 

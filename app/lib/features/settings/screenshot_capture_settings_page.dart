@@ -160,6 +160,47 @@ class _ScreenshotCaptureSettingsPageState
     showAppSnack(context, '在无障碍页面的「已下载的应用 / 已安装的服务」里找「$captureServiceName」');
   }
 
+  /// 团子弹了，但被手机藏起来，又还没允许换一种悬浮窗。
+  bool get _bubbleHidden => _capturing && _diag['overlayHidden'] == true && _diag['canDrawOverlays'] != true;
+
+  Future<void> _openOverlaySettings() async {
+    final ok = await ref.read(screenshotCaptureServiceProvider).openOverlaySettings();
+    if (!ok && mounted) showAppSnack(context, '打不开，请到系统设置里搜「显示在其他应用的上层」或「悬浮窗」');
+  }
+
+  Widget _bubbleHiddenBlock(AppColors c) => Container(
+    key: const ValueKey('screenshot-bubble-hidden'),
+    padding: const EdgeInsets.fromLTRB(12, 6, 8, 8),
+    decoration: BoxDecoration(color: c.warningTint, borderRadius: BorderRadius.circular(12)),
+    child: Column(
+      crossAxisAlignment: CrossAxisAlignment.start,
+      children: [
+        Row(
+          children: [
+            Icon(Icons.visibility_off_rounded, size: 17, color: c.warningInk),
+            const SizedBox(width: 6),
+            Expanded(
+              child: Text(
+                '团子弹了，但被手机藏起来了',
+                style: TextStyle(fontSize: 12, fontWeight: FontWeight.w800, color: c.warningInk),
+              ),
+            ),
+            FilledButton(
+              key: const ValueKey('screenshot-open-overlay'),
+              onPressed: _openOverlaySettings,
+              child: const Text('去允许', style: TextStyle(fontSize: 12, fontWeight: FontWeight.w800)),
+            ),
+          ],
+        ),
+        const SizedBox(height: 2),
+        Text(
+          '点「去允许」，在列表里找到「橙团记账」，打开「显示在其他应用的上层」（有的手机叫「悬浮窗」），再回到要记账的页面，团子会换一种方式显示。',
+          style: TextStyle(fontSize: 10, fontWeight: FontWeight.w600, color: c.text2, height: 1.5),
+        ),
+      ],
+    ),
+  );
+
   Future<void> _openAppDetails() async {
     await ref.read(screenshotCaptureServiceProvider).openAppDetailsSettings();
     if (!mounted) return;
@@ -785,6 +826,8 @@ class _ScreenshotCaptureSettingsPageState
         '上次弹出 ${_clock(shownAt)}（共 $shownCount 次）'
       else
         '还没弹出过',
+      if (_diag['overlayHidden'] == true)
+        _diag['canDrawOverlays'] == true ? '无障碍悬浮窗被手机藏了，已换一种显示' : '弹了但被手机藏了',
       if (skipped.isNotEmpty) '最近没弹：$skipped',
     ].join(' · ');
     final ocrCount = (_diag['ocrCount'] as num?)?.toInt() ?? 0;
@@ -1089,6 +1132,8 @@ class _ScreenshotCaptureSettingsPageState
                             ? '这台手机用不了截屏记账'
                             : _stalled
                             ? '截屏记账没在运行'
+                            : _bubbleHidden
+                            ? '团子被手机藏起来了'
                             : _capturing
                             ? '截屏记账已就绪'
                             : _stopped
@@ -1106,6 +1151,8 @@ class _ScreenshotCaptureSettingsPageState
                             ? '系统低于 Android 11，无法悬浮截屏'
                             : _stalled
                             ? '无障碍开着，服务却没连上，照下面的办法重新连一次'
+                            : _bubbleHidden
+                            ? '再允许一个权限就能看见'
                             : _capturing
                             ? '到支持的应用里打开账单页就会出现悬浮球'
                             : _stopped
@@ -1149,6 +1196,7 @@ class _ScreenshotCaptureSettingsPageState
               ),
             ],
             if (_osSupported) ...[const SizedBox(height: 12), _accessibilityBlock(c)],
+            if (_bubbleHidden) ...[const SizedBox(height: 8), _bubbleHiddenBlock(c)],
             const SizedBox(height: 8),
             _dim(
               _osSupported && _accessibilityOn,

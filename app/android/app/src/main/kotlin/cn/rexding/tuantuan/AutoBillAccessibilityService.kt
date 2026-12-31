@@ -163,6 +163,7 @@ open class AutoBillAccessibilityService : AccessibilityService() {
 
         /** 系统消息晚到这么久才算迟到，记下来。 */
         private const val LATE_MS = 1_500L
+        private const val HINT_TITLE = "团子提示"
         private const val SYSTEM_UI = "com.android.systemui"
 
         @Volatile
@@ -217,6 +218,9 @@ open class AutoBillAccessibilityService : AccessibilityService() {
         @Volatile private var diagShownAt = 0L
         @Volatile private var diagShownCount = 0
         @Volatile private var diagSkipped = ""
+
+        /** 系统把无障碍的悬浮窗藏掉了。只在内存里，重新连上以后再看一次。 */
+        @Volatile private var overlayHidden = false
 
         /** 每个应用每种消息各来了几次：只有内容变化、没有窗口切换的手机，收起以后就不会再弹。只在主线程写。 */
         private val diagEvents = java.util.concurrent.ConcurrentHashMap<String, Int>()
@@ -313,6 +317,8 @@ open class AutoBillAccessibilityService : AccessibilityService() {
                 "shownAt" to diagShownAt,
                 "shownCount" to diagShownCount,
                 "skipped" to diagSkipped,
+                "overlayHidden" to overlayHidden,
+                "canDrawOverlays" to Settings.canDrawOverlays(context),
                 "ocrCount" to diagOcrCount,
                 "ocrLastDelayMs" to diagOcrLastDelayMs,
                 "ocrLastShotMs" to diagOcrLastShotMs,
@@ -641,12 +647,19 @@ open class AutoBillAccessibilityService : AccessibilityService() {
     private var ocrCachedActivity = ""
     private var ocrCachedText = ""
     private var ocrCachedAt = 0L
+
+    /** 平时用无障碍的悬浮窗，不用另外给权限，付款页上也看得见；被系统藏掉的手机上才换成普通悬浮窗。 */
+    private val usesAppOverlay: Boolean
+        get() = overlayHidden && Settings.canDrawOverlays(this)
+
+    /** 普通悬浮窗不能带着无障碍的凭证加，所以从应用那边拿。 */
     private val windowManager: WindowManager
-        get() = getSystemService(Context.WINDOW_SERVICE) as WindowManager
+        get() = (if (usesAppOverlay) applicationContext else this).getSystemService(Context.WINDOW_SERVICE) as WindowManager
 
     override fun onServiceConnected() {
         super.onServiceConnected()
         instance = this
+        overlayHidden = false
         log("无障碍连上了，${CaptureLog.setup(this)}")
         configure()
         logGranted()
@@ -759,25 +772,57 @@ open class AutoBillAccessibilityService : AccessibilityService() {
         "读不到窗口 ${e.javaClass.simpleName}"
     }
 
-    /** 弹出以后看两次是不是真的摆在屏幕上：加成功了不等于看得见，所以也问系统的窗口列表里有没有它。 */
+    /**
+     * 弹出以后看看是不是真的摆在屏幕上：加成功了不等于看得见。有的手机按应用把无障碍的悬浮窗藏掉，
+     * 不报错，自己看也是显示着，只有系统的窗口列表里没有。连着两次都没有，就换一种悬浮窗，见 [onOverlayHidden]。
+     */
     private fun checkVisible(view: View) {
-        for (after in longArrayOf(500L, 2_500L)) mainHandler.postDelayed({
+        var missed = 0
+        for (after in longArrayOf(500L, 1_200L, 2_500L)) mainHandler.postDelayed({
             if (view !== overlayView) return@postDelayed
             val at = IntArray(2).also(view::getLocationOnScreen)
             val dm = resources.displayMetrics
             val shown = view.isAttachedToWindow && view.isShown && view.windowVisibility == View.VISIBLE
-            val listed = try {
-                windows.any { it.type == android.view.accessibility.AccessibilityWindowInfo.TYPE_ACCESSIBILITY_OVERLAY }
+            val all = try {
+                windows
             } catch (_: Exception) {
-                false
+                emptyList()
+            }
+            // 另一种悬浮窗在列表里和别家的分不开，只能按大小找。
+            val listed = all.any {
+                if (!usesAppOverlay) {
+                    it.type == android.view.accessibility.AccessibilityWindowInfo.TYPE_ACCESSIBILITY_OVERLAY && it.title?.toString() != HINT_TITLE
+                } else {
+                    val r = android.graphics.Rect().also(it::getBoundsInScreen)
+                    r.width() == view.width && r.height() == view.height
+                }
             }
             log(
                 "团子弹出 ${after}ms 后：自己看${if (shown) "显示着" else "没显示"}，系统窗口里${if (listed) "有" else "没有"}，" +
                     "位置 ${at[0]},${at[1]} 大小 ${view.width}x${view.height} 透明度 ${view.alpha} 缩放 ${view.scaleX} 屏幕 ${dm.widthPixels}x${dm.heightPixels}" +
                     if (shown && listed) "" else "。窗口：${windowsBrief()}",
             )
+            if (usesAppOverlay || !shown || all.isEmpty()) return@postDelayed
+            if (listed) {
+                overlayHidden = false
+            } else if (++missed == 2) {
+                onOverlayHidden()
+            }
         }, after)
     }
+
+    /** 无障碍的悬浮窗被系统藏了：有「显示在其他应用上层」就换成普通悬浮窗，没有就告诉用户去开。 */
+    private fun onOverlayHidden() {
+        overlayHidden = true
+        val allowed = Settings.canDrawOverlays(this)
+        log("系统把团子藏起来了，显示在其他应用上层 ${if (allowed) "已允许，换一种悬浮窗" else "没允许"}")
+        if (allowed) return renderOverlay()
+        if (toldHidden) return
+        toldHidden = true
+        // 自己画的小字也是无障碍悬浮窗，一样会被藏，只能用系统的。
+        Toast.makeText(this, "手机把团子藏起来了，打开橙团记账的「截屏记账」设置看怎么开", Toast.LENGTH_LONG).show()
+    }
+    private var toldHidden = false
 
     override fun onInterrupt() {
         // 不需要处理。
@@ -1439,7 +1484,9 @@ open class AutoBillAccessibilityService : AccessibilityService() {
     // ---------------------------------------------------------------------------
 
     private fun overlayType(): Int {
-        return if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.LOLLIPOP_MR1) {
+        return if (usesAppOverlay && Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+            WindowManager.LayoutParams.TYPE_APPLICATION_OVERLAY
+        } else if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.LOLLIPOP_MR1) {
             WindowManager.LayoutParams.TYPE_ACCESSIBILITY_OVERLAY
         } else {
             @Suppress("DEPRECATION")
@@ -1515,6 +1562,7 @@ open class AutoBillAccessibilityService : AccessibilityService() {
         try {
             // 系统会把这次连接的凭证写进去；重新连接过的话，旧凭证会被拒绝，团子就再也弹不出来。
             params.token = null
+            params.type = overlayType()
             if (curtainFrom != 0L) view.visibility = View.INVISIBLE
             windowManager.addView(view, params)
             overlayView = view
@@ -1524,7 +1572,7 @@ open class AutoBillAccessibilityService : AccessibilityService() {
             diagShownAt = System.currentTimeMillis()
             diagShownCount++
             diagSkipped = if (curtainFrom != 0L) "系统正在截图，先藏着" else ""
-            log("弹出（$shownPkg，${job?.state ?: if (captures.isEmpty()) "空闲" else "${captures.size} 张待确认"}${if (curtainFrom != 0L) "，系统在截图先藏着" else ""}）")
+            log("弹出（$shownPkg，${if (usesAppOverlay) "普通悬浮窗，" else ""}${job?.state ?: if (captures.isEmpty()) "空闲" else "${captures.size} 张待确认"}${if (curtainFrom != 0L) "，系统在截图先藏着" else ""}）")
             checkVisible(view)
             view.post {
                 val dm = resources.displayMetrics
@@ -2798,7 +2846,7 @@ open class AutoBillAccessibilityService : AccessibilityService() {
         ).apply {
             gravity = Gravity.BOTTOM or Gravity.CENTER_HORIZONTAL
             y = dp(120)
-            title = "团子提示"
+            title = HINT_TITLE
         }
         try {
             windowManager.addView(view, params)

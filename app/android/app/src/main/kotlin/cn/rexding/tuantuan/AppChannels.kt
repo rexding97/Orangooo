@@ -74,6 +74,17 @@ class AppChannels(private val app: Application, messenger: BinaryMessenger) {
                         result.error("open_failed", e.message, null)
                     }
                 }
+                "openOverlaySettings" -> result.success(
+                    try {
+                        app.startActivity(
+                            Intent(Settings.ACTION_MANAGE_OVERLAY_PERMISSION, Uri.parse("package:${app.packageName}"))
+                                .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK),
+                        )
+                        true
+                    } catch (_: Exception) {
+                        false
+                    },
+                )
                 "openAccessibilitySettings" -> {
                     try {
                         app.startActivity(

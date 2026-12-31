@@ -167,7 +167,7 @@ object CaptureLog {
             "${setup(context)}，团子 ${AutoBillAccessibilityService.bubbleLook(context)}",
             "手机 ${Build.MANUFACTURER} ${Build.MODEL}，安卓 ${Build.VERSION.RELEASE}（${Build.VERSION.SDK_INT}），${Build.DISPLAY}",
             "无障碍：系统里开着 ${yes(state["enabled"])}，在运行 ${yes(state["connected"])}，被限制 ${yes(state["restricted"])}，旧版也开着 ${yes(state["other"])}",
-            "不受电池优化限制 ${yes(saver)}",
+            "不受电池优化限制 ${yes(saver)}，显示在其他应用上层 ${yes(diag["canDrawOverlays"])}，系统藏了团子 ${yes(diag["overlayHidden"])}",
             "这次运行：事件 ${diag["eventCount"]} 次，弹出 ${diag["shownCount"]} 次，最近错误：${diag["lastError"].toString().ifEmpty { "无" }}",
             "各种消息：${AutoBillAccessibilityService.eventCounts().ifEmpty { "一次都没收到" }}",
         ) + exits(context)

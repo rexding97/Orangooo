@@ -86,6 +86,17 @@ class ScreenshotCaptureService {
     }
   }
 
+  /// 打开系统的「显示在其他应用上层」页；打不开返回 false。
+  Future<bool> openOverlaySettings() async {
+    try {
+      return await _channel.invokeMethod<bool>('openOverlaySettings') ?? false;
+    } on MissingPluginException {
+      return false;
+    } on PlatformException {
+      return false;
+    }
+  }
+
   /// 打开系统「应用信息」页：Android 13+ 侧载安装需要在这里允许「受限制的设置」。
   Future<void> openAppDetailsSettings() async {
     try {

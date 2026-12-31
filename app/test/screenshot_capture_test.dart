@@ -93,6 +93,10 @@ class _FakeScreenshotCaptureService extends ScreenshotCaptureService {
   @override
   Future<Map<String, dynamic>> getCaptureDiagnostics() async => diagnostics;
 
+  int overlayOpens = 0;
+  @override
+  Future<bool> openOverlaySettings() async => ++overlayOpens > 0;
+
   int logShares = 0;
   bool logCleared = false;
   @override
@@ -492,6 +496,23 @@ void main() {
       );
       expect(way, findsNothing);
       expect(fake.openAppDetailsCalls, 0);
+    });
+
+    testWidgets('团子弹了却被手机藏起来：说清楚并带去开权限，允许以后不再提', (tester) async {
+      _FakeScreenshotCaptureService hidden({required bool allowed}) => _FakeScreenshotCaptureService()
+        ..accessibilityOn = true
+        ..diagnostics = {'serviceConnected': true, 'eventCount': 3, 'shownCount': 7, 'shownAt': 1, 'overlayHidden': true, 'canDrawOverlays': allowed};
+      final fake = await open(tester, hidden(allowed: false));
+      expect(find.text('团子弹了，但被手机藏起来了'), findsOneWidget);
+      expect(find.text('截屏记账已就绪'), findsNothing);
+      await tester.tap(find.byKey(const ValueKey('screenshot-open-overlay')));
+      await tester.pumpAndSettle();
+      expect(fake.overlayOpens, 1);
+
+      await tester.pumpWidget(const SizedBox());
+      await open(tester, hidden(allowed: true));
+      expect(find.byKey(const ValueKey('screenshot-bubble-hidden')), findsNothing);
+      expect(find.text('截屏记账已就绪'), findsOneWidget);
     });
 
     testWidgets('vivo 上同时是受限应用时先教放行，不被通用提示盖住', (tester) async {

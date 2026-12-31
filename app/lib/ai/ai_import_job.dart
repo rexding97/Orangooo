@@ -530,6 +530,7 @@ class AiJobsController extends Notifier<List<AiJob>> {
   /// 读回上次还没确认的草稿。
   Future<void> _restore() async {
     if (_disposed) return;
+    _store!.purgeExpiredTrash();
     for (final (:key, :json) in _store!.readAll()) {
       try {
         if (json['pending'] == true) {

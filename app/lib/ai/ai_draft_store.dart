@@ -147,8 +147,19 @@ class AiDraftStore {
     }
   }
 
+  /// 加载账本时也清理过期的截图。只读丢弃时间，不加载草稿内容。
+  void purgeExpiredTrash() {
+    try {
+      _readTrash(purgeOnly: true);
+    } on FileSystemException {
+      // 回收站不可读不能影响待核对草稿的恢复。
+    }
+  }
+
   /// 回收站里现在有什么，最近丢的在前。过期的、读不出来的顺手清掉。
-  List<TrashedDraft> readTrash({DateTime? now}) {
+  List<TrashedDraft> readTrash({DateTime? now}) => _readTrash(now: now, purgeOnly: false);
+
+  List<TrashedDraft> _readTrash({DateTime? now, required bool purgeOnly}) {
     if (!_trash.existsSync()) return const [];
     final cutoff = (now ?? DateTime.now()).subtract(trashKeep);
     final out = <TrashedDraft>[];
@@ -159,6 +170,7 @@ class AiDraftStore {
           dir.deleteSync(recursive: true);
           continue;
         }
+        if (purgeOnly) continue;
         final json = jsonDecode(File(p.join(dir.path, 'draft.json')).readAsStringSync()) as Map<String, dynamic>;
         out.add((
           key: p.basename(dir.path),
@@ -167,6 +179,7 @@ class AiDraftStore {
           images: [for (final n in json['images'] as List? ?? const []) p.join(dir.path, '$n')],
         ));
       } catch (_) {
+        if (purgeOnly) continue; // 自动清理只删除能确定已过期的草稿。
         // 没有时间、没有内容的认不出是什么，留着也找不回来。
         try {
           dir.deleteSync(recursive: true);

@@ -129,6 +129,27 @@ void main() {
     });
   });
 
+  test('重新加载账本时即使不打开回收站，也清理过期草稿和截图，保留未过期的', () async {
+    final now = DateTime.now();
+    seed('1000', [_draft('奶茶', 1800)]);
+    seed('2000', [_draft('午饭', 2500)]);
+    store.trash('1000', now: now.subtract(const Duration(days: 3, minutes: 1)));
+    store.trash('2000', now: now.subtract(const Duration(days: 2, hours: 23)));
+    final unreadable = Directory(p.join(trash().path, '3000'))..createSync();
+    File(p.join(unreadable.path, 'trashed_at')).writeAsBytesSync([0xff]);
+    final container = ProviderContainer(overrides: [
+      mediaStoreProvider.overrideWithValue(MediaStore(tmp)),
+    ]);
+    addTearDown(container.dispose);
+    await container.read(aiJobsProvider.notifier).restored;
+
+    // 直接看磁盘，调用 readTrash 本身就会触发清理。
+    expect(Directory(p.join(trash().path, '1000')).existsSync(), isFalse);
+    expect(unreadable.existsSync(), isTrue);
+    expect(File(p.join(trash().path, '2000', '0.jpg')).readAsBytesSync(), [1, 2, 3]);
+    expect(store.restoreTrashed('2000'), '2000');
+  });
+
   test('App 里：丢弃的识别进回收站，放回来又在待核对里；用完的不进回收站', () async {
     SharedPreferences.setMockInitialValues({});
     final media = MediaStore(tmp);

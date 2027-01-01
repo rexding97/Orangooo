@@ -1,6 +1,8 @@
 import 'dart:io';
+import 'dart:math' as math;
+import 'dart:ui' as ui;
 
-import 'package:flutter/foundation.dart' show SynchronousFuture;
+import 'package:flutter/foundation.dart' show SynchronousFuture, visibleForTesting;
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:material_ui/material_ui.dart';
 
@@ -26,6 +28,45 @@ Future<void> openViewerImages(
   required MediaStore mediaStore,
   int initialIndex = 0,
 }) => _open(context, images, mediaStore, initialIndex);
+
+/// 看图时按多大解码，等比缩小、从不放大。
+///
+/// 整张解开的话，8192×5758 的拼图要近 190 MB 显存，有的手机可能画不出来。
+/// 1600 万像素放大到 4 倍仍然够清楚，普通截图和长截图都不到这个数。
+@visibleForTesting
+ui.TargetImageSize viewerDecodeSize(int width, int height) {
+  const maxPixels = 16000000;
+  const maxSide = 16384;
+  final scale = math.min(math.sqrt(maxPixels / (width * height)), maxSide / math.max(width, height));
+  if (scale >= 1) return ui.TargetImageSize(width: width, height: height);
+  return ui.TargetImageSize(
+    width: math.max(1, (width * scale).floor()),
+    height: math.max(1, (height * scale).floor()),
+  );
+}
+
+/// 读图片文件，太大的按 [viewerDecodeSize] 缩小；文件本身不动。
+class ViewerFileImage extends ImageProvider<ViewerFileImage> {
+  const ViewerFileImage(this.file);
+
+  final File file;
+
+  @override
+  Future<ViewerFileImage> obtainKey(ImageConfiguration configuration) => SynchronousFuture(this);
+
+  @override
+  ImageStreamCompleter loadImage(ViewerFileImage key, ImageDecoderCallback decode) => MultiFrameImageStreamCompleter(
+    codec: ui.ImmutableBuffer.fromFilePath(file.path).then((b) => decode(b, getTargetSize: viewerDecodeSize)),
+    scale: 1,
+    debugLabel: file.path,
+  );
+
+  @override
+  bool operator ==(Object other) => other is ViewerFileImage && other.file.path == file.path;
+
+  @override
+  int get hashCode => file.path.hashCode;
+}
 
 /// 看大图的一张图：已保存的附件，或还没保存的本地文件。
 class ViewerImage {
@@ -127,8 +168,8 @@ class _ImageViewerPageState extends ConsumerState<ImageViewerPage> {
                     },
                     child: Center(
                       child: a == null
-                          ? Image.file(
-                              File(image.path!),
+                          ? Image(
+                              image: ViewerFileImage(File(image.path!)),
                               key: ValueKey('viewer-file-$i'),
                               fit: BoxFit.contain,
                               errorBuilder: (_, _, _) => _BrokenImage(seed: image.path!),
@@ -285,7 +326,7 @@ class _ViewerImageState extends ConsumerState<_ViewerImage> {
   /// 手机上有原图文件，但内容对不上。
   bool _damaged = false;
 
-  /// 换过文件就加一：Image.file 只认路径，不换 key 会一直画旧图。
+  /// 换过文件就加一：图片缓存只认路径，不换 key 会一直画旧图。
   int _version = 0;
 
   File get _original => widget.mediaStore.originalFile(widget.attachment.originalPath);
@@ -317,8 +358,8 @@ class _ViewerImageState extends ConsumerState<_ViewerImage> {
       WidgetsBinding.instance.addPostFrameCallback((_) => _download());
     }
     final image = exists
-        ? Image.file(
-            original,
+        ? Image(
+            image: ViewerFileImage(original),
             key: ValueKey('viewer-original-$_version'),
             fit: BoxFit.contain,
             // 原图解不开时能看到缩略图也好。
@@ -448,7 +489,7 @@ class _ViewerImageState extends ConsumerState<_ViewerImage> {
       } else {
         await ref.read(syncServiceProvider).ensureOriginal(widget.attachment);
       }
-      await FileImage(_original).evict();
+      await ViewerFileImage(_original).evict();
       widget.checked[widget.attachment.originalPath] = SynchronousFuture(true);
       if (mounted) {
         setState(() {

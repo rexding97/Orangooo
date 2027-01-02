@@ -122,8 +122,9 @@ void main() {
   }
 
   // 读写文件要在真实的时间里等，每一步接着做什么又要靠 pump 推进，所以来回交替。
-  Future<void> settle(WidgetTester tester) async {
-    for (var i = 0; i < 30; i++) {
+  // 机器忙时固定轮数不够，有 [until] 就等到它出现。
+  Future<void> settle(WidgetTester tester, {Finder? until}) async {
+    for (var i = 0; i < 30 || (until != null && until.evaluate().isEmpty && i < 2000); i++) {
       await tester.runAsync(() => Future<void>.delayed(const Duration(milliseconds: 5)));
       await tester.pump();
     }
@@ -142,7 +143,7 @@ void main() {
     final size = tester.getSize(find.byType(PhotoPile));
 
     unawaited(container.read(photoVisionProvider).analyze(original('aa'), 'aa'));
-    await settle(tester);
+    await settle(tester, until: find.byType(PhotoSticker));
     expect(find.byType(PhotoSticker), findsOneWidget);
     expect(find.byType(WashiTape), findsNothing);
     expect(find.text('2 张'), findsOneWidget);
@@ -162,7 +163,7 @@ void main() {
 
   testWidgets('打开时光照片的大图才识别，底下说是什么并能切换', (tester) async {
     final container = await pump(tester, PhotoInsightBar(attachment: _photo('aa')));
-    await settle(tester);
+    await settle(tester, until: find.text('饮品 · 咖啡'));
     expect(calls, hasLength(1));
     expect(find.text('饮品 · 咖啡'), findsOneWidget);
     await tester.tap(find.text('照片'));

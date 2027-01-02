@@ -176,10 +176,15 @@ void main() {
     });
   });
 
-  Future<void> settle(WidgetTester tester, [int times = 40]) async {
-    for (var i = 0; i < times; i++) {
+  Future<void> settle(WidgetTester tester, {int times = 40, int draws = 0}) async {
+    // 机器忙的时候固定等几轮不够：还在转圈、保存，或贴纸没重画够 [draws] 次就接着等。
+    // 故意卡住识别的那几步除外。
+    bool busy() => of('draw').length < draws || (hold == null || hold!.isCompleted) &&
+        (find.byType(CircularProgressIndicator).evaluate().isNotEmpty || find.text('正在保存…').evaluate().isNotEmpty);
+    for (var i = 0, quiet = 0; (i < times || quiet < 10) && i < 2000; i++) {
       await tester.runAsync(() => Future<void>.delayed(const Duration(milliseconds: 5)));
       await tester.pump(const Duration(milliseconds: 30));
+      quiet = busy() ? 0 : quiet + 1;
     }
   }
 
@@ -231,13 +236,13 @@ void main() {
     await pump(tester, page);
     final canvas = find.byKey(const ValueKey('mask-canvas'));
     await tester.timedDragFrom(tester.getCenter(canvas) - const Offset(80, 0), const Offset(20, 0), const Duration(milliseconds: 100));
-    await settle(tester);
+    await settle(tester, draws: 1);
     expect(of('draw'), hasLength(1));
     final painted = (of('draw').single.arguments as Map)['mask'] as String;
     expect(painted, isNot(p.join(dir.path, 'mask.png')), reason: '用涂过的蒙版画');
 
     await tester.tap(find.byKey(const ValueKey('mask-undo')));
-    await settle(tester);
+    await settle(tester, draws: 2);
     expect(of('draw'), hasLength(2));
     expect(tester.widget<IconButton>(find.byKey(const ValueKey('mask-undo'))).onPressed, isNull);
 
@@ -246,9 +251,9 @@ void main() {
     final slider = tester.widget<Slider>(find.byKey(const ValueKey('sticker-edge')));
     slider.onChanged!(0.04);
     slider.onChangeEnd!(0.04);
-    await settle(tester);
+    await settle(tester, draws: 3);
     await tester.tap(find.byKey(const ValueKey('sticker-color-2')));
-    await settle(tester);
+    await settle(tester, draws: 4);
     final last = of('draw').last.arguments as Map;
     expect((last['edge'], last['color'], last['shadow']), (0.04, 0xFFFFD9DE, true));
 
@@ -278,7 +283,7 @@ void main() {
     await tester.tap(find.text('1:1'));
     await tester.pump();
     await tester.tap(find.byKey(const ValueKey('photo-done')));
-    await settle(tester, 80);
+    await settle(tester, times: 80);
     final edited = result! as PhotoEditResult;
     final size = MediaStore.parseImageSize(edited.photo!.readAsBytesSync());
     expect(size, (20, 20));
@@ -338,7 +343,7 @@ void main() {
       expect(find.byType(PhotoSticker), findsNothing);
       expect(container.read(keepPhotoProvider), isEmpty, reason: '还没保存');
       await tester.tap(find.byKey(const ValueKey('moment-save-top')));
-      await settle(tester, 80);
+      await settle(tester, times: 80);
       expect(await tester.runAsync(saved), 1);
       expect(container.read(keepPhotoProvider), hasLength(1));
     });
@@ -355,7 +360,7 @@ void main() {
       await settle(tester);
       expect(Directory(p.join(dir.path, 'stickers')).existsSync(), isFalse, reason: '还没保存');
       await tester.tap(find.byKey(const ValueKey('moment-save-top')));
-      await settle(tester, 80);
+      await settle(tester, times: 80);
       final records = Directory(p.join(dir.path, 'stickers')).listSync().where((f) => f.path.endsWith('.json'));
       final json = jsonDecode(File(records.single.path).readAsStringSync()) as Map;
       expect((json['style'] as Map)['color'], 0xFF4A3B36);
@@ -366,7 +371,7 @@ void main() {
       hold = Completer();
       await write(tester);
       await tester.tap(find.byKey(const ValueKey('moment-save-top')));
-      await settle(tester, 5);
+      await settle(tester, times: 5);
       expect(await tester.runAsync(saved), 0);
       hold!.complete();
       await settle(tester);
@@ -374,7 +379,7 @@ void main() {
       expect(find.textContaining('看一眼合不合适'), findsOneWidget);
       expect(find.byType(PhotoSticker), findsOneWidget);
       await tester.tap(find.byKey(const ValueKey('moment-save-top')));
-      await settle(tester, 80);
+      await settle(tester, times: 80);
       expect(await tester.runAsync(saved), 1);
     });
 
@@ -383,9 +388,9 @@ void main() {
       hasSticker = false;
       await write(tester);
       await tester.tap(find.byKey(const ValueKey('moment-save-top')));
-      await settle(tester, 5);
+      await settle(tester, times: 5);
       hold!.complete();
-      await settle(tester, 80);
+      await settle(tester, times: 80);
       expect(await tester.runAsync(saved), 1);
     });
   });

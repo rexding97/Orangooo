@@ -42,8 +42,9 @@ void main() {
 
       final ruleUuid = const Uuid().v4();
       final now = DateTime(2026, 12, 18, 8);
-      final startDate = DateTime(2026, 12, 1);
-      final endDate = DateTime(2027, 12, 1);
+      // 规则不能到期，到期会自动生成账单再同步一轮。
+      final startDate = DateTime(2098, 12, 1);
+      final endDate = DateTime(2099, 12, 1);
       await a.db.into(a.db.recurringRules).insert(
             RecurringRulesCompanion.insert(
               uuid: ruleUuid,
@@ -53,7 +54,7 @@ void main() {
               everyN: const Value(1),
               startDate: startDate,
               endDate: Value(endDate),
-              lastOccurrence: const Value('2026-12-01'),
+              lastOccurrence: const Value('2098-12-01'),
               type: BillType.expense,
               amount: 2500,
               categoryId: Value(milkTea.id),
@@ -114,7 +115,7 @@ void main() {
       expect(srvRule.data['every_n'], 1);
       expect(srvRule.data['start_date'], isA<String>());
       expect(srvRule.data['end_date'], isA<String>());
-      expect(srvRule.data['last_occurrence'], '2026-12-01');
+      expect(srvRule.data['last_occurrence'], '2098-12-01');
       expect(srvRule.data['type'], 'expense');
       expect(srvRule.data['amount'], 2500);
       expect(srvRule.data['category_uuid'], milkTea.uuid);
@@ -162,7 +163,7 @@ void main() {
         bRule.endDate!.millisecondsSinceEpoch ~/ 1000,
         endDate.millisecondsSinceEpoch ~/ 1000,
       );
-      expect(bRule.lastOccurrence, '2026-12-01');
+      expect(bRule.lastOccurrence, '2098-12-01');
       expect(bRule.type, BillType.expense);
       expect(bRule.amount, 2500);
       expect(bRule.account, '微信支付');

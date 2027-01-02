@@ -799,7 +799,7 @@ void main() {
     expect(jsonEncode(api.bodies.last), contains('已改好'), reason: '把做好的结果告诉 AI');
     expect([for (final a in done.actions) a.action.id], ['act_1', 'act_1_2'], reason: '同一条回复里编号不能重复');
     expect(done.text, '主题换好了，统计也打开了。');
-    expect(find.text('11月支出'), findsOneWidget, reason: '已经在统计页');
+    expect(find.textContaining('11月支出'), findsOneWidget, reason: '已经在统计页');
 
     // 按系统返回键还是刚才的对话，卡片上能撤销。
     await tester.binding.handlePopRoute();

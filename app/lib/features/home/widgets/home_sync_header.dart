@@ -21,7 +21,8 @@ import '../../../sync/sync_service.dart';
 /// 账单页左上角的标题块：同步状态融进团子 logo 和副标题里。
 ///
 /// 同步中只让团子轻轻呼吸、右下角转同步标，不写字；点团子 logo 就是手动同步一次。
-/// 同步好团子轻轻一顿、角标变绿勾，下面写「已同步」；失败摇头、红叹号，写「同步失败」。
+/// 同步好团子轻轻一顿、角标变绿勾，也不写字；失败摇头、红叹号，写「同步失败」。
+/// 不写字时副标题是日期和问候语。
 /// 点副标题进同步设置，点标题或往下翻后点顶部仍回到最上面；仅本机点团子也回顶。
 class HomeSyncHeader extends ConsumerStatefulWidget {
   const HomeSyncHeader({
@@ -416,14 +417,15 @@ class _HomeSyncHeaderState extends ConsumerState<HomeSyncHeader>
             dot: c.text2.withValues(alpha: 0.35),
             bold: false,
           ),
-        SyncPhase.syncing => (text: greetingLabel, ink: c.text2, dot: null, bold: false),
         SyncPhase.idle when pendingCount > 0 => (
             text: '$pendingCount 条待同步',
             ink: c.text2,
             dot: null,
             bold: false,
           ),
-        SyncPhase.idle => (text: '已同步', ink: c.successInk, dot: null, bold: true),
+        // 角标的转圈和绿勾已经说明状态，这里不再写字。
+        SyncPhase.syncing ||
+        SyncPhase.idle => (text: greetingLabel, ink: c.text2, dot: null, bold: false),
         SyncPhase.error => (text: '同步失败', ink: c.dangerInk, dot: null, bold: true),
         SyncPhase.unauthorized => (text: '需要登录账号', ink: c.dangerInk, dot: null, bold: true),
         SyncPhase.offline => (text: '离线', ink: c.text2, dot: null, bold: false),

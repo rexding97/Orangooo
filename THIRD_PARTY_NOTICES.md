@@ -9,6 +9,8 @@ Their licenses remain with their respective copyright holders.
   format published by RapidOCR (Apache-2.0), are bundled in `app/android/app/src/main/assets/ocr/` and
   used for on-device OCR. SHA-256: det `f42c0fbd…b7894bd3d5`, rec `e16e242d…49bad251b`.
 - **ONNX Runtime** (`com.microsoft.onnxruntime:onnxruntime-android`, MIT) runs these models on the CPU.
+- **Photo recognition models** (MIT and Apache-2.0) are included only in the official APK, not in this
+  repository. Their full license texts ship inside the APK at `assets/vision/LICENSES.txt`.
 - **WebRTC** (via `flutter_webrtc`, BSD/MIT) provides the direct device-to-device connection.
 - **Google ML Kit barcode scanning** (via `mobile_scanner`) is used to scan pairing QR codes on device,
   It is subject to Google's ML Kit terms and is not an open-source component. Check its terms before

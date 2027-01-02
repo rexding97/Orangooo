@@ -3,7 +3,6 @@ import 'dart:math' as math;
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:material_ui/material_ui.dart';
 
-import '../../ai/photo_vision.dart';
 import '../../core/theme/app_colors.dart';
 import '../../core/theme/app_tints.dart';
 import '../../core/widgets/candy_widgets.dart';
@@ -11,6 +10,7 @@ import '../../data/database/app_database.dart';
 import '../../data/providers.dart';
 import '../image_viewer/fullscreen_image_viewer.dart';
 import 'photo_sticker.dart';
+import 'sticker_store.dart';
 
 /// 时光页的手账元素：方格纸、贴在纸角的照片、绕着照片排的文字、心情贴纸、小票的锯齿边和点线。
 /// 只管长相，颜色全部取自当前主题，换主题和 AI 配色时跟着变。
@@ -228,7 +228,7 @@ class PhotoPile extends ConsumerWidget {
     final frameH = size.height - _top - (many ? _spread : 0) - 4;
     final lean = leanRight ? 1.0 : -1.0;
     final sha = images.first.sha256;
-    final sticker = ref.watch(keepPhotoProvider).contains(sha) ? null : ref.watch(photoInsightProvider(sha)).value?.sticker;
+    final sticker = ref.watch(shownStickerProvider(sha));
     final count = Align(
       alignment: Alignment.bottomRight,
       child: Container(

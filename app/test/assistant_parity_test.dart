@@ -166,7 +166,8 @@ const _byFile = {
     'cloud_backup_page.dart': 'setting:cloud_backup',
   },
   'run': {'cloud_backup_page.dart': 'app.run:cloud_backup', 'ledger_import_page.dart': 'page:并入账本'},
-  'save': {'bill_review_page.dart': 'app.run:pending.save', 'background_capture.dart': 'app.run:pending.save', 'ai_advanced_settings_page.dart': 'setting:ai_channel'},
+  // 贴纸抠得对不对、边多粗要人看着图改，没有助手能替的。
+  'save': {'moment_editor.dart': '', 'photo_sticker.dart': '', 'bill_review_page.dart': 'app.run:pending.save', 'background_capture.dart': 'app.run:pending.save', 'ai_advanced_settings_page.dart': 'setting:ai_channel'},
 };
 
 /// 最后一步要人来做：助手打开页面，说清点哪里。值是页面名和原因。
@@ -234,6 +235,8 @@ const _notActions = {
   'pickFromCamera', 'pickMultiple', 'consumePendingCapture', 'allow',
   // 存完时光、打开照片大图时自动在本机看照片，不用人点
   'analyze',
+  // 照片编辑页里的预览，点「完成」、再保存整条时光才算数
+  'cutout', 'drawSticker', 'apply', 'value',
   // 悬浮团子和 App 之间传话
   'takeOpenCapture', 'returnToPreviousApp', 'reportCapture', 'takeConfirmCapture', 'answerConfirm',
   // 悬浮卡片上记下以后，把截图留到下次打开 App 再移走。

@@ -14,6 +14,7 @@ import android.provider.OpenableColumns
 import android.provider.Settings
 import cn.rexding.tuantuan.ocr.LocalOcr
 import cn.rexding.tuantuan.vision.LocalVision
+import cn.rexding.tuantuan.vision.StickerStyle
 import io.flutter.plugin.common.BinaryMessenger
 import io.flutter.plugin.common.MethodCall
 import io.flutter.plugin.common.MethodChannel
@@ -236,22 +237,27 @@ class AppChannels(private val app: Application, messenger: BinaryMessenger) {
             }
         }
         MethodChannel(messenger, VISION_CHANNEL).setMethodCallHandler { call, result ->
-            when (call.method) {
-                "version" -> result.success(LocalVision.version)
-                "analyze" -> {
-                    val path = call.argument<String>("path")
-                    val sticker = call.argument<String>("sticker")
-                    if (path.isNullOrBlank() || sticker.isNullOrBlank()) {
-                        result.error("bad_path", "图片路径为空", null)
-                        return@setMethodCallHandler
-                    }
-                    LocalVision.analyze(app, path, sticker) { r ->
-                        r.onSuccess(result::success).onFailure { e ->
-                            result.error("vision_failed", "${e.javaClass.simpleName}: ${e.message}", null)
-                        }
-                    }
+            fun path(name: String) = requireNotNull(call.argument<String>(name)?.takeIf { it.isNotBlank() }) { name }
+            fun style() = StickerStyle(
+                edge = call.argument<Double>("edge")!!.toFloat(),
+                color = call.argument<Number>("color")!!.toInt(),
+                shadow = call.argument<Boolean>("shadow")!!,
+            )
+            fun <T> reply(r: Result<T>) {
+                r.onSuccess(result::success).onFailure { e ->
+                    result.error("vision_failed", "${e.javaClass.simpleName}: ${e.message}", null)
                 }
-                else -> result.notImplemented()
+            }
+            try {
+                when (call.method) {
+                    "version" -> result.success(LocalVision.version)
+                    "analyze" -> LocalVision.analyze(app, path("path"), path("mask"), path("sticker"), style(), ::reply)
+                    "cutout" -> LocalVision.cutout(app, path("path"), path("mask"), ::reply)
+                    "draw" -> LocalVision.draw(path("path"), path("mask"), path("sticker"), style(), ::reply)
+                    else -> result.notImplemented()
+                }
+            } catch (e: RuntimeException) {
+                result.error("bad_args", e.message, null)
             }
         }
         MethodChannel(messenger, INFO_CHANNEL).setMethodCallHandler { call, result ->

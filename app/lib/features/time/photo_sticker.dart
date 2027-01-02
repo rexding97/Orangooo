@@ -5,9 +5,13 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:material_ui/material_ui.dart';
 
 import '../../ai/photo_vision.dart';
+import '../../core/widgets/candy_widgets.dart';
 import '../../data/database/app_database.dart';
 import '../../data/database/tables.dart';
 import '../../data/providers.dart';
+import '../ledgers/ledger_writable.dart';
+import 'photo_editor_page.dart';
+import 'sticker_store.dart';
 
 /// 去掉背景的主体，像剪下来贴上去的；白边和影子已经画在图里。
 class PhotoSticker extends StatelessWidget {
@@ -47,6 +51,43 @@ class _PhotoInsightBarState extends ConsumerState<PhotoInsightBar> {
     unawaited(ref.read(photoVisionProvider).analyze(ref.read(mediaStoreProvider).originalFile(a.originalPath), a.sha256));
   }
 
+  Future<void> _adjust(PhotoInsight insight, EditedSticker? edited) async {
+    final a = widget.attachment;
+    final photo = ref.read(mediaStoreProvider).originalFile(a.originalPath);
+    if (!photo.existsSync()) return;
+    final store = ref.read(stickerStoreProvider);
+    final keep = ref.read(keepPhotoProvider.notifier);
+    final lastStyle = ref.read(stickerStyleProvider.notifier);
+    final work = await Directory.systemTemp.createTemp('sticker-');
+    try {
+      if (!mounted) return;
+      final result = await Navigator.push<PhotoEditResult>(context, MaterialPageRoute(
+        fullscreenDialog: true,
+        builder: (_) => PhotoEditorPage(
+          photo: photo,
+          workDir: work,
+          stickers: true,
+          reshape: false,
+          label: insight.label,
+          mask: edited?.mask ?? insight.mask,
+          sticker: edited?.sticker ?? insight.sticker,
+          style: edited?.style ?? ref.read(stickerStyleProvider),
+          asPhoto: ref.read(keepPhotoProvider).contains(a.sha256),
+        ),
+      ));
+      if (result == null) return;
+      if (result.sticker case final sticker?) {
+        await store.save(a.sha256, sticker);
+        lastStyle.set(sticker.style);
+      }
+      keep.set(a.sha256, keep: result.asPhoto);
+    } on FileSystemException {
+      if (mounted) showAppSnack(context, '没能存下来，请检查存储空间后重试。');
+    } finally {
+      unawaited(work.delete(recursive: true).then((_) {}, onError: (Object _) {}));
+    }
+  }
+
   @override
   Widget build(BuildContext context) {
     final a = widget.attachment;
@@ -54,6 +95,8 @@ class _PhotoInsightBarState extends ConsumerState<PhotoInsightBar> {
     final insight = ref.watch(photoInsightProvider(a.sha256)).value;
     if (insight == null) return const SizedBox.shrink();
     final keep = ref.watch(keepPhotoProvider).contains(a.sha256);
+    final edited = ref.watch(editedStickerProvider(a.sha256)).value;
+    final canEdit = ref.watch(ledgerReadOnlyReasonProvider) == null;
     const style = TextStyle(color: Colors.white, fontSize: 13, fontWeight: FontWeight.w700);
 
     Widget option(String text, {required bool keepPhoto}) => Semantics(
@@ -87,10 +130,20 @@ class _PhotoInsightBarState extends ConsumerState<PhotoInsightBar> {
               padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 8),
               child: Text(insight.label, style: style),
             ),
-            if (insight.sticker != null) ...[
+            if (edited != null || insight.sticker != null) ...[
               option('贴纸', keepPhoto: false),
               option('照片', keepPhoto: true),
             ],
+            if (canEdit)
+              GestureDetector(
+                key: const ValueKey('adjust-sticker'),
+                behavior: HitTestBehavior.opaque,
+                onTap: () => _adjust(insight, edited),
+                child: const Padding(
+                  padding: EdgeInsets.symmetric(horizontal: 14, vertical: 8),
+                  child: Text('调整', style: style),
+                ),
+              ),
           ],
         ),
       ),

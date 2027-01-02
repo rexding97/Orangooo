@@ -42,6 +42,7 @@ void main() {
     calls = [];
     version = '1';
     answer = (args) {
+      File(args['mask']! as String).writeAsBytesSync(_png);
       File(args['sticker']! as String).writeAsBytesSync(_png);
       return {'group': '饮品', 'name': '咖啡', 'sticker': true};
     };

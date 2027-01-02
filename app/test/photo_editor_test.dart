@@ -176,10 +176,11 @@ void main() {
     });
   });
 
-  Future<void> settle(WidgetTester tester, {int times = 40, int draws = 0}) async {
-    // 机器忙的时候固定等几轮不够：还在转圈、保存，或贴纸没重画够 [draws] 次就接着等。
+  Future<void> settle(WidgetTester tester, {int times = 40, int draws = 0, Finder? until}) async {
+    // 机器忙的时候固定等几轮不够：还在转圈、保存，贴纸没重画够 [draws] 次，
+    // 或 [until] 还没出现，就接着等。
     // 故意卡住识别的那几步除外。
-    bool busy() => of('draw').length < draws || (hold == null || hold!.isCompleted) &&
+    bool busy() => of('draw').length < draws || (until != null && until.evaluate().isEmpty) || (hold == null || hold!.isCompleted) &&
         (find.byType(CircularProgressIndicator).evaluate().isNotEmpty || find.text('正在保存…').evaluate().isNotEmpty);
     for (var i = 0, quiet = 0; (i < times || quiet < 10) && i < 2000; i++) {
       await tester.runAsync(() => Future<void>.delayed(const Duration(milliseconds: 5)));
@@ -323,7 +324,7 @@ void main() {
     Future<ProviderContainer> write(WidgetTester tester) async {
       final container = await pump(tester, () => MomentEditor(day: DateTime(2026, 12, 20)), db: db);
       await tester.tap(find.text('添加照片'));
-      await settle(tester);
+      await settle(tester, until: hold == null ? find.byType(PhotoSticker) : find.byKey(const ValueKey('img-tile-view')));
       return container;
     }
 
@@ -333,7 +334,7 @@ void main() {
       final container = await write(tester);
       expect(find.byType(PhotoSticker), findsOneWidget);
       await tester.tap(find.byKey(const ValueKey('img-tile-view')));
-      await settle(tester);
+      await settle(tester, until: find.byType(PhotoEditorPage));
       expect(find.byType(PhotoEditorPage), findsOneWidget);
       expect(find.text('饮品 · 咖啡'), findsOneWidget);
       await tester.tap(find.widgetWithText(ChoiceChip, '照片'));
@@ -351,7 +352,7 @@ void main() {
     testWidgets('改过边框的贴纸随整条保存，新照片沿用', (tester) async {
       final container = await write(tester);
       await tester.tap(find.byKey(const ValueKey('img-tile-view')));
-      await settle(tester);
+      await settle(tester, until: find.byType(PhotoEditorPage));
       await tester.tap(find.byKey(const ValueKey('photo-tab-border')));
       await settle(tester);
       await tester.tap(find.byKey(const ValueKey('sticker-color-4')));

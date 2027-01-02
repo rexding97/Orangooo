@@ -7,12 +7,21 @@ plugins {
 // 过渡包需要覆盖旧版，必须显式选择，且限制在独立的历史版本。
 val legacyBridge = providers.environmentVariable("ORANGOOO_LEGACY_BRIDGE").orNull == "1"
 
+// 看照片的识别组件不在公开仓库里。不设这个路径也能编译，时光里就只显示原照片。
+val visionDir = providers.environmentVariable("ORANGOOO_VISION_DIR").orNull?.takeIf { it.isNotBlank() }
+
 android {
     if (legacyBridge) {
         require(flutter.versionName == "0.6.9" && flutter.versionCode > 2138) {
             "Bridge requires version 0.6.9 and an increased build number"
         }
         sourceSets.getByName("release").manifest.srcFile("src/bridge/AndroidManifest.xml")
+    }
+    visionDir?.let {
+        require(file("$it/assets/vision").isDirectory) { "ORANGOOO_VISION_DIR has no assets/vision: $it" }
+        sourceSets.getByName("main").java.srcDir("$it/kotlin")
+        sourceSets.getByName("main").assets.srcDir("$it/assets")
+        sourceSets.getByName("test").java.srcDir("$it/test")
     }
     namespace = "cn.rexding.tuantuan"
     compileSdk = flutter.compileSdkVersion

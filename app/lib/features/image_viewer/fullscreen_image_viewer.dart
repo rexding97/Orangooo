@@ -10,6 +10,7 @@ import '../../sync/sync_providers.dart';
 import '../../data/database/app_database.dart';
 import '../../data/ledgers/ledger_providers.dart';
 import '../../data/media/media_store.dart';
+import '../time/photo_sticker.dart';
 
 /// 全屏看图：这里才读取原图文件，支持双击/双指缩放、左右翻页。
 Future<void> openImageViewer(
@@ -177,6 +178,14 @@ class _ImageViewerPageState extends ConsumerState<ImageViewerPage> {
                   ),
                 ),
               ),
+            if (total > 0)
+              if (widget.images[_index].attachment case final a?)
+                Positioned(
+                  left: 0,
+                  right: 0,
+                  bottom: 34,
+                  child: PhotoInsightBar(key: ValueKey('insight-${a.uuid}'), attachment: a),
+                ),
             if (total > 1 && total <= _maxDots)
               Positioned(
                 left: 0,

@@ -67,6 +67,8 @@ flutter build apk --release
 | 覆盖 v0.6.8，提供本机快照 | `cn.rexding.tuantuan` | 0.6.9 · 4000 加编号 |
 | 接收快照并登记账本 | `cn.rexding.orangooo` | 参数指定的版本 · 4000 加编号 |
 
+时光照片的识别组件不在本仓库。打包时可用 `ORANGOOO_VISION_DIR` 指向含 `kotlin/`、`assets/vision/` 和 `test/` 的目录，实现 `LocalVision.kt` 里的 `PhotoAnalyzerFactory`，类名为 `OfficialPhotoAnalyzers`。不设时照常编译，时光只显示原照片。
+
 旧包构建单独启用 `ORANGOOO_LEGACY_BRIDGE=1`，使用与 v0.6.8 一致的原证书。普通 release 仍要求新版正式签名。两端还要核对交接能力，仅包名匹配无法交接。后续发布包的实际版本号须高于同应用 ID 的候选包。按[跨包故障模拟](../app/scenarios/README.md#android-跨包迁移)在隔离设备验收。
 - 主 Manifest 不允许明文 HTTP；本地开发调试可用 debug 构建（`android/app/src/debug/AndroidManifest.xml` 允许 localhost/局域网 http）。
 - 截屏记账默认关闭；改动 `AutoBillAccessibilityService` 时请保持：

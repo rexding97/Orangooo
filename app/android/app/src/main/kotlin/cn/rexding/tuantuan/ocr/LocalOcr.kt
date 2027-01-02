@@ -129,21 +129,24 @@ object LocalOcr {
     /** 用一半的核，最多 4 个：再多会用到省电小核，反而拖慢。 */
     private fun threads() = (Runtime.getRuntime().availableProcessors() / 2).coerceIn(1, 4)
 
+    /** 要转多少度才是正的。相机照片常常是横着存的，靠方向标记转正；截图没有这个标记。 */
+    fun degreesOf(path: String): Float = when (
+        runCatching { ExifInterface(path).getAttributeInt(ExifInterface.TAG_ORIENTATION, 0) }.getOrDefault(0)
+    ) {
+        ExifInterface.ORIENTATION_ROTATE_90 -> 90f
+        ExifInterface.ORIENTATION_ROTATE_180 -> 180f
+        ExifInterface.ORIENTATION_ROTATE_270 -> 270f
+        else -> 0f
+    }
+
     private fun decode(path: String): Picture {
         val (width, height) = sizeOf(path)
         if (width == 0 || height == 0) throw UnreadableImage()
         val options = BitmapFactory.Options().apply { inSampleSize = OcrLayout.shrinkBy(width, height) }
         val bitmap = BitmapFactory.decodeFile(path, options) ?: throw UnreadableImage()
         val scale = width.toFloat() / bitmap.width
-        // 相机照片常常是横着存的，靠方向标记转正；截图没有这个标记。
-        val degrees = when (
-            runCatching { ExifInterface(path).getAttributeInt(ExifInterface.TAG_ORIENTATION, 0) }.getOrDefault(0)
-        ) {
-            ExifInterface.ORIENTATION_ROTATE_90 -> 90f
-            ExifInterface.ORIENTATION_ROTATE_180 -> 180f
-            ExifInterface.ORIENTATION_ROTATE_270 -> 270f
-            else -> return Picture(bitmap, scale)
-        }
+        val degrees = degreesOf(path)
+        if (degrees == 0f) return Picture(bitmap, scale)
         val turned = Bitmap.createBitmap(bitmap, 0, 0, bitmap.width, bitmap.height, Matrix().apply { postRotate(degrees) }, true)
         if (turned !== bitmap) bitmap.recycle()
         return Picture(turned, scale)

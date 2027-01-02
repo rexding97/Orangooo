@@ -232,6 +232,8 @@ const _notActions = {
   'pickIcons',
   'refreshAction', 'syncWithStorage', 'recognizeText', 'propose', 'setCategory', 'take', 'pick',
   'pickFromCamera', 'pickMultiple', 'consumePendingCapture', 'allow',
+  // 存完时光、打开照片大图时自动在本机看照片，不用人点
+  'analyze',
   // 悬浮团子和 App 之间传话
   'takeOpenCapture', 'returnToPreviousApp', 'reportCapture', 'takeConfirmCapture', 'answerConfirm',
   // 悬浮卡片上记下以后，把截图留到下次打开 App 再移走。

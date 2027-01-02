@@ -1,6 +1,9 @@
+import 'dart:async';
+
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:material_ui/material_ui.dart';
 
+import '../../ai/photo_vision.dart';
 import '../../core/services/image_picker_service.dart';
 import '../../core/theme/app_colors.dart';
 import '../../core/theme/app_tints.dart';
@@ -161,6 +164,7 @@ class _MomentEditorState extends ConsumerState<MomentEditor> {
       final db = _repo.db;
       final media = ref.read(mediaStoreProvider);
       final images = ref.read(attachmentRepositoryProvider);
+      final vision = ref.read(photoVisionProvider);
       final existing = widget.moment;
       if (delete) {
         await _repo.deleteMoment(existing!.moment.id, expected: existing);
@@ -204,6 +208,10 @@ class _MomentEditorState extends ConsumerState<MomentEditor> {
             imported: imported,
           );
         });
+        // 存好了再在后台看照片，不让保存等它。看完时光页会自己换上贴纸。
+        for (final image in imported) {
+          unawaited(vision.analyze(media.originalFile(image.originalPath), image.sha256));
+        }
       }
       if (!mounted) return;
       Navigator.pop<MomentSaved>(context, (day: _day, kind: _kind));

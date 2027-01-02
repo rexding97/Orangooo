@@ -13,6 +13,7 @@ import android.provider.MediaStore
 import android.provider.OpenableColumns
 import android.provider.Settings
 import cn.rexding.tuantuan.ocr.LocalOcr
+import cn.rexding.tuantuan.vision.LocalVision
 import io.flutter.plugin.common.BinaryMessenger
 import io.flutter.plugin.common.MethodCall
 import io.flutter.plugin.common.MethodChannel
@@ -28,6 +29,7 @@ class AppChannels(private val app: Application, messenger: BinaryMessenger) {
     companion object {
         private const val CHANNEL = "cn.rexding.chengtuan/screenshot_capture"
         private const val OCR_CHANNEL = "cn.rexding.chengtuan/ocr"
+        private const val VISION_CHANNEL = "cn.rexding.chengtuan/vision"
         private const val FILE_CHANNEL = "cn.rexding.chengtuan/file_picker"
         private const val INFO_CHANNEL = "cn.rexding.chengtuan/app_info"
         private const val COPY_BUFFER = 256 * 1024
@@ -227,6 +229,25 @@ class AppChannels(private val app: Application, messenger: BinaryMessenger) {
                             val (w, h) = LocalOcr.sizeOf(path)
                             CaptureLog.add(app, "认图出错：$reason，图 $w×$h，${e.javaClass.simpleName}")
                             result.error(reason, e.message ?: "OCR 失败", null)
+                        }
+                    }
+                }
+                else -> result.notImplemented()
+            }
+        }
+        MethodChannel(messenger, VISION_CHANNEL).setMethodCallHandler { call, result ->
+            when (call.method) {
+                "version" -> result.success(LocalVision.version)
+                "analyze" -> {
+                    val path = call.argument<String>("path")
+                    val sticker = call.argument<String>("sticker")
+                    if (path.isNullOrBlank() || sticker.isNullOrBlank()) {
+                        result.error("bad_path", "图片路径为空", null)
+                        return@setMethodCallHandler
+                    }
+                    LocalVision.analyze(app, path, sticker) { r ->
+                        r.onSuccess(result::success).onFailure { e ->
+                            result.error("vision_failed", "${e.javaClass.simpleName}: ${e.message}", null)
                         }
                     }
                 }

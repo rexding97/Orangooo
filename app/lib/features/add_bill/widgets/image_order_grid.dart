@@ -11,6 +11,7 @@ import '../../../data/database/app_database.dart';
 import '../../../data/media/media_store.dart';
 import '../../image_order/image_order_sheet.dart';
 import '../../image_viewer/fullscreen_image_viewer.dart';
+import '../../time/photo_sticker.dart';
 
 /// 记一笔 / 退款页里的一张待保存图片：可能来自刚选的本地文件，也可能是编辑时已有的附件。
 class DraftImage {
@@ -87,7 +88,19 @@ class ImageReorderGrid extends StatefulWidget {
     this.maxImages = 30,
     this.columns = 5,
     this.fixedTileWidth,
+    this.onOpen,
+    this.stickerOf,
+    this.busyOf,
   });
+
+  /// 点一张图做什么；不给就看大图。
+  final void Function(int index)? onOpen;
+
+  /// 这张图要显示成的贴纸；返回 null 就显示照片。
+  final File? Function(DraftImage image)? stickerOf;
+
+  /// 这张图还在识别，转个圈。
+  final bool Function(DraftImage image)? busyOf;
 
   final List<DraftImage> images;
   final MediaStore mediaStore;
@@ -136,7 +149,9 @@ class _ImageReorderGridState extends State<ImageReorderGrid> {
               },
               onReorder: widget.onReorder,
               onRemove: () => widget.onRemove(i),
-              onView: () => openViewerImages(
+              sticker: widget.stickerOf?.call(images[i]),
+              busy: widget.busyOf?.call(images[i]) ?? false,
+              onView: widget.onOpen != null ? () => widget.onOpen!(i) : () => openViewerImages(
                 context,
                 images: [
                   for (final d in images)
@@ -189,7 +204,12 @@ class _TileVisual extends StatelessWidget {
     this.showRemove = false,
     this.onRemove,
     this.onView,
+    this.sticker,
+    this.busy = false,
   });
+
+  final File? sticker;
+  final bool busy;
 
   final int index;
   final DraftImage image;
@@ -206,6 +226,7 @@ class _TileVisual extends StatelessWidget {
         ? mediaStore.thumbFile(existing.thumbPath)
         : File(image.pickedPath!);
     final seed = existing?.sha256 ?? image.pickedPath!;
+    final sticker = this.sticker;
     return Stack(
       clipBehavior: Clip.none,
       children: [
@@ -213,14 +234,28 @@ class _TileVisual extends StatelessWidget {
           child: GestureDetector(
             key: const ValueKey('img-tile-view'),
             onTap: onView,
-            child: ThumbImage(
-              file: file,
-              seed: seed,
-              radius: 10,
-              iconSize: 18,
-            ),
+            child: sticker == null
+                ? ThumbImage(
+                    file: file,
+                    seed: seed,
+                    radius: 10,
+                    iconSize: 18,
+                  )
+                : Container(
+                    padding: const EdgeInsets.all(5),
+                    decoration: BoxDecoration(
+                      color: c.surface,
+                      borderRadius: BorderRadius.circular(10),
+                      border: Border.all(color: c.border),
+                    ),
+                    child: PhotoSticker(file: sticker),
+                  ),
           ),
         ),
+        if (busy)
+          const Center(
+            child: SizedBox(width: 22, height: 22, child: CircularProgressIndicator(strokeWidth: 2.5)),
+          ),
         Positioned(
           left: 3,
           top: 3,
@@ -314,7 +349,12 @@ class _DraggableTile extends StatelessWidget {
     required this.onReorder,
     required this.onRemove,
     required this.onView,
+    required this.sticker,
+    required this.busy,
   });
+
+  final File? sticker;
+  final bool busy;
 
   final int index;
   final DraftImage image;
@@ -343,6 +383,8 @@ class _DraggableTile extends StatelessWidget {
           showRemove: true,
           onRemove: onRemove,
           onView: onView,
+          sticker: sticker,
+          busy: busy,
         );
         return LongPressDraggable<int>(
           data: index,

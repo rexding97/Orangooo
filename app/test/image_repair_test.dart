@@ -208,6 +208,28 @@ void main() {
     expect(f.leftovers, isEmpty);
   });
 
+  test('看大图：超大图等比缩小再解码，普通截图和长截图不动', () {
+    for (final (w, h) in [(1216, 2640), (1216, 5490), (1216, 12000)]) {
+      final t = viewerDecodeSize(w, h);
+      expect((t.width, t.height), (w, h));
+    }
+    for (final (w, h) in [(8192, 5758), (9000, 12000), (1216, 20000), (200, 40000)]) {
+      final t = viewerDecodeSize(w, h);
+      expect(t.width! * t.height!, lessThanOrEqualTo(16000000));
+      expect(t.height, lessThanOrEqualTo(16384));
+      expect(t.width! / t.height!, closeTo(w / h, w / h * 0.02));
+    }
+  });
+
+  testWidgets('看大图：8192×5758 的图按缩小后的尺寸画', (tester) async {
+    final f = (await tester.runAsync(() async => _fixture()))!;
+    final big = (await tester.runAsync(() => _png(8192, 5758)))!;
+    f.original.writeAsBytesSync(big);
+    await _open(tester, f);
+    await _until(tester, () => _shownWidth(tester) != null);
+    expect(_shownWidth(tester), viewerDecodeSize(8192, 5758).width);
+  });
+
   testWidgets('翻页来回不重复核对同一张', (tester) async {
     final f = (await tester.runAsync(() => _fixture()))!;
     f.backend.blobs[f.attachment.sha256] = Uint8List.fromList(f.good);

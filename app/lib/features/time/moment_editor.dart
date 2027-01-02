@@ -1,19 +1,28 @@
+import 'dart:async';
+import 'dart:io';
+
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:material_ui/material_ui.dart';
 
+import '../../ai/photo_vision.dart';
 import '../../core/services/image_picker_service.dart';
 import '../../core/theme/app_colors.dart';
 import '../../core/theme/app_tints.dart';
 import '../../core/utils/format.dart';
 import '../../data/database/app_database.dart';
 import '../../data/database/tables.dart';
+import '../../data/media/media_store.dart';
 import '../../data/providers.dart';
+import '../../data/repositories/attachment_repository.dart';
 import '../../data/repositories/edit_conflict.dart';
 import '../../data/repositories/moment_repository.dart';
 import '../add_bill/widgets/image_order_grid.dart';
 import '../attachments/attachment_images.dart';
+import '../image_viewer/fullscreen_image_viewer.dart';
 import '../ledgers/ledger_writable.dart';
 import 'journal_widgets.dart';
+import 'photo_editor_page.dart';
+import 'sticker_store.dart';
 
 final momentRepositoryProvider = Provider<MomentRepository>(
   (ref) => MomentRepository(ref.watch(appDatabaseProvider)),
@@ -43,7 +52,30 @@ class MomentEditor extends ConsumerStatefulWidget {
   ConsumerState<MomentEditor> createState() => _MomentEditorState();
 }
 
+/// 写的时候一张照片在时光里会是什么样。点「保存」才落下来。
+class _Look {
+  PhotoInsight? insight;
+
+  /// 改过的贴纸：以前存下的，或这次刚改、还没存的（[stickerChanged]）。
+  EditedSticker? edited;
+  bool stickerChanged = false;
+
+  /// 这次选了显示照片还是贴纸；没选过是 null。
+  bool? asPhoto;
+
+  /// 正在识别；没有识别组件时一直是 null。
+  Future<void>? running;
+
+  File? get sticker => edited?.sticker ?? insight?.sticker;
+}
+
 class _MomentEditorState extends ConsumerState<MomentEditor> {
+  final _looks = Map<DraftImage, _Look>.identity();
+
+  /// 编辑照片的中间文件，离开这一页就清掉。
+  Directory? _workDir;
+  String? _notice;
+
   // 打开时是哪本账就只写那本；中途切了账本不能把这一条写到别的账本里。
   late final _repo = ref.read(momentRepositoryProvider);
   late DateTime _day = DateUtils.dateOnly(widget.moment?.moment.occurredAt ?? widget.day);
@@ -73,10 +105,109 @@ class _MomentEditorState extends ConsumerState<MomentEditor> {
       (_original != null && _day != DateUtils.dateOnly(_original!.occurredAt));
 
   @override
+  void initState() {
+    super.initState();
+    _photos.forEach(_look);
+  }
+
+  @override
   void dispose() {
     _title.dispose();
     _body.dispose();
+    unawaited(_workDir?.delete(recursive: true).then((_) {}, onError: (Object _) {}));
     super.dispose();
+  }
+
+  /// 照片一加进来就识别，保存前就能看到抠得对不对。
+  void _look(DraftImage photo) {
+    final look = _looks[photo] ??= _Look();
+    void done() {
+      look.running = null;
+      if (mounted) setState(() {});
+    }
+
+    // 识别只是锦上添花，出什么错都照常显示照片、照常能保存。
+    look.running = _recognize(photo, look).then((_) => done(), onError: (Object _) => done());
+  }
+
+  Future<void> _recognize(DraftImage photo, _Look look) async {
+    final vision = ref.read(photoVisionProvider);
+    final media = ref.read(mediaStoreProvider);
+    final store = ref.read(stickerStoreProvider);
+    if (!await vision.available) return;
+    final existing = photo.existing;
+    // 按存进账本后的内容认，保存后直接用这次的结果。
+    final sha = existing?.sha256 ?? await media.storedSha256(photo.pickedPath!);
+    if (sha == null) return;
+    if (!look.stickerChanged) look.edited = await store.read(sha);
+    look.insight = await vision.analyze(_fileOf(photo, media), sha);
+    if (mounted) look.asPhoto ??= ref.read(keepPhotoProvider).contains(sha) ? true : null;
+  }
+
+  File _fileOf(DraftImage photo, MediaStore media) =>
+      photo.existing == null ? File(photo.pickedPath!) : media.originalFile(photo.existing!.originalPath);
+
+  Future<void> _openPhoto(int index) async {
+    final photo = _photos[index];
+    final media = ref.read(mediaStoreProvider);
+    final file = _fileOf(photo, media);
+    if (!file.existsSync()) {
+      // 别的手机同步来的照片，原图还没下载；大图页会去取。
+      await openImageViewer(context, attachments: [photo.existing!], mediaStore: media);
+      if (mounted) setState(() => _look(photo));
+      return;
+    }
+    FocusScope.of(context).unfocus();
+    final look = _looks[photo]!;
+    final vision = ref.read(photoVisionProvider);
+    await look.running;
+    final stickers = await vision.available;
+    final work = _workDir ??= await Directory.systemTemp.createTemp('moment-photos-');
+    if (!mounted) return;
+    final result = await Navigator.push<PhotoEditResult>(context, MaterialPageRoute(
+      fullscreenDialog: true,
+      builder: (_) => PhotoEditorPage(
+        photo: file,
+        workDir: work,
+        stickers: stickers,
+        label: look.insight?.label,
+        mask: look.edited?.mask ?? look.insight?.mask,
+        sticker: look.sticker,
+        style: look.edited?.style ?? ref.read(stickerStyleProvider),
+        asPhoto: look.asPhoto ?? false,
+      ),
+    ));
+    if (!mounted || result == null) return;
+    final at = _photos.indexOf(photo);
+    if (at < 0) return;
+    setState(() {
+      _photosChanged = true;
+      var now = look;
+      if (result.photo case final changed?) {
+        final next = DraftImage.picked(changed.path);
+        _photos[at] = next;
+        _looks.remove(photo);
+        now = _looks[next] = _Look();
+      }
+      now.asPhoto = result.asPhoto;
+      if (result.sticker case final sticker?) {
+        now
+          ..edited = sticker
+          ..stickerChanged = true;
+        ref.read(stickerStyleProvider.notifier).set(sticker.style);
+      }
+      if (now != look) _look(_photos[at]);
+    });
+  }
+
+  /// 还在识别就等一等。等出了没见过的贴纸，先停下来让人看一眼，返回 false。
+  Future<bool> _reviewed() async {
+    final running = [for (final p in _photos) if (_looks[p]?.running != null) _looks[p]!];
+    if (running.isEmpty || !await ref.read(photoVisionProvider).available) return true;
+    // 识别特别慢或卡住时不拦着保存。
+    await Future.wait([for (final look in running) ?look.running])
+        .timeout(const Duration(seconds: 10), onTimeout: () => const []);
+    return !running.any((look) => look.sticker != null && look.asPhoto != true);
   }
 
   Future<void> _addPhotos() async {
@@ -87,7 +218,9 @@ class _MomentEditorState extends ConsumerState<MomentEditor> {
       final room = MomentRepository.maxImages - _photos.length;
       final picked = await ref.read(imagePickerServiceProvider).pickMultiple(limit: room);
       if (!mounted || picked.isEmpty) return;
-      _photos.addAll(picked.take(room).map((file) => DraftImage.picked(file.path)));
+      final added = [for (final file in picked.take(room)) DraftImage.picked(file.path)];
+      _photos.addAll(added);
+      added.forEach(_look);
       _photosChanged = true;
     } catch (_) {
       if (mounted) _error = '照片没能打开，请重新选择。';
@@ -155,18 +288,30 @@ class _MomentEditorState extends ConsumerState<MomentEditor> {
     setState(() {
       _saving = true;
       _error = null;
+      _notice = null;
     });
     try {
+      if (!delete && !await _reviewed()) {
+        if (mounted) {
+          setState(() {
+            _saving = false;
+            _notice = '照片抠好了。看一眼合不合适，再点保存。';
+          });
+        }
+        return;
+      }
       if (!identical(ref.read(momentRepositoryProvider), _repo)) throw const EditConflict('账本');
       final db = _repo.db;
       final media = ref.read(mediaStoreProvider);
       final images = ref.read(attachmentRepositoryProvider);
+      final vision = ref.read(photoVisionProvider);
       final existing = widget.moment;
       if (delete) {
         await _repo.deleteMoment(existing!.moment.id, expected: existing);
       } else {
         // 图片文件先存进图库，再在一个事务里写记录和图片关联。
         final imported = await importDraftImages(mediaStore: media, drafts: _photos, kind: 'moment');
+        await _keepLooks(imported);
         final members = ref.read(membersProvider).value ?? const <Member>[];
         final ledger = await ref.read(ledgerRepositoryProvider).getDefaultLedger();
         await db.transaction(() async {
@@ -204,6 +349,10 @@ class _MomentEditorState extends ConsumerState<MomentEditor> {
             imported: imported,
           );
         });
+        // 存好了再在后台看照片，不让保存等它。看完时光页会自己换上贴纸。
+        for (final image in imported) {
+          unawaited(vision.analyze(media.originalFile(image.originalPath), image.sha256));
+        }
       }
       if (!mounted) return;
       Navigator.pop<MomentSaved>(context, (day: _day, kind: _kind));
@@ -220,6 +369,20 @@ class _MomentEditorState extends ConsumerState<MomentEditor> {
     }
   }
 
+  /// 先存贴纸再写记录：贴纸没存下来时整条都不算保存，不会丢掉改好的。
+  Future<void> _keepLooks(List<NewAttachment> imported) async {
+    final store = ref.read(stickerStoreProvider);
+    final keep = ref.read(keepPhotoProvider.notifier);
+    var next = 0;
+    for (final photo in _photos) {
+      final sha = photo.existing?.sha256 ?? imported[next++].sha256;
+      final look = _looks[photo];
+      if (look == null) continue;
+      if (look.stickerChanged) await store.save(sha, look.edited!);
+      if (look.asPhoto case final asPhoto?) keep.set(sha, keep: asPhoto);
+    }
+  }
+
   @override
   Widget build(BuildContext context) {
     final c = context.colors;
@@ -227,6 +390,7 @@ class _MomentEditorState extends ConsumerState<MomentEditor> {
         ? '账本已切换，请返回时光重新打开。'
         : ref.watch(ledgerReadOnlyReasonProvider);
     final enabled = !_saving && !_picking && reason == null;
+    final hasVision = ref.watch(hasVisionProvider);
     return PopScope<MomentSaved>(
       canPop: false,
       onPopInvokedWithResult: (didPop, _) {
@@ -367,22 +531,27 @@ class _MomentEditorState extends ConsumerState<MomentEditor> {
                               mediaStore: ref.watch(mediaStoreProvider),
                               maxImages: MomentRepository.maxImages,
                               columns: 3,
+                              onOpen: _openPhoto,
+                              stickerOf: (photo) => _looks[photo]?.asPhoto == true ? null : _looks[photo]?.sticker,
+                              busyOf: (photo) => hasVision && _looks[photo]?.running != null,
                               onReorder: (from, to) => setState(() {
                                 final photo = _photos.removeAt(from);
                                 _photos.insert(to.clamp(0, _photos.length), photo);
                                 _photosChanged = true;
                               }),
                               onRemove: (i) => setState(() {
-                                _photos.removeAt(i);
+                                _looks.remove(_photos.removeAt(i));
                                 _photosChanged = true;
                               }),
                               onAdd: _addPhotos,
                             ),
                           ),
-                        if (_photos.length > 1)
+                        if (_photos.isNotEmpty)
                           Padding(
                             padding: const EdgeInsets.only(top: 6),
-                            child: Text('第一张会贴在最上面，长按可以调整顺序。',
+                            child: Text(
+                                '${hasVision ? '点照片可以修抠图、改边框、裁剪和调色。' : '点照片可以裁剪和调色。'}'
+                                '${_photos.length > 1 ? '第一张会贴在最上面，长按可以调整顺序。' : ''}',
                                 style: TextStyle(color: c.text2, fontSize: 12)),
                           ),
                         if (!_collecting) ...[
@@ -425,6 +594,12 @@ class _MomentEditorState extends ConsumerState<MomentEditor> {
               const SizedBox(height: 14),
               if (reason != null || _error != null)
                 Semantics(liveRegion: true, child: Text(reason ?? _error!, style: TextStyle(color: c.danger))),
+              if (_notice != null)
+                Padding(
+                  padding: const EdgeInsets.only(bottom: 10),
+                  child: Semantics(liveRegion: true, child: Text(
+                    _notice!, style: TextStyle(color: c.pInk, fontWeight: FontWeight.w700))),
+                ),
               FilledButton(
                 key: const ValueKey('moment-save'),
                 onPressed: enabled ? _save : null,

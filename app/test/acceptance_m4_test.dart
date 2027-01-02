@@ -320,7 +320,7 @@ void main() {
       final rule = await RecurringRepository(a.db).createRule(
         ledgerId: aLedger.id,
         frequency: RecurringFrequency.monthly,
-        startDate: DateTime(2027, 1, 1),
+        startDate: DateTime(2099, 1, 1), // 不能到期，到期会自动生成账单再同步一轮
         type: BillType.expense,
         amountCents: 2500,
         accountId: ccId,

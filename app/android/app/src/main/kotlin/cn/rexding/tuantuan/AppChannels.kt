@@ -13,6 +13,8 @@ import android.provider.MediaStore
 import android.provider.OpenableColumns
 import android.provider.Settings
 import cn.rexding.tuantuan.ocr.LocalOcr
+import cn.rexding.tuantuan.vision.LocalVision
+import cn.rexding.tuantuan.vision.StickerStyle
 import io.flutter.plugin.common.BinaryMessenger
 import io.flutter.plugin.common.MethodCall
 import io.flutter.plugin.common.MethodChannel
@@ -28,6 +30,7 @@ class AppChannels(private val app: Application, messenger: BinaryMessenger) {
     companion object {
         private const val CHANNEL = "cn.rexding.chengtuan/screenshot_capture"
         private const val OCR_CHANNEL = "cn.rexding.chengtuan/ocr"
+        private const val VISION_CHANNEL = "cn.rexding.chengtuan/vision"
         private const val FILE_CHANNEL = "cn.rexding.chengtuan/file_picker"
         private const val INFO_CHANNEL = "cn.rexding.chengtuan/app_info"
         private const val COPY_BUFFER = 256 * 1024
@@ -231,6 +234,30 @@ class AppChannels(private val app: Application, messenger: BinaryMessenger) {
                     }
                 }
                 else -> result.notImplemented()
+            }
+        }
+        MethodChannel(messenger, VISION_CHANNEL).setMethodCallHandler { call, result ->
+            fun path(name: String) = requireNotNull(call.argument<String>(name)?.takeIf { it.isNotBlank() }) { name }
+            fun style() = StickerStyle(
+                edge = call.argument<Double>("edge")!!.toFloat(),
+                color = call.argument<Number>("color")!!.toInt(),
+                shadow = call.argument<Boolean>("shadow")!!,
+            )
+            fun <T> reply(r: Result<T>) {
+                r.onSuccess(result::success).onFailure { e ->
+                    result.error("vision_failed", "${e.javaClass.simpleName}: ${e.message}", null)
+                }
+            }
+            try {
+                when (call.method) {
+                    "version" -> result.success(LocalVision.version)
+                    "analyze" -> LocalVision.analyze(app, path("path"), path("mask"), path("sticker"), style(), ::reply)
+                    "cutout" -> LocalVision.cutout(app, path("path"), path("mask"), ::reply)
+                    "draw" -> LocalVision.draw(path("path"), path("mask"), path("sticker"), style(), ::reply)
+                    else -> result.notImplemented()
+                }
+            } catch (e: RuntimeException) {
+                result.error("bad_args", e.message, null)
             }
         }
         MethodChannel(messenger, INFO_CHANNEL).setMethodCallHandler { call, result ->

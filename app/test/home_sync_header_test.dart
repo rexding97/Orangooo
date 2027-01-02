@@ -9,6 +9,7 @@ import 'package:shared_preferences/shared_preferences.dart';
 import 'package:chengtuan_ledger/core/router/app_router.dart';
 import 'package:chengtuan_ledger/core/theme/app_themes.dart';
 import 'package:chengtuan_ledger/core/theme/theme_controller.dart';
+import 'package:chengtuan_ledger/core/utils/format.dart';
 import 'package:chengtuan_ledger/core/widgets/svg_asset_cache.dart';
 import 'package:chengtuan_ledger/data/database/app_database.dart';
 import 'package:chengtuan_ledger/data/ledgers/ledger_contracts.dart';
@@ -91,6 +92,14 @@ void main() {
 
   String statusText(WidgetTester tester) =>
       tester.widget<Text>(find.byKey(const ValueKey('home-sync-status-text'))).data!;
+
+  /// 已同步只靠绿勾表达：副标题是日期，读屏和长按提示仍说得出「已同步」。
+  void expectQuietSynced(WidgetTester tester) {
+    expect(find.text('已同步'), findsNothing);
+    expect(statusText(tester), startsWith(friendlyDate(DateTime(2026, 12, 31, 9))));
+    expect(find.byKey(const ValueKey('home-sync-badge-idle')), findsOneWidget);
+    expect(find.byTooltip('服务器同步：已同步'), findsOneWidget);
+  }
 
   String transformsSignature(WidgetTester tester) => tester
       .widgetList<Transform>(
@@ -241,7 +250,7 @@ void main() {
     final h = await pumpHeader(tester);
     h.service.set(isServer: true, loggedIn: true, state: SyncState.idle, pending: 0);
     await tester.pumpAndSettle();
-    expect(statusText(tester), '已同步');
+    expectQuietSynced(tester);
     expect(find.byKey(const ValueKey('home-sync-badge-idle')), findsOneWidget);
 
     h.service.set(state: SyncState.syncing);
@@ -261,7 +270,7 @@ void main() {
 
     h.service.set(state: SyncState.idle, pending: 0);
     await tester.pumpAndSettle();
-    expect(statusText(tester), '已同步');
+    expectQuietSynced(tester);
     expect(find.byKey(const ValueKey('home-sync-badge-idle')), findsOneWidget);
     await tester.tap(find.byKey(const ValueKey('home-sync-logo')));
     await tester.pumpAndSettle();
@@ -284,7 +293,7 @@ void main() {
     await tester.pumpAndSettle();
     expect(statusText(tester), '离线');
 
-    // 同步好了但还有没推完的，不写成「已同步」。
+    // 同步好了但还有没推完的，要写出还剩几条。
     h.service.set(state: SyncState.idle, pending: 3);
     await tester.pumpAndSettle();
     expect(statusText(tester), '3 条待同步');
@@ -307,7 +316,7 @@ void main() {
 
     h.service.set(state: SyncState.idle, pending: 0);
     await tester.pumpAndSettle();
-    expect(statusText(tester), '已同步');
+    expectQuietSynced(tester);
     expect(find.byKey(const ValueKey('home-sync-badge-idle')), findsOneWidget);
   });
 

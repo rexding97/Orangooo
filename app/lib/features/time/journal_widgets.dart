@@ -9,6 +9,8 @@ import '../../core/widgets/candy_widgets.dart';
 import '../../data/database/app_database.dart';
 import '../../data/providers.dart';
 import '../image_viewer/fullscreen_image_viewer.dart';
+import 'photo_sticker.dart';
+import 'sticker_store.dart';
 
 /// 时光页的手账元素：方格纸、贴在纸角的照片、绕着照片排的文字、心情贴纸、小票的锯齿边和点线。
 /// 只管长相，颜色全部取自当前主题，换主题和 AI 配色时跟着变。
@@ -193,7 +195,8 @@ class _TapePainter extends CustomPainter {
 
 /// 贴在纸角上的一小叠照片：白边、歪着，最上面压一段胶带。点开看大图。
 ///
-/// 不止一张时后面露出另外两张的边，右下角写着一共几张。以后抠出来的物体也放在这个位置。
+/// 不止一张时后面露出另外两张的边，右下角写着一共几张。
+/// 第一张抠得出主体时换成贴纸，不要白框和胶带；大小不变，旁边的文字不用重排。
 class PhotoPile extends ConsumerWidget {
   const PhotoPile({super.key, required this.images, required this.tapeColor, required this.width, this.leanRight = false});
 
@@ -224,6 +227,22 @@ class PhotoPile extends ConsumerWidget {
     final frameW = width - (many ? _spread : 0);
     final frameH = size.height - _top - (many ? _spread : 0) - 4;
     final lean = leanRight ? 1.0 : -1.0;
+    final sha = images.first.sha256;
+    final sticker = ref.watch(shownStickerProvider(sha));
+    final count = Align(
+      alignment: Alignment.bottomRight,
+      child: Container(
+        margin: const EdgeInsets.all(4),
+        padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 2),
+        decoration: BoxDecoration(
+          color: Colors.black.withValues(alpha: 0.5),
+          borderRadius: BorderRadius.circular(999),
+        ),
+        child: Text('${images.length} 张', style: const TextStyle(
+          color: Colors.white, fontSize: 11, fontWeight: FontWeight.w700, height: 1.2,
+        )),
+      ),
+    );
 
     Widget frame(int index, {required double angle, Offset shift = Offset.zero, bool front = false}) {
       final a = images[index];
@@ -239,21 +258,7 @@ class PhotoPile extends ConsumerWidget {
               fit: StackFit.expand,
               children: [
                 ThumbImage(file: media.thumbFile(a.thumbPath), seed: a.sha256, radius: 3, alignment: Alignment.center),
-                if (front && many)
-                  Align(
-                    alignment: Alignment.bottomRight,
-                    child: Container(
-                      margin: const EdgeInsets.all(4),
-                      padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 2),
-                      decoration: BoxDecoration(
-                        color: Colors.black.withValues(alpha: 0.5),
-                        borderRadius: BorderRadius.circular(999),
-                      ),
-                      child: Text('${images.length} 张', style: const TextStyle(
-                        color: Colors.white, fontSize: 11, fontWeight: FontWeight.w700, height: 1.2,
-                      )),
-                    ),
-                  ),
+                if (front && many) count,
               ],
             ),
           ),
@@ -271,15 +276,22 @@ class PhotoPile extends ConsumerWidget {
           size: size,
           child: Stack(
             clipBehavior: Clip.none,
-            children: [
-              if (images.length > 2) frame(2, angle: -0.085 * lean, shift: Offset(-3 * lean, 6)),
-              if (many) frame(1, angle: 0.10 * lean, shift: Offset(4 * lean, 3)),
-              frame(0, angle: 0.035 * lean, front: true),
-              Positioned(
-                top: 0, left: 0, right: 0,
-                child: Center(child: IgnorePointer(child: WashiTape(color: tapeColor, width: width * 0.46))),
-              ),
-            ],
+            children: sticker != null
+                ? [
+                    Positioned.fill(
+                      child: Transform.rotate(angle: 0.035 * lean, child: PhotoSticker(file: sticker)),
+                    ),
+                    if (many) Positioned.fill(child: count),
+                  ]
+                : [
+                    if (images.length > 2) frame(2, angle: -0.085 * lean, shift: Offset(-3 * lean, 6)),
+                    if (many) frame(1, angle: 0.10 * lean, shift: Offset(4 * lean, 3)),
+                    frame(0, angle: 0.035 * lean, front: true),
+                    Positioned(
+                      top: 0, left: 0, right: 0,
+                      child: Center(child: IgnorePointer(child: WashiTape(color: tapeColor, width: width * 0.46))),
+                    ),
+                  ],
           ),
         ),
       ),
